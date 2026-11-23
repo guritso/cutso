@@ -32,7 +32,10 @@ def read_public_token(tok: str) -> str | None:
 
 def publish_post(post: dict) -> None:
     pid = post["id"]
-    db.run("UPDATE posts SET status=? WHERE id=?", ("publishing", pid))
+    # reserva atômica: se outro processo já pegou este post, não publica de novo
+    claimed = db.run("UPDATE posts SET status=? WHERE id=? AND status=?", ("publishing", pid, "scheduled"))
+    if claimed.rowcount != 1:
+        return
     try:
         r = db.one("SELECT * FROM renders WHERE id=?", (post["render_id"],))
         acc = db.one("SELECT * FROM accounts WHERE id=?", (post["account_id"],))

@@ -171,7 +171,20 @@ def main() -> None:
         import uvicorn
 
         token = os.environ["CUTSO_MCP_TOKEN"]
-        inner = mcp.streamable_http_app()
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        hosts = [h.strip() for h in os.environ.get("CUTSO_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+        if hosts:
+            # só aceita estes domínios no cabeçalho Host (proteção contra DNS rebinding)
+            security = TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=[h for d in hosts for h in (d, d + ":*")],
+                allowed_origins=[o for d in hosts for o in (f"https://{d}", f"http://{d}")],
+            )
+        else:
+            # sem lista de domínios, a defesa é o token Bearer (obrigatório acima)
+            security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+        inner = mcp.streamable_http_app(transport_security=security)
 
         async def guarded(scope, receive, send):
             """Exige 'Authorization: Bearer <CUTSO_MCP_TOKEN>' em toda requisição HTTP."""
