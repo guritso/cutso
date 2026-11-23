@@ -7,14 +7,19 @@
 <meta name="description" content="Transforma vídeos longos em cortes verticais (9:16) com legendas e publica ou agenda em redes sociais.">
 <meta property="og:title" content="Cutso">
 <meta property="og:description" content="Transforma vídeos longos em cortes verticais (9:16) com legendas e publica ou agenda em redes sociais.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header>
-  <a class="brand" href="#/">✂️ Cutso</a>
-  <nav id="nav"></nav>
-</header>
-<main id="app"></main>
+<div id="shell">
+  <aside id="sidebar" class="sidebar" hidden></aside>
+  <div class="workspace">
+    <header id="topbar" class="topbar" hidden></header>
+    <main id="app" class="main"></main>
+  </div>
+</div>
 <div id="toast"></div>
 <script src="/app.js"></script>
 </body>

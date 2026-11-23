@@ -7,6 +7,20 @@ export interface User {
   created_at: number;
 }
 
+export interface AnalysisOptions {
+  trim_start?: number;
+  trim_end?: number;
+  focus?: string;
+  custom_prompt?: string;
+  min_len?: number;
+  max_len?: number;
+  max_clips?: number;
+  mode?: "fill" | "blur";
+  captions?: boolean;
+  caption_style?: "yellow" | "white" | "violet";
+  uppercase?: boolean;
+}
+
 export interface Video {
   id: string;
   user_id: number;
@@ -14,7 +28,12 @@ export interface Video {
   title: string | null;
   author: string | null;
   duration: number | null;
+  resolution: string | null;
+  thumbnail_url: string | null;
+  thumbnail_path: string | null;
   path: string | null;
+  has_real_media: boolean;
+  options: AnalysisOptions;
   status: string;
   error: string | null;
   created_at: number;
@@ -84,19 +103,6 @@ export interface Job {
   updated_at: number;
 }
 
-let nextUserId = 1;
-
-export const db = {
-  users: new Map<number, User>(),
-  videos: new Map<string, Video>(),
-  clips: new Map<string, Clip>(),
-  renders: new Map<string, Render>(),
-  accounts: new Map<string, Account>(),
-  posts: new Map<string, Post>(),
-  jobs: new Map<string, Job>(),
-  transcripts: new Map<string, Transcript>(),
-};
-
 export interface TranscriptWord {
   w: string;
   start: number;
@@ -115,6 +121,19 @@ export interface Transcript {
   duration: number;
   segments: TranscriptSegment[];
 }
+
+let nextUserId = 1;
+
+export const db = {
+  users: new Map<number, User>(),
+  videos: new Map<string, Video>(),
+  clips: new Map<string, Clip>(),
+  renders: new Map<string, Render>(),
+  accounts: new Map<string, Account>(),
+  posts: new Map<string, Post>(),
+  jobs: new Map<string, Job>(),
+  transcripts: new Map<string, Transcript>(),
+};
 
 export function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);

@@ -24,7 +24,14 @@ interface AuthedRequest extends Request {
 }
 
 function currentUser(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const token = req.cookies?.[auth.COOKIE] as string | undefined;
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : undefined;
+  const queryToken = typeof req.query.token === "string" ? req.query.token : undefined;
+  const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
+  const token = bearerToken || queryToken || cookieToken;
   const uid = auth.readToken(token);
   if (uid === null) {
     res.status(401).json({ detail: "faça login" });
@@ -66,17 +73,25 @@ function ownRender(renderId: string, uid: number): Render {
   return r;
 }
 
-function setSessionCookie(req: Request, res: Response, uid: number): void {
-  const isHttps =
+function isHttpsRequest(req: Request): boolean {
+  return (
     req.secure ||
     req.headers["x-forwarded-proto"] === "https" ||
-    PUBLIC_URL.startsWith("https");
-  res.cookie(auth.COOKIE, auth.makeToken(uid), {
+    String(req.headers.origin || "").startsWith("https://") ||
+    String(req.headers.referer || "").startsWith("https://") ||
+    PUBLIC_URL.startsWith("https")
+  );
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = isHttpsRequest(req);
+  res.cookie(auth.COOKIE, token, {
     maxAge: auth.MAX_AGE * 1000,
     httpOnly: true,
     sameSite: isHttps ? "none" : "lax",
     secure: isHttps,
-  });
+    ...(isHttps ? { partitioned: true } : {}),
+  } as express.CookieOptions);
 }
 
 // ---------- auth ----------
@@ -93,8 +108,9 @@ app.post("/api/auth/register", (req, res) => {
     const email = String(req.body?.email || "");
     const password = String(req.body?.password || "");
     const uid = auth.register(email, password);
-    setSessionCookie(req, res, uid);
-    res.json({ id: uid, email: email.trim().toLowerCase() });
+    const token = auth.makeToken(uid);
+    setSessionCookie(req, res, token);
+    res.json({ id: uid, email: email.trim().toLowerCase(), token });
   } catch (err) {
     const e = err as Error & { status?: number };
     res.status(e.status || 400).json({ detail: e.message });
@@ -109,12 +125,19 @@ app.post("/api/auth/login", (req, res) => {
     res.status(401).json({ detail: "e-mail ou senha incorretos" });
     return;
   }
-  setSessionCookie(req, res, uid);
-  res.json({ id: uid, email: email.trim().toLowerCase() });
+  const token = auth.makeToken(uid);
+  setSessionCookie(req, res, token);
+  res.json({ id: uid, email: email.trim().toLowerCase(), token });
 });
 
-app.post("/api/auth/logout", (_req, res) => {
-  res.clearCookie(auth.COOKIE);
+app.post("/api/auth/logout", (req, res) => {
+  const isHttps = isHttpsRequest(req);
+  res.clearCookie(auth.COOKIE, {
+    httpOnly: true,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
+    ...(isHttps ? { partitioned: true } : {}),
+  } as express.CookieOptions);
   res.json({ ok: true });
 });
 
@@ -125,13 +148,25 @@ app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
 
 // ---------- vídeos ----------
 
+app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
+  const url = String(req.body?.url || "").trim();
+  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    res.status(400).json({ detail: "informe um link http(s)" });
+    return;
+  }
+  const meta = await services.probeUrlMetadata(url);
+  res.json(meta);
+});
+
 app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     res.status(400).json({ detail: "informe um link http(s)" });
     return;
   }
-  res.json(services.addVideoUrl(url, req.uid!));
+  const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
+  const meta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
+  res.json(services.addVideoUrl(url, req.uid!, options, meta));
 });
 
 app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: AuthedRequest, res) => {
@@ -141,7 +176,15 @@ app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: A
   }
   try {
     const title = path.parse(req.file.originalname || "video").name;
-    const out = await services.addVideoFile(req.file.path, title, req.uid!);
+    let options = {};
+    if (typeof req.body?.options === "string" && req.body.options.trim()) {
+      try {
+        options = JSON.parse(req.body.options);
+      } catch {
+        // ignore invalid options json
+      }
+    }
+    const out = await services.addVideoFile(req.file.path, title, req.uid!, options);
     res.json(out);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "falha no upload" });
@@ -177,6 +220,15 @@ app.get("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   });
 });
 
+app.get("/api/videos/:videoId/thumb.jpg", currentUser, (req: AuthedRequest, res) => {
+  const v = ownVideo(String(req.params.videoId), req.uid!);
+  if (!v.thumbnail_path || !fs.existsSync(v.thumbnail_path)) {
+    res.status(404).end();
+    return;
+  }
+  res.type("image/jpeg").sendFile(path.resolve(v.thumbnail_path));
+});
+
 app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
   if (!v.path || !fs.existsSync(v.path)) {
@@ -186,12 +238,26 @@ app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) =>
   res.sendFile(path.resolve(v.path));
 });
 
+app.get("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
+  const v = ownVideo(String(req.params.videoId), req.uid!);
+  res.json(db.transcripts.get(v.id) || { language: "pt", duration: v.duration || 0, segments: [] });
+});
+
 app.post("/api/videos/:videoId/reanalyze", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
-  const minLen = Number(req.query.min_len ?? 20);
-  const maxLen = Number(req.query.max_len ?? 75);
-  const maxClips = Number(req.query.max_clips ?? 12);
-  res.json(services.regenerateClips(v.id, undefined, { minLen, maxLen, maxClips }));
+  const body = (req.body && typeof req.body === "object") ? req.body : {};
+  const min_len = Number(body.min_len ?? req.query.min_len ?? v.options.min_len ?? 20);
+  const max_len = Number(body.max_len ?? req.query.max_len ?? v.options.max_len ?? 75);
+  const max_clips = Number(body.max_clips ?? req.query.max_clips ?? v.options.max_clips ?? 12);
+  const opts = {
+    ...v.options,
+    ...body,
+    min_len,
+    max_len,
+    max_clips,
+  };
+  v.options = opts;
+  res.json(services.regenerateClips(v.id, undefined, opts));
 });
 
 app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
@@ -244,6 +310,24 @@ app.get("/api/clips/:clipId/renders", currentUser, (req: AuthedRequest, res) => 
     .filter((r) => r.clip_id === c.id)
     .sort((a, b) => b.created_at - a.created_at);
   res.json(rs);
+});
+
+app.get("/api/renders", currentUser, (req: AuthedRequest, res) => {
+  const rows = [...db.renders.values()]
+    .map((r) => {
+      const clip = db.clips.get(r.clip_id);
+      const video = clip ? db.videos.get(clip.video_id) : undefined;
+      if (!clip || !video || video.user_id !== req.uid) return null;
+      return {
+        ...r,
+        clip_title: clip.title,
+        video_id: video.id,
+        video_title: video.title,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => b.created_at - a.created_at);
+  res.json(rows);
 });
 
 app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) => {
