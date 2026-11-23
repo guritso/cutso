@@ -1,0 +1,572 @@
+import fs from "node:fs";
+import path from "node:path";
+
+export interface ProviderField {
+  key: string;
+  label: string;
+  secret: boolean;
+  help: string;
+}
+
+export interface PublishResult {
+  id: string;
+  url: string;
+  note?: string;
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  kind: "internal" | "external";
+  networks: string[];
+  fields: ProviderField[];
+  notes: string;
+  validateCredentials(creds: Record<string, unknown>): void;
+  publish(
+    videoPath: string,
+    title: string,
+    description: string,
+    creds: Record<string, string>,
+    network: string,
+    publicUrl: string | null
+  ): Promise<PublishResult>;
+}
+
+const GRAPH_API = "https://graph.facebook.com/v21.0";
+const TIKTOK_API = "https://open.tiktokapis.com/v2";
+
+function defaultValidate(fields: ProviderField[], creds: Record<string, unknown>): void {
+  const missing = fields
+    .filter((f) => !String(creds[f.key] ?? "").trim())
+    .map((f) => f.label);
+  if (missing.length > 0) {
+    throw new Error("faltando: " + missing.join(", "));
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+const youtubeFields: ProviderField[] = [
+  { key: "client_id", label: "Client ID", secret: false, help: "" },
+  { key: "client_secret", label: "Client secret", secret: true, help: "" },
+  {
+    key: "refresh_token",
+    label: "Refresh token",
+    secret: true,
+    help: "OAuth com escopo youtube.upload",
+  },
+];
+
+const YouTubeProvider: Provider = {
+  id: "youtube",
+  name: "YouTube (API oficial)",
+  kind: "internal",
+  networks: ["youtube"],
+  fields: youtubeFields,
+  notes:
+    "Crie um app no Google Cloud (YouTube Data API v3). Apps não verificados publicam como privado.",
+  validateCredentials: (creds) => defaultValidate(youtubeFields, creds),
+  async publish(videoPath, title, description, creds) {
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: creds.client_id,
+        client_secret: creds.client_secret,
+        refresh_token: creds.refresh_token,
+        grant_type: "refresh_token",
+      }),
+    });
+    if (!tokenRes.ok) {
+      throw new Error(
+        "YouTube: falha ao renovar token: " + (await tokenRes.text()).slice(0, 200)
+      );
+    }
+    const { access_token: tok } = (await tokenRes.json()) as {
+      access_token: string;
+    };
+    const buf = fs.readFileSync(videoPath);
+    const initRes = await fetch(
+      "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+          "X-Upload-Content-Type": "video/mp4",
+          "X-Upload-Content-Length": String(buf.length),
+        },
+        body: JSON.stringify({
+          snippet: {
+            title: title.slice(0, 100),
+            description: description.slice(0, 4900),
+            categoryId: "28",
+          },
+          status: {
+            privacyStatus: creds.privacy || "public",
+            selfDeclaredMadeForKids: false,
+          },
+        }),
+      }
+    );
+    if (!initRes.ok) {
+      throw new Error("YouTube: " + (await initRes.text()).slice(0, 300));
+    }
+    const uploadUrl = initRes.headers.get("location");
+    if (!uploadUrl) throw new Error("YouTube: URL de upload ausente");
+    const upRes = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": "video/mp4" },
+      body: buf,
+    });
+    if (!upRes.ok) {
+      throw new Error("YouTube upload: " + (await upRes.text()).slice(0, 300));
+    }
+    const upJson = (await upRes.json()) as { id: string };
+    return {
+      id: upJson.id,
+      url: `https://www.youtube.com/shorts/${upJson.id}`,
+    };
+  },
+};
+
+const facebookFields: ProviderField[] = [
+  { key: "page_id", label: "ID da Página", secret: false, help: "" },
+  {
+    key: "page_token",
+    label: "Token de acesso da Página",
+    secret: true,
+    help: "permissões pages_manage_posts, pages_read_engagement",
+  },
+];
+
+const FacebookProvider: Provider = {
+  id: "facebook",
+  name: "Facebook Reels (API oficial)",
+  kind: "internal",
+  networks: ["facebook"],
+  fields: facebookFields,
+  notes:
+    "Publica Reels na Página. Exige app da Meta com as permissões aprovadas (ou conta de teste).",
+  validateCredentials: (creds) => defaultValidate(facebookFields, creds),
+  async publish(videoPath, title, description, creds) {
+    const pid = creds.page_id;
+    const tok = creds.page_token;
+    const startRes = await fetch(`${GRAPH_API}/${pid}/video_reels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ upload_phase: "start", access_token: tok }),
+    });
+    if (!startRes.ok) {
+      throw new Error(
+        "Facebook (start): " + (await startRes.text()).slice(0, 300)
+      );
+    }
+    const { video_id: vid, upload_url: upUrl } = (await startRes.json()) as {
+      video_id: string;
+      upload_url: string;
+    };
+    const buf = fs.readFileSync(videoPath);
+    const upRes = await fetch(upUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `OAuth ${tok}`,
+        offset: "0",
+        file_size: String(buf.length),
+      },
+      body: buf,
+    });
+    if (!upRes.ok) {
+      throw new Error(
+        "Facebook (upload): " + (await upRes.text()).slice(0, 300)
+      );
+    }
+    const finRes = await fetch(`${GRAPH_API}/${pid}/video_reels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        upload_phase: "finish",
+        video_id: vid,
+        video_state: "PUBLISHED",
+        description: `${title}\n\n${description}`.trim().slice(0, 2000),
+        access_token: tok,
+      }),
+    });
+    if (!finRes.ok) {
+      throw new Error(
+        "Facebook (finish): " + (await finRes.text()).slice(0, 300)
+      );
+    }
+    return { id: vid, url: `https://www.facebook.com/reel/${vid}` };
+  },
+};
+
+const instagramFields: ProviderField[] = [
+  {
+    key: "ig_user_id",
+    label: "ID da conta Instagram (Business/Creator)",
+    secret: false,
+    help: "",
+  },
+  {
+    key: "access_token",
+    label: "Token de acesso",
+    secret: true,
+    help: "permissões instagram_content_publish",
+  },
+];
+
+const InstagramProvider: Provider = {
+  id: "instagram",
+  name: "Instagram Reels (API oficial)",
+  kind: "internal",
+  networks: ["instagram"],
+  fields: instagramFields,
+  notes:
+    "O Instagram baixa o vídeo de uma URL pública, então o Cutso precisa estar acessível por HTTPS.",
+  validateCredentials: (creds) => defaultValidate(instagramFields, creds),
+  async publish(_videoPath, title, description, creds, _network, publicUrl) {
+    if (!publicUrl || !publicUrl.startsWith("https://")) {
+      throw new Error(
+        "Instagram precisa de CUTSO_PUBLIC_URL em HTTPS acessível pela internet"
+      );
+    }
+    const uid = creds.ig_user_id;
+    const tok = creds.access_token;
+    const createRes = await fetch(`${GRAPH_API}/${uid}/media`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        media_type: "REELS",
+        video_url: publicUrl,
+        caption: `${title}\n\n${description}`.trim().slice(0, 2200),
+        access_token: tok,
+      }),
+    });
+    if (!createRes.ok) {
+      throw new Error(
+        "Instagram (container): " + (await createRes.text()).slice(0, 300)
+      );
+    }
+    const { id: cid } = (await createRes.json()) as { id: string };
+    let ready = false;
+    for (let i = 0; i < 60; i++) {
+      const stRes = await fetch(
+        `${GRAPH_API}/${cid}?${new URLSearchParams({
+          fields: "status_code",
+          access_token: tok,
+        })}`
+      );
+      const st = (await stRes.json()) as { status_code?: string };
+      if (st.status_code === "FINISHED") {
+        ready = true;
+        break;
+      }
+      if (st.status_code === "ERROR") {
+        throw new Error("Instagram recusou o vídeo: " + JSON.stringify(st));
+      }
+      await sleep(5000);
+    }
+    if (!ready) {
+      throw new Error("Instagram: tempo esgotado processando o vídeo");
+    }
+    const pubRes = await fetch(`${GRAPH_API}/${uid}/media_publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ creation_id: cid, access_token: tok }),
+    });
+    if (!pubRes.ok) {
+      throw new Error(
+        "Instagram (publish): " + (await pubRes.text()).slice(0, 300)
+      );
+    }
+    const { id: mid } = (await pubRes.json()) as { id: string };
+    const linkRes = await fetch(
+      `${GRAPH_API}/${mid}?${new URLSearchParams({
+        fields: "permalink",
+        access_token: tok,
+      })}`
+    );
+    const link = (await linkRes.json()) as { permalink?: string };
+    return { id: mid, url: link.permalink || "" };
+  },
+};
+
+const tiktokFields: ProviderField[] = [
+  { key: "client_key", label: "Client key", secret: false, help: "" },
+  { key: "client_secret", label: "Client secret", secret: true, help: "" },
+  {
+    key: "refresh_token",
+    label: "Refresh token",
+    secret: true,
+    help: "escopos video.publish e video.upload",
+  },
+];
+
+const TikTokProvider: Provider = {
+  id: "tiktok",
+  name: "TikTok (API oficial)",
+  kind: "internal",
+  networks: ["tiktok"],
+  fields: tiktokFields,
+  notes:
+    "Enquanto o app não passa na auditoria do TikTok, os posts saem como privados (SELF_ONLY). Para publicar em público antes disso, use um provedor externo.",
+  validateCredentials: (creds) => defaultValidate(tiktokFields, creds),
+  async publish(videoPath, title, description, creds) {
+    const tokenRes = await fetch(`${TIKTOK_API}/oauth/token/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_key: creds.client_key,
+        client_secret: creds.client_secret,
+        grant_type: "refresh_token",
+        refresh_token: creds.refresh_token,
+      }),
+    });
+    const tokenData = (await tokenRes.json()) as { access_token?: string };
+    if (!tokenData.access_token) {
+      throw new Error(
+        "TikTok: falha ao renovar token: " + JSON.stringify(tokenData).slice(0, 200)
+      );
+    }
+    const tok = tokenData.access_token;
+    const buf = fs.readFileSync(videoPath);
+    const size = buf.length;
+    const chunk = size <= 64 * 1024 * 1024 ? size : 32 * 1024 * 1024;
+    const total = Math.max(1, Math.ceil(size / chunk));
+
+    const initRes = await fetch(`${TIKTOK_API}/post/publish/video/init/`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tok}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        post_info: {
+          title: `${title} ${description}`.trim().slice(0, 2200),
+          privacy_level: creds.privacy || "SELF_ONLY",
+          disable_duet: false,
+          disable_comment: false,
+          disable_stitch: false,
+        },
+        source_info: {
+          source: "FILE_UPLOAD",
+          video_size: size,
+          chunk_size: chunk,
+          total_chunk_count: total,
+        },
+      }),
+    });
+    const initData = (await initRes.json()) as {
+      error?: { code?: string };
+      data?: { publish_id: string; upload_url: string };
+    };
+    if (initData.error?.code && initData.error.code !== "ok") {
+      throw new Error("TikTok (init): " + JSON.stringify(initData).slice(0, 300));
+    }
+    const pid = initData.data!.publish_id;
+    const upUrl = initData.data!.upload_url;
+    for (let i = 0; i < total; i++) {
+      const part = buf.subarray(i * chunk, (i + 1) * chunk);
+      const start = i * chunk;
+      const end = start + part.length - 1;
+      const upRes = await fetch(upUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": String(part.length),
+          "Content-Range": `bytes ${start}-${end}/${size}`,
+        },
+        body: part,
+      });
+      if (![200, 201, 206].includes(upRes.status)) {
+        throw new Error("TikTok (upload): " + (await upRes.text()).slice(0, 300));
+      }
+    }
+    for (let i = 0; i < 40; i++) {
+      const stRes = await fetch(`${TIKTOK_API}/post/publish/status/fetch/`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tok}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ publish_id: pid }),
+      });
+      const st = (await stRes.json()) as {
+        data?: { status?: string; fail_reason?: string };
+      };
+      if (st.data?.status === "PUBLISH_COMPLETE") {
+        return { id: pid, url: "" };
+      }
+      if (st.data?.status === "FAILED") {
+        throw new Error("TikTok recusou: " + String(st.data.fail_reason));
+      }
+      await sleep(5000);
+    }
+    return { id: pid, url: "", note: "enviado; TikTok ainda processando" };
+  },
+};
+
+const postizFields: ProviderField[] = [
+  {
+    key: "base_url",
+    label: "URL da API",
+    secret: false,
+    help: "ex.: https://app.guritso.qzz.io/api/public/v1",
+  },
+  { key: "api_key", label: "Chave de API", secret: true, help: "" },
+  {
+    key: "integration_id",
+    label: "ID da integração (canal)",
+    secret: false,
+    help: "",
+  },
+];
+
+const PostizProvider: Provider = {
+  id: "postiz",
+  name: "Postso / Postiz (externo)",
+  kind: "external",
+  networks: [
+    "facebook",
+    "instagram",
+    "youtube",
+    "tiktok",
+    "x",
+    "linkedin",
+    "threads",
+  ],
+  fields: postizFields,
+  notes: "Deixa o Postso cuidar da publicação nas redes que você já conectou lá.",
+  validateCredentials: (creds) => defaultValidate(postizFields, creds),
+  async publish(videoPath, title, description, creds, network) {
+    const base = creds.base_url.replace(/\/+$/, "");
+    const key = creds.api_key;
+    const buf = fs.readFileSync(videoPath);
+    const fd = new FormData();
+    fd.append(
+      "file",
+      new Blob([buf], { type: "video/mp4" }),
+      path.basename(videoPath)
+    );
+    const upRes = await fetch(`${base}/upload`, {
+      method: "POST",
+      headers: { Authorization: key },
+      body: fd,
+    });
+    if (!upRes.ok) {
+      throw new Error("Postiz (upload): " + (await upRes.text()).slice(0, 300));
+    }
+    const media = (await upRes.json()) as { id?: string; path?: string };
+    const postRes = await fetch(`${base}/posts`, {
+      method: "POST",
+      headers: {
+        Authorization: key,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "now",
+        shortLink: false,
+        date: new Date().toISOString(),
+        tags: [],
+        posts: [
+          {
+            integration: { id: creds.integration_id },
+            value: [
+              {
+                content: `${title}\n\n${description}`.trim(),
+                image: [{ id: media.id, path: media.path }],
+              },
+            ],
+            settings: { __type: network || "youtube" },
+          },
+        ],
+      }),
+    });
+    if (!postRes.ok) {
+      throw new Error("Postiz (post): " + (await postRes.text()).slice(0, 300));
+    }
+    const bodyText = await postRes.text();
+    return { id: bodyText.slice(0, 60), url: "" };
+  },
+};
+
+const webhookFields: ProviderField[] = [
+  { key: "url", label: "URL do webhook", secret: false, help: "" },
+  {
+    key: "secret",
+    label: "Segredo (opcional, vai no cabeçalho X-Cutso-Secret)",
+    secret: true,
+    help: "",
+  },
+];
+
+const WebhookProvider: Provider = {
+  id: "webhook",
+  name: "Webhook (externo)",
+  kind: "external",
+  networks: ["qualquer"],
+  fields: webhookFields,
+  notes:
+    "Faz POST multipart com o campo 'video' e os campos de texto title, description e network.",
+  validateCredentials(creds) {
+    const url = String(creds.url ?? "");
+    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+      throw new Error("informe a URL do webhook");
+    }
+  },
+  async publish(videoPath, title, description, creds, network) {
+    const buf = fs.readFileSync(videoPath);
+    const fd = new FormData();
+    fd.append("title", title);
+    fd.append("description", description);
+    fd.append("network", network);
+    fd.append(
+      "video",
+      new Blob([buf], { type: "video/mp4" }),
+      path.basename(videoPath)
+    );
+    const headers: Record<string, string> = {};
+    if (creds.secret) headers["X-Cutso-Secret"] = creds.secret;
+    const res = await fetch(creds.url, {
+      method: "POST",
+      headers,
+      body: fd,
+    });
+    if (res.status >= 300) {
+      const txt = await res.text();
+      throw new Error(
+        `Webhook respondeu ${res.status}: ${txt.slice(0, 200)}`
+      );
+    }
+    return { id: "", url: "", note: `webhook ${res.status}` };
+  },
+};
+
+const PROVIDERS: Provider[] = [
+  YouTubeProvider,
+  FacebookProvider,
+  InstagramProvider,
+  TikTokProvider,
+  PostizProvider,
+  WebhookProvider,
+];
+
+const BY_ID = new Map<string, Provider>(PROVIDERS.map((p) => [p.id, p]));
+
+export function getProvider(id: string): Provider | undefined {
+  return BY_ID.get(id);
+}
+
+export function describeProviders() {
+  return PROVIDERS.map((p) => ({
+    id: p.id,
+    name: p.name,
+    kind: p.kind,
+    networks: p.networks,
+    notes: p.notes,
+    fields: p.fields,
+  }));
+}

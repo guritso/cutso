@@ -12,7 +12,7 @@ async function api(path, opts = {}) {
   const r = await fetch("/api" + path, o);
   if (r.status === 401 && path !== "/me") { ME = null; location.hash = "#/login"; throw new Error("faça login"); }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.detail || "erro " + r.status);
+  if (!r.ok) throw new Error(d.detail || d.error || "erro " + r.status);
   return d;
 }
 
