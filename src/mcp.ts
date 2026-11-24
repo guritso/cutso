@@ -180,12 +180,29 @@ const MCP_TOOLS = [
         min_len: { type: "number" },
         max_len: { type: "number" },
         max_clips: { type: "number", description: "Quantidade máxima de clipes (1 a 20)." },
+        mode: { type: "string", enum: ["fill", "blur"] },
+        captions: { type: "boolean" },
+        caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
         caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
+        uppercase: { type: "boolean" },
         show_title: { type: "boolean", description: "Exibir o título do clipe queimado no vídeo." },
         title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título no vídeo." },
         title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (vídeo todo) ou start (apenas no começo)." },
+        title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa de fundo horizontal (ponta a ponta) atrás do título: none, dark ou accent." },
       },
       required: ["url"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "delete_video",
+    description: "Exclui um vídeo/rascunho e todos os seus cortes, renders e arquivos no servidor.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string" },
+      },
+      required: ["video_id"],
       additionalProperties: false,
     },
   },
@@ -303,6 +320,7 @@ const MCP_TOOLS = [
         show_title: { type: "boolean", description: "Exibir o título do clipe queimado no vídeo." },
         title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título: top, center ou bottom." },
         title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (sempre) ou start (só no começo)." },
+        title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa horizontal de fundo do título (ponta a ponta): none, dark ou accent." },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -311,6 +329,30 @@ const MCP_TOOLS = [
   {
     name: "get_render_status",
     description: "Consulta o status e metadados de um render MP4.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        render_id: { type: "string" },
+      },
+      required: ["render_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_renders",
+    description: "Lista os vídeos renderizados em Exportados (opcionalmente filtrando por video_id ou clip_id).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string" },
+        clip_id: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "delete_render",
+    description: "Exclui um vídeo renderizado (MP4 e registro em Exportados).",
     inputSchema: {
       type: "object",
       properties: {
@@ -347,6 +389,30 @@ const MCP_TOOLS = [
         },
       },
       required: ["render_id", "account_id", "title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_posts",
+    description: "Lista posts agendados, publicados ou falhos da Agenda (opcionalmente filtrando por status).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["scheduled", "publishing", "published", "failed", "cancelled"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "delete_post",
+    description: "Cancela um post agendado ou remove permanentemente um post falho/cancelado da Agenda.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        post_id: { type: "string" },
+        remove: { type: "boolean", description: "Se true, remove definitivamente mesmo se estava agendado." },
+      },
+      required: ["post_id"],
       additionalProperties: false,
     },
   },
@@ -473,19 +539,36 @@ async function executeMcpTool(
         min_len: typeof args.min_len === "number" ? args.min_len : 30,
         max_len: typeof args.max_len === "number" ? args.max_len : 90,
         max_clips: typeof args.max_clips === "number" ? args.max_clips : 8,
+        mode: args.mode === "blur" ? "blur" : "fill",
+        captions: typeof args.captions === "boolean" ? args.captions : true,
+        caption_style:
+          args.caption_style === "white" || args.caption_style === "violet" || args.caption_style === "yellow"
+            ? args.caption_style
+            : "yellow",
         caption_size:
           args.caption_size === "sm" || args.caption_size === "md" || args.caption_size === "lg" || args.caption_size === "xl"
             ? args.caption_size
             : "md",
+        uppercase: typeof args.uppercase === "boolean" ? args.uppercase : true,
         show_title: typeof args.show_title === "boolean" ? args.show_title : false,
         title_position:
           args.title_position === "top" || args.title_position === "center" || args.title_position === "bottom"
             ? args.title_position
             : "top",
         title_duration: args.title_duration === "start" || args.title_duration === "always" ? args.title_duration : "always",
+        title_background:
+          args.title_background === "dark" || args.title_background === "accent" || args.title_background === "none"
+            ? args.title_background
+            : "none",
       };
       const added = services.addVideoUrl(url, uid, opts, meta);
       return { ...added, metadata: meta, status: "queued" };
+    }
+
+    case "delete_video": {
+      const v = requireOwnedVideo(String(args.video_id || ""));
+      services.deleteVideoProject(v.id);
+      return { ok: true, video_id: v.id };
     }
 
     case "save_ai_clips": {
@@ -580,6 +663,7 @@ async function executeMcpTool(
         show_title: args.show_title,
         title_position: args.title_position,
         title_duration: args.title_duration,
+        title_background: args.title_background,
       });
       return started;
     }
@@ -599,6 +683,44 @@ async function executeMcpTool(
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
         public_url: r.status === "completed" ? auth.publicRenderUrl(r.id) : null,
       };
+    }
+
+    case "list_renders": {
+      const filterVid = typeof args.video_id === "string" ? args.video_id : null;
+      const filterCid = typeof args.clip_id === "string" ? args.clip_id : null;
+      const renders = [...db.renders.values()]
+        .map((r) => {
+          const clip = db.clips.get(r.clip_id);
+          const video = clip ? db.videos.get(clip.video_id) : undefined;
+          if (!clip || !video || video.user_id !== uid) return null;
+          if (filterVid && video.id !== filterVid) return null;
+          if (filterCid && clip.id !== filterCid) return null;
+          return {
+            id: r.id,
+            clip_id: r.clip_id,
+            clip_title: clip.title,
+            video_id: video.id,
+            video_title: video.title,
+            status: r.status,
+            duration: r.duration,
+            size: r.size,
+            error: r.error,
+            public_url: r.status === "completed" ? auth.publicRenderUrl(r.id) : null,
+            created_at: r.created_at,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .sort((a, b) => b.created_at - a.created_at);
+      return { renders };
+    }
+
+    case "delete_render": {
+      const rid = String(args.render_id || "");
+      const r = db.renders.get(rid);
+      if (!r) throw new Error("render não encontrado");
+      requireOwnedClip(r.clip_id);
+      services.deleteRender(r.id);
+      return { ok: true, render_id: r.id };
     }
 
     case "list_accounts": {
@@ -659,6 +781,28 @@ async function executeMcpTool(
       });
       saveStore();
       return { id: pid, scheduled_at: when, status: "scheduled" };
+    }
+
+    case "list_posts": {
+      const statusFilter = typeof args.status === "string" ? args.status : null;
+      const posts = [...db.posts.values()]
+        .filter((p) => p.user_id === uid && (!statusFilter || p.status === statusFilter))
+        .sort((a, b) => b.scheduled_at - a.scheduled_at);
+      return { posts };
+    }
+
+    case "delete_post": {
+      const pid = String(args.post_id || "");
+      const p = db.posts.get(pid);
+      if (!p || p.user_id !== uid) throw new Error("post não encontrado");
+      if (p.status === "scheduled" && args.remove !== true) {
+        p.status = "cancelled";
+        saveStore();
+        return { ok: true, post_id: p.id, status: "cancelled" };
+      }
+      db.posts.delete(p.id);
+      saveStore();
+      return { ok: true, post_id: p.id, removed: true };
     }
 
     default:

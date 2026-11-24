@@ -80,6 +80,7 @@ function saveConfigurePrefs(st) {
         showTitle: st.showTitle,
         titlePosition: st.titlePosition,
         titleDuration: st.titleDuration,
+        titleBackground: st.titleBackground,
       })
     );
   } catch {}
@@ -726,6 +727,9 @@ function viewConfigure() {
     titleDuration: ["always", "start"].includes(savedPrefs?.titleDuration)
       ? savedPrefs.titleDuration
       : "always",
+    titleBackground: ["none", "dark", "accent"].includes(savedPrefs?.titleBackground)
+      ? savedPrefs.titleBackground
+      : "none",
     showLogs: autoLogsEnabled(),
   };
 
@@ -881,7 +885,7 @@ function viewConfigure() {
                 </button>`
               ).join("")}
             </div>
-            <div class="options-3col" style="margin-top:14px">
+            <div class="times-grid" style="margin-top:14px">
               <div>
                 <label class="field-label" style="margin-top:0">Título no vídeo</label>
                 <select class="field" id="cfgShowTitle">
@@ -902,6 +906,14 @@ function viewConfigure() {
                 <select class="field" id="cfgTitleDur" ${!state.showTitle ? "disabled" : ""}>
                   <option value="always" ${state.titleDuration === "always" ? "selected" : ""}>Vídeo todo</option>
                   <option value="start" ${state.titleDuration === "start" ? "selected" : ""}>Apenas no começo (4s)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" style="margin-top:0">Fundo do título</label>
+                <select class="field" id="cfgTitleBg" ${!state.showTitle ? "disabled" : ""}>
+                  <option value="none" ${state.titleBackground === "none" ? "selected" : ""}>Sem fundo</option>
+                  <option value="dark" ${state.titleBackground === "dark" ? "selected" : ""}>Faixa escura (ponta a ponta)</option>
+                  <option value="accent" ${state.titleBackground === "accent" ? "selected" : ""}>Faixa na cor da legenda</option>
                 </select>
               </div>
             </div>
@@ -1070,6 +1082,7 @@ function viewConfigure() {
       state.showTitle = e.target.value === "1";
       $("#cfgTitlePos").disabled = !state.showTitle;
       $("#cfgTitleDur").disabled = !state.showTitle;
+      $("#cfgTitleBg").disabled = !state.showTitle;
       saveConfigurePrefs(state);
     };
     $("#cfgTitlePos").onchange = (e) => {
@@ -1078,6 +1091,10 @@ function viewConfigure() {
     };
     $("#cfgTitleDur").onchange = (e) => {
       state.titleDuration = e.target.value;
+      saveConfigurePrefs(state);
+    };
+    $("#cfgTitleBg").onchange = (e) => {
+      state.titleBackground = e.target.value;
       saveConfigurePrefs(state);
     };
     $("#cfgShowLogs").onchange = (e) => {
@@ -1120,6 +1137,7 @@ function viewConfigure() {
         show_title: state.showTitle,
         title_position: state.titlePosition,
         title_duration: state.titleDuration,
+        title_background: state.titleBackground,
         save_as_draft: saveAsDraft,
       };
       try {
@@ -1532,6 +1550,7 @@ async function viewVideo(id) {
               show_title: Boolean(v.options?.show_title),
               title_position: v.options?.title_position || "top",
               title_duration: v.options?.title_duration || "always",
+              title_background: v.options?.title_background || "none",
             },
           });
           CLIP_PREVIEW_TAB.set(c.id, "current");
@@ -1556,6 +1575,7 @@ function clipCard(c, v) {
   const defShowTitle = Boolean(v.options?.show_title);
   const defTitlePos = v.options?.title_position || "top";
   const defTitleDur = v.options?.title_duration || "always";
+  const defTitleBg = v.options?.title_background || "none";
 
   return `
     <div class="clip-card" id="c${c.id}">
@@ -1627,6 +1647,11 @@ function clipCard(c, v) {
             <option value="always" ${defTitleDur === "always" ? "selected" : ""}>Duração: Vídeo todo</option>
             <option value="start" ${defTitleDur === "start" ? "selected" : ""}>Duração: Só no começo</option>
           </select>
+          <select class="field" data-o="title_background" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
+            <option value="none" ${defTitleBg === "none" ? "selected" : ""}>Fundo: Nenhum</option>
+            <option value="dark" ${defTitleBg === "dark" ? "selected" : ""}>Fundo: Faixa escura</option>
+            <option value="accent" ${defTitleBg === "accent" ? "selected" : ""}>Fundo: Cor da legenda</option>
+          </select>
         </div>
 
         <div style="margin-top:10px">
@@ -1673,11 +1698,13 @@ function wireClip(c, v) {
   const showTitleSel = $('[data-o="show_title"]', el);
   const titlePosSel = $('[data-o="title_position"]', el);
   const titleDurSel = $('[data-o="title_duration"]', el);
-  if (showTitleSel && titlePosSel && titleDurSel) {
+  const titleBgSel = $('[data-o="title_background"]', el);
+  if (showTitleSel && titlePosSel && titleDurSel && titleBgSel) {
     showTitleSel.onchange = () => {
       const enabled = showTitleSel.value === "1";
       titlePosSel.disabled = !enabled;
       titleDurSel.disabled = !enabled;
+      titleBgSel.disabled = !enabled;
     };
   }
 
@@ -1817,6 +1844,7 @@ function wireClip(c, v) {
           show_title: $('[data-o="show_title"]', el).value === "1",
           title_position: $('[data-o="title_position"]', el).value,
           title_duration: $('[data-o="title_duration"]', el).value,
+          title_background: $('[data-o="title_background"]', el).value,
         },
       });
       CLIP_PREVIEW_TAB.set(c.id, "current");
@@ -2947,7 +2975,7 @@ async function viewSettings(freshToken = null) {
         </div>
 
         <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (13)</summary>
+          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (18)</summary>
           <div style="margin-top:10px">
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
               <span class="mut">JSON do cliente</span>
@@ -2955,7 +2983,7 @@ async function viewSettings(freshToken = null) {
             </div>
             <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
             <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
-              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>.
+              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
             </div>
           </div>
         </details>

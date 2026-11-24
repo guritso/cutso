@@ -395,24 +395,7 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
 
 app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
-  for (const c of services.listClips(v.id)) {
-    for (const r of db.renders.values()) {
-      if (r.clip_id === c.id) {
-        if (r.path) fs.rmSync(r.path, { force: true });
-        db.renders.delete(r.id);
-      }
-    }
-    db.clips.delete(c.id);
-  }
-  db.videos.delete(v.id);
-  db.transcripts.delete(v.id);
-  // Remove também o vídeo baixado, a miniatura e as legendas do disco.
-  const videosRoot = path.resolve(VIDEOS_DIR);
-  const videoDir = path.resolve(videosRoot, v.id);
-  if (videoDir.startsWith(videosRoot + path.sep)) {
-    fs.rmSync(videoDir, { recursive: true, force: true });
-  }
-  saveStore();
+  services.deleteVideoProject(v.id);
   res.json({ ok: true });
 });
 
@@ -493,11 +476,7 @@ app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) =>
 
 app.delete("/api/renders/:renderId", currentUser, (req: AuthedRequest, res) => {
   const r = ownRender(String(req.params.renderId), req.uid!);
-  if (r.path) fs.rmSync(r.path, { force: true });
-  const assPath = path.join(RENDERS_DIR, `${r.id}.ass`);
-  fs.rmSync(assPath, { force: true });
-  db.renders.delete(r.id);
-  saveStore();
+  services.deleteRender(r.id);
   res.json({ ok: true });
 });
 

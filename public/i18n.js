@@ -438,6 +438,7 @@
   "Ex.: Claude Desktop, Cursor": "E.g.: Claude Desktop, Cursor",
   "Gerar": "Generate",
   "Configuração JSON e ferramentas MCP (13)": "JSON config and MCP tools (13)",
+  "Configuração JSON e ferramentas MCP (18)": "JSON config and MCP tools (18)",
   "JSON do cliente": "Client JSON",
   "Transcrição:": "Transcription:",
   "Seleção de cortes:": "Clip selection:",
@@ -512,7 +513,14 @@
   "Vídeo renderizado excluído": "Rendered video deleted",
   "Post removido": "Post removed",
   "Remover falhos": "Remove failed",
-  "Posts falhos removidos": "Failed posts removed"
+  "Posts falhos removidos": "Failed posts removed",
+  "Fundo do título": "Title background",
+  "Sem fundo": "No background",
+  "Faixa escura (ponta a ponta)": "Dark bar (edge-to-edge)",
+  "Faixa na cor da legenda": "Caption-colored bar",
+  "Fundo: Nenhum": "Background: None",
+  "Fundo: Faixa escura": "Background: Dark bar",
+  "Fundo: Cor da legenda": "Background: Caption color"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };
@@ -588,6 +596,7 @@
     [/^caption_size inválido: (.+)$/, function (m) { return "invalid caption_size: " + m[1]; }],
     [/^title_position inválido: (.+)$/, function (m) { return "invalid title_position: " + m[1]; }],
     [/^title_duration inválido: (.+)$/, function (m) { return "invalid title_duration: " + m[1]; }],
+    [/^title_background inválido: (.+)$/, function (m) { return "invalid title_background: " + m[1]; }],
     [/^idioma inválido: (.+)$/, function (m) { return "invalid language: " + m[1]; }],
     [/^transcrição local falhou: (.+?)( — usando legendas do YouTube)?$/, function (m) {
       return "local transcription failed: " + sub(m[1]) + (m[2] ? " — using YouTube captions" : "");

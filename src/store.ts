@@ -26,6 +26,7 @@ export interface AnalysisOptions {
   show_title?: boolean;
   title_position?: "top" | "center" | "bottom";
   title_duration?: "always" | "start";
+  title_background?: "none" | "dark" | "accent";
   save_as_draft?: boolean;
 }
 

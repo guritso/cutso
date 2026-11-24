@@ -131,6 +131,7 @@ export function buildAss(
     showTitle?: boolean;
     titlePosition?: "top" | "center" | "bottom";
     titleDuration?: "always" | "start";
+    titleBackground?: "none" | "dark" | "accent";
   } = {}
 ): string {
   const clipDur = Math.max(0.1, end - start);
@@ -264,16 +265,18 @@ export function buildAss(
     }
   }
 
+  const titleFontSize = Math.round(
+    size >= 88 ? 64 : size >= 74 ? 56 : size <= 54 ? 42 : 48
+  );
+
   if (options.showTitle && options.titleText?.trim()) {
-    const titleSize = Math.round(
-      size >= 88 ? 64 : size >= 74 ? 56 : size <= 54 ? 42 : 48
-    );
-    const titleMaxChars = titleSize >= 60 ? 18 : titleSize >= 54 ? 21 : 24;
+    const titleMaxChars = titleFontSize >= 60 ? 18 : titleFontSize >= 54 ? 21 : 24;
     const rawTitle = upper ? options.titleText.toUpperCase() : options.titleText;
     const titleLines = wrapTitleLines(rawTitle, titleMaxChars, 3);
     if (titleLines.length > 0) {
       const pos = options.titlePosition ?? "top";
       const durMode = options.titleDuration ?? "always";
+      const bgMode = options.titleBackground ?? "none";
       const posTag =
         pos === "center"
           ? "{\\an5\\pos(540,960)}"
@@ -282,15 +285,43 @@ export function buildAss(
             : "{\\an8\\pos(540,190)}";
       const endCs = durMode === "start" ? Math.min(clipEndCs, 400) : clipEndCs;
       const fadTag = durMode === "start" ? "{\\fad(150,350)}" : "{\\fad(150,0)}";
+
+      let textOverrideTag = "";
+      if (bgMode !== "none") {
+        // Faixa horizontal de ponta a ponta (x = 0..1080) desenhada via ASS vector drawing
+        const lineH = Math.round(titleFontSize * 1.18);
+        const textH = titleLines.length * lineH;
+        const padY = Math.round(titleFontSize * 0.38);
+        const barH = textH + padY * 2;
+        const y1 =
+          pos === "center"
+            ? Math.round(960 - barH / 2)
+            : pos === "bottom"
+              ? Math.max(0, 1680 - textH - padY)
+              : Math.max(0, 190 - padY);
+        const y2 =
+          pos === "center"
+            ? Math.round(960 + barH / 2)
+            : pos === "bottom"
+              ? Math.min(H, 1680 + padY)
+              : Math.min(H, 190 + textH + padY);
+        const bgTag =
+          bgMode === "accent"
+            ? `\\1c${highlight}\\1a&H12&`
+            : "\\1c&H100E0E&\\1a&H30&";
+        lines.push(
+          `Dialogue: 1,0:00:00.00,${tsCs(endCs)},TitleBg,,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0${bgTag}\\p1}${fadTag}m 0 ${y1} l ${W} ${y1} ${W} ${y2} 0 ${y2}{\\p0}`
+        );
+        if (bgMode === "accent") {
+          textOverrideTag = "{\\1c&H0E0B0B&\\3c&H0E0B0B&\\bord0\\shad0}";
+        }
+      }
+
       lines.push(
-        `Dialogue: 1,0:00:00.00,${tsCs(endCs)},Title,,0,0,0,,${posTag}${fadTag}${titleLines.join("\\N")}`
+        `Dialogue: 2,0:00:00.00,${tsCs(endCs)},Title,,0,0,0,,${posTag}${textOverrideTag}${fadTag}${titleLines.join("\\N")}`
       );
     }
   }
-
-  const titleFontSize = Math.round(
-    size >= 88 ? 64 : size >= 74 ? 56 : size <= 54 ? 42 : 48
-  );
 
   // WrapStyle: 2 desativa quebra automática surpresa no libass — usa apenas nossos \N determinísticos
   const header = `[Script Info]
@@ -304,6 +335,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,${font},${size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,${marginV},1
 Style: Title,${font},${titleFontSize},${highlight},${highlight},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,8,72,72,180,1
+Style: TitleBg,${font},48,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -328,6 +360,7 @@ export async function renderClip(params: {
   showTitle?: boolean;
   titlePosition?: "top" | "center" | "bottom";
   titleDuration?: "always" | "start";
+  titleBackground?: "none" | "dark" | "accent";
   maxSeconds?: number | null;
 }): Promise<{ duration: number; size: number }> {
   const dur = params.end - params.start;
@@ -357,6 +390,7 @@ export async function renderClip(params: {
       showTitle: wantTitle,
       titlePosition: params.titlePosition ?? "top",
       titleDuration: params.titleDuration ?? "always",
+      titleBackground: params.titleBackground ?? "none",
     });
     if (assText.includes("Dialogue:")) {
       fs.writeFileSync(assPath, assText, "utf-8");

@@ -1570,6 +1570,13 @@ export function startRender(
   ) {
     throw new Error(`title_duration inválido: "${String(options.title_duration)}" (use always ou start)`);
   }
+  if (
+    options.title_background !== undefined &&
+    options.title_background !== null &&
+    !["none", "dark", "accent"].includes(String(options.title_background))
+  ) {
+    throw new Error(`title_background inválido: "${String(options.title_background)}" (use none, dark ou accent)`);
+  }
   if (options.crop_x !== undefined && options.crop_x !== null) {
     const cx = Number(options.crop_x);
     if (!Number.isFinite(cx) || cx < 0 || cx > 1) {
@@ -1621,6 +1628,40 @@ export function startRender(
   return { render_id: rid, job_id: jid };
 }
 
+export function deleteRender(renderId: string): boolean {
+  const r = db.renders.get(renderId);
+  if (!r) return false;
+  if (r.path) fs.rmSync(r.path, { force: true });
+  fs.rmSync(path.join(RENDERS_DIR, `${r.id}.ass`), { force: true });
+  db.renders.delete(r.id);
+  saveStore();
+  return true;
+}
+
+export function deleteVideoProject(videoId: string): boolean {
+  const v = db.videos.get(videoId);
+  if (!v) return false;
+  for (const c of listClips(v.id)) {
+    for (const r of [...db.renders.values()]) {
+      if (r.clip_id === c.id) {
+        if (r.path) fs.rmSync(r.path, { force: true });
+        fs.rmSync(path.join(RENDERS_DIR, `${r.id}.ass`), { force: true });
+        db.renders.delete(r.id);
+      }
+    }
+    db.clips.delete(c.id);
+  }
+  db.videos.delete(v.id);
+  db.transcripts.delete(v.id);
+  const videosRoot = path.resolve(VIDEOS_DIR);
+  const videoDir = path.resolve(videosRoot, v.id);
+  if (videoDir.startsWith(videosRoot + path.sep)) {
+    fs.rmSync(videoDir, { recursive: true, force: true });
+  }
+  saveStore();
+  return true;
+}
+
 async function processRenderJob(renderId: string, jobId: string, clip: Clip): Promise<void> {
   const r = db.renders.get(renderId);
   const job = db.jobs.get(jobId);
@@ -1646,6 +1687,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       show_title?: boolean;
       title_position?: "top" | "center" | "bottom";
       title_duration?: "always" | "start";
+      title_background?: "none" | "dark" | "accent";
       max_seconds?: number | null;
     };
     const transcript = db.transcripts.get(clip.video_id) || {
@@ -1672,6 +1714,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       showTitle: opts.show_title ?? video.options.show_title ?? false,
       titlePosition: opts.title_position ?? video.options.title_position ?? "top",
       titleDuration: opts.title_duration ?? video.options.title_duration ?? "always",
+      titleBackground: opts.title_background ?? video.options.title_background ?? "none",
       maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
     });
 
