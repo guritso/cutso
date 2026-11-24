@@ -52,32 +52,121 @@ function cleanAssText(text: string): string {
   return text.replace(/[{}\\]/g, "").replace(/\s+/g, " ").trim();
 }
 
-function wrapTitleLines(rawTitle: string, maxCharsPerLine = 24, maxLines = 3): string[] {
-  const clean = cleanAssText(rawTitle);
-  if (!clean) return [];
-  const words = clean.split(" ").filter(Boolean);
-  const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    const cand = cur ? `${cur} ${w}` : w;
-    if (cand.length <= maxCharsPerLine || !cur) {
-      cur = cand;
-    } else {
-      lines.push(cur);
-      if (lines.length >= maxLines) {
-        cur = "";
-        break;
+const MIN_TITLE_FONT = 40;
+const MAX_TITLE_FONT = 104;
+const TITLE_MAX_WIDTH = 960;
+
+function estimateCharWidthRatio(ch: string): number {
+  if (" .,:;!|'`iIljtf".includes(ch)) return 0.34;
+  if ("r-()[]{}/\\".includes(ch)) return 0.42;
+  if ("mwMW".includes(ch)) return 0.92;
+  if (ch >= "A" && ch <= "Z") {
+    return "JLEFPSTZ?".includes(ch) ? 0.64 : 0.76;
+  }
+  if ("ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝ".includes(ch)) return 0.76;
+  return 0.59;
+}
+
+function estimateTextWidth(text: string, fontSize: number): number {
+  let units = 0;
+  for (const ch of text) {
+    units += estimateCharWidthRatio(ch);
+  }
+  // Pequena folga de kerning/bold para evitar qualquer toque nas laterais
+  return units * fontSize * 1.04;
+}
+
+function splitWordsIntoLines(words: string[], targetLines: number): string[] {
+  if (words.length === 0) return [];
+  const n = Math.min(Math.max(1, targetLines), words.length);
+  if (n === 1) return [words.join(" ")];
+
+  const wordUnits = words.map((w) => {
+    let u = 0;
+    for (const ch of w) u += estimateCharWidthRatio(ch);
+    return u;
+  });
+  const spaceUnit = estimateCharWidthRatio(" ");
+
+  const lineUnits = (i: number, j: number): number => {
+    let sum = 0;
+    for (let k = i; k < j; k++) sum += wordUnits[k];
+    return sum + Math.max(0, j - i - 1) * spaceUnit;
+  };
+
+  if (n === 2) {
+    let bestSplit = 1;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (let s = 1; s < words.length; s++) {
+      const w1 = lineUnits(0, s);
+      const w2 = lineUnits(s, words.length);
+      const score = Math.max(w1, w2) * 10 + Math.abs(w1 - w2);
+      if (score < bestScore) {
+        bestScore = score;
+        bestSplit = s;
       }
-      cur = w;
+    }
+    return [words.slice(0, bestSplit).join(" "), words.slice(bestSplit).join(" ")];
+  }
+
+  // n === 3
+  let bestS1 = 1;
+  let bestS2 = 2;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (let s1 = 1; s1 < words.length - 1; s1++) {
+    for (let s2 = s1 + 1; s2 < words.length; s2++) {
+      const w1 = lineUnits(0, s1);
+      const w2 = lineUnits(s1, s2);
+      const w3 = lineUnits(s2, words.length);
+      const maxW = Math.max(w1, w2, w3);
+      const minW = Math.min(w1, w2, w3);
+      const score = maxW * 10 + (maxW - minW);
+      if (score < bestScore) {
+        bestScore = score;
+        bestS1 = s1;
+        bestS2 = s2;
+      }
     }
   }
-  if (cur && lines.length < maxLines) {
-    lines.push(cur);
-  } else if (cur && lines.length === maxLines) {
-    const last = lines[maxLines - 1];
-    lines[maxLines - 1] = last.length > maxCharsPerLine - 1 ? `${last.slice(0, maxCharsPerLine - 1)}…` : `${last}…`;
+  return [
+    words.slice(0, bestS1).join(" "),
+    words.slice(bestS1, bestS2).join(" "),
+    words.slice(bestS2).join(" "),
+  ];
+}
+
+function fitTitleLayout(
+  rawTitle: string,
+  maxWidth = TITLE_MAX_WIDTH
+): { lines: string[]; fontSize: number } {
+  const clean = cleanAssText(rawTitle);
+  if (!clean) return { lines: [], fontSize: MAX_TITLE_FONT };
+  const words = clean.split(" ").filter(Boolean);
+  if (words.length === 0) return { lines: [], fontSize: MAX_TITLE_FONT };
+
+  let best: { lines: string[]; fontSize: number; score: number } | null = null;
+  const maxLines = Math.min(3, words.length);
+
+  for (let numLines = 1; numLines <= maxLines; numLines++) {
+    const candidateLines = splitWordsIntoLines(words, numLines);
+    const maxUnits = Math.max(
+      ...candidateLines.map((ln) => estimateTextWidth(ln, 1))
+    );
+    const rawFit = maxUnits > 0 ? Math.floor(maxWidth / maxUnits) : MAX_TITLE_FONT;
+    const fontSize = Math.max(MIN_TITLE_FONT, Math.min(MAX_TITLE_FONT, rawFit));
+    // Prefere menos linhas (1 linha cheia em títulos curtos; 2-3 linhas em títulos médios/longos)
+    const linePenalty = numLines === 1 ? 0 : numLines === 2 ? 18 : 24;
+    const overflowPenalty = rawFit < MIN_TITLE_FONT ? (MIN_TITLE_FONT - rawFit) * 4 : 0;
+    const score = fontSize - linePenalty - overflowPenalty;
+    if (!best || score > best.score) {
+      best = { lines: candidateLines, fontSize, score };
+    }
   }
-  return lines;
+
+  return {
+    lines: best ? best.lines : [clean],
+    fontSize: best ? best.fontSize : 64,
+  };
 }
 
 /**
@@ -265,46 +354,48 @@ export function buildAss(
     }
   }
 
-  const titleFontSize = Math.round(
-    size >= 88 ? 64 : size >= 74 ? 56 : size <= 54 ? 42 : 48
-  );
+  let titleFontSize = 72;
+  let titleOutline = 5;
 
   if (options.showTitle && options.titleText?.trim()) {
-    const titleMaxChars = titleFontSize >= 60 ? 18 : titleFontSize >= 54 ? 21 : 24;
     const rawTitle = upper ? options.titleText.toUpperCase() : options.titleText;
-    const titleLines = wrapTitleLines(rawTitle, titleMaxChars, 3);
+    const layout = fitTitleLayout(rawTitle, TITLE_MAX_WIDTH);
+    const titleLines = layout.lines;
+    titleFontSize = layout.fontSize;
+    titleOutline = Math.max(4, Math.round(titleFontSize * 0.08));
+
     if (titleLines.length > 0) {
       const pos = options.titlePosition ?? "top";
       const durMode = options.titleDuration ?? "always";
       const bgMode = options.titleBackground ?? "none";
-      const posTag =
+
+      // Altura real das linhas no libass (DejaVu Sans Bold ~1.05x FontSize por linha)
+      const lineH = Math.round(titleFontSize * 1.06);
+      const textH = titleLines.length * lineH;
+      const padY = Math.round(titleFontSize * 0.42);
+      const barH = textH + padY * 2;
+      const minCenterTop = Math.round(barH / 2) + 84;
+      const maxCenterBottom = H - Math.round(barH / 2) - 140;
+      const centerY =
         pos === "center"
-          ? "{\\an5\\pos(540,960)}"
+          ? Math.round(H / 2)
           : pos === "bottom"
-            ? "{\\an2\\pos(540,1680)}"
-            : "{\\an8\\pos(540,190)}";
+            ? Math.min(maxCenterBottom, 1600)
+            : Math.max(minCenterTop, 220);
+
+      // \an5 centraliza o bloco no meio do em-box; letras sem descendentes ficam levemente acima do centro óptico
+      const lastLine = titleLines[titleLines.length - 1] ?? "";
+      const hasDescenders = !upper && /[gjpqyç]/.test(lastLine);
+      const opticalY = centerY + (hasDescenders ? 0 : Math.round(titleFontSize * 0.07));
+      const posTag = `{\\an5\\pos(540,${opticalY})}`;
       const endCs = durMode === "start" ? Math.min(clipEndCs, 400) : clipEndCs;
       const fadTag = durMode === "start" ? "{\\fad(150,350)}" : "{\\fad(150,0)}";
 
       let textOverrideTag = "";
       if (bgMode !== "none") {
-        // Faixa horizontal de ponta a ponta (x = 0..1080) desenhada via ASS vector drawing
-        const lineH = Math.round(titleFontSize * 1.18);
-        const textH = titleLines.length * lineH;
-        const padY = Math.round(titleFontSize * 0.38);
-        const barH = textH + padY * 2;
-        const y1 =
-          pos === "center"
-            ? Math.round(960 - barH / 2)
-            : pos === "bottom"
-              ? Math.max(0, 1680 - textH - padY)
-              : Math.max(0, 190 - padY);
-        const y2 =
-          pos === "center"
-            ? Math.round(960 + barH / 2)
-            : pos === "bottom"
-              ? Math.min(H, 1680 + padY)
-              : Math.min(H, 190 + textH + padY);
+        // Faixa horizontal de ponta a ponta (x = 0..1080) simétrica em relação ao centerY
+        const y1 = Math.max(0, Math.round(centerY - barH / 2));
+        const y2 = Math.min(H, Math.round(centerY + barH / 2));
         const bgTag =
           bgMode === "accent"
             ? `\\1c${highlight}\\1a&H12&`
@@ -314,6 +405,8 @@ export function buildAss(
         );
         if (bgMode === "accent") {
           textOverrideTag = "{\\1c&H0E0B0B&\\3c&H0E0B0B&\\bord0\\shad0}";
+        } else {
+          textOverrideTag = "{\\bord3\\shad0}";
         }
       }
 
@@ -334,7 +427,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,${font},${size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,${marginV},1
-Style: Title,${font},${titleFontSize},${highlight},${highlight},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,8,72,72,180,1
+Style: Title,${font},${titleFontSize},${highlight},${highlight},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,${titleOutline},2,5,40,40,0,1
 Style: TitleBg,${font},48,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
