@@ -25,6 +25,21 @@ let ME = null;
 let CFG = {};
 let poll = null;
 let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, duration_detected, resolution, thumbnail_url }
+const OPEN_LOGS = new Set();
+
+function autoLogsEnabled() {
+  try {
+    return localStorage.getItem("cutso_auto_logs") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function setAutoLogsEnabled(val) {
+  try {
+    localStorage.setItem("cutso_auto_logs", val ? "1" : "0");
+  } catch {}
+}
 
 let TOKEN = "";
 
@@ -536,10 +551,13 @@ function viewConfigure() {
     durPreset: initialDur < 30 ? "15-30" : "30-90",
     minLen: initialDur < 30 ? 10 : 30,
     maxLen: initialDur < 30 ? Math.max(15, initialDur) : 89,
+    maxClips: 8,
     mode: "fill",
     captionStyle: "yellow",
+    captionSize: "md",
     captions: true,
     uppercase: true,
+    showLogs: autoLogsEnabled(),
   };
 
   const FOCUS_OPTS = [
@@ -568,10 +586,9 @@ function viewConfigure() {
   function estClipsText() {
     const span = Math.max(5, state.trimEnd - state.trimStart);
     const avg = (state.minLen + state.maxLen) / 2;
-    const est = Math.max(1, Math.min(12, Math.round(span / Math.max(15, avg))));
-    const low = Math.max(1, est - 1);
-    const high = Math.min(15, est + 2);
-    return `≈ ${low} a ${high} clipes`;
+    const est = Math.max(1, Math.min(state.maxClips, Math.round(span / Math.max(15, avg))));
+    const low = Math.max(1, Math.min(est, state.maxClips));
+    return `até ${state.maxClips} clipes (≈ ${low})`;
   }
 
   function render() {
@@ -627,7 +644,7 @@ function viewConfigure() {
 
           <div class="config-block">
             <div class="config-head">
-              <div class="config-label">◷ Duração de cada clipe</div>
+              <div class="config-label">◷ Duração e quantidade de clipes</div>
               <div style="color:var(--acc);font-size:13px;font-weight:600" id="estText">${estClipsText()}</div>
             </div>
             <div class="seg-bar">
@@ -643,6 +660,17 @@ function viewConfigure() {
                   </div>`
                 : ""
             }
+            <div class="row" style="margin-top:12px;justify-content:space-between">
+              <span class="mut">Quantidade máxima de clipes escolhidos</span>
+              <div class="row" style="gap:6px">
+                ${[3, 5, 8, 12, 15]
+                  .map(
+                    (n) => `<button type="button" class="tab-btn ${state.maxClips === n ? "active" : ""}" data-maxc="${n}">${n}</button>`
+                  )
+                  .join("")}
+                <input class="field num" id="cfgMaxClips" type="number" min="1" max="20" value="${state.maxClips}" style="width:68px;padding:5px 8px">
+              </div>
+            </div>
             ${
               state.maxLen > 89
                 ? `<div class="mut" style="margin-top:8px">Nota: cortes acima de 89 s excedem o limite do Instagram/Facebook Reels (use a opção de liberar limite ao renderizar).</div>`
@@ -654,7 +682,7 @@ function viewConfigure() {
             <div class="config-head">
               <div class="config-label">▣ Estilo da legenda e visual</div>
             </div>
-            <div class="times-grid" style="margin-bottom:12px">
+            <div class="options-3col" style="margin-bottom:12px">
               <div>
                 <label class="field-label" style="margin-top:0">Enquadramento 9:16</label>
                 <select class="field" id="cfgMode">
@@ -662,11 +690,19 @@ function viewConfigure() {
                   <option value="blur" ${state.mode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
                 </select>
               </div>
-              <div style="display:flex;align-items:flex-end;gap:16px;padding-bottom:8px">
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13.5px">
-                  <input type="checkbox" id="cfgCap" ${state.captions ? "checked" : ""}> Legendas automáticas
+              <div>
+                <label class="field-label" style="margin-top:0">Tamanho da legenda</label>
+                <select class="field" id="cfgCapSize">
+                  <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>Pequena (compacta)</option>
+                  <option value="md" ${state.captionSize === "md" ? "selected" : ""}>Média (padrão)</option>
+                  <option value="lg" ${state.captionSize === "lg" ? "selected" : ""}>Grande (impacto)</option>
+                </select>
+              </div>
+              <div style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px">
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
+                  <input type="checkbox" id="cfgCap" ${state.captions ? "checked" : ""}> Legendas
                 </label>
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13.5px">
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
                   <input type="checkbox" id="cfgUp" ${state.uppercase ? "checked" : ""}> Caixa alta
                 </label>
               </div>
@@ -675,7 +711,7 @@ function viewConfigure() {
               ${STYLES.map(
                 (st) => `
                 <button type="button" class="style-card ${state.captionStyle === st.id ? "active" : ""}" data-style="${st.id}">
-                  <div class="style-preview" style="color:${st.color}">${st.preview}</div>
+                  <div class="style-preview" style="color:${st.color};font-size:${state.captionSize === "sm" ? "11.5px" : state.captionSize === "lg" ? "15px" : "13px"}">${st.preview}</div>
                   <div class="mut">${st.name}</div>
                 </button>`
               ).join("")}
@@ -713,7 +749,11 @@ function viewConfigure() {
             <span class="mut">Motor na web</span>
             <strong>${CFG.gemini_configured ? "Gemini AI ativo" : "Rascunho MCP / Heurística"}</strong>
           </div>
-          <button class="hero-cta" id="startBtn" style="margin-top:4px">Gerar clipes</button>
+          <label class="check-row" style="margin-top:2px">
+            <input type="checkbox" id="cfgShowLogs" ${state.showLogs ? "checked" : ""}>
+            <span>Abrir logs ao gerar</span>
+          </label>
+          <button class="hero-cta" id="startBtn" style="margin-top:0">Gerar clipes</button>
           <button class="btn ghost" id="draftBtn" style="width:100%">Salvar como rascunho (MCP)</button>
           <a class="btn ghost" href="#/" style="width:100%">Cancelar</a>
         </aside>
@@ -798,9 +838,30 @@ function viewConfigure() {
       };
     }
 
+    app.querySelectorAll("[data-maxc]").forEach((b) => {
+      b.onclick = () => {
+        state.maxClips = Math.max(1, Math.min(20, Number(b.dataset.maxc) || 8));
+        render();
+      };
+    });
+    if ($("#cfgMaxClips")) {
+      $("#cfgMaxClips").onchange = (e) => {
+        state.maxClips = Math.max(1, Math.min(20, Math.round(Number(e.target.value) || 8)));
+        render();
+      };
+    }
+
     $("#cfgMode").onchange = (e) => { state.mode = e.target.value; };
+    $("#cfgCapSize").onchange = (e) => {
+      state.captionSize = e.target.value;
+      render();
+    };
     $("#cfgCap").onchange = (e) => { state.captions = e.target.checked; };
     $("#cfgUp").onchange = (e) => { state.uppercase = e.target.checked; };
+    $("#cfgShowLogs").onchange = (e) => {
+      state.showLogs = e.target.checked;
+      setAutoLogsEnabled(state.showLogs);
+    };
     app.querySelectorAll("[data-style]").forEach((b) => {
       b.onclick = () => {
         state.captionStyle = b.dataset.style;
@@ -826,9 +887,11 @@ function viewConfigure() {
         custom_prompt: state.customPrompt,
         min_len: state.minLen,
         max_len: state.maxLen,
+        max_clips: state.maxClips,
         mode: state.mode,
         captions: state.captions,
         caption_style: state.captionStyle,
+        caption_size: state.captionSize,
         uppercase: state.uppercase,
         save_as_draft: saveAsDraft,
       };
@@ -855,6 +918,9 @@ function viewConfigure() {
             },
           });
         }
+        if (state.showLogs && res?.video_id) {
+          OPEN_LOGS.add(res.video_id);
+        }
         PENDING_DRAFT = null;
         location.hash = "#/v/" + res.video_id;
       } catch (err) {
@@ -874,15 +940,134 @@ function viewConfigure() {
 }
 
 // ---------- vídeo, transcrição e cortes ----------
+function fmtLogTime(ts) {
+  if (!ts) return "--:--:--";
+  const d = new Date(ts * 1000);
+  return (
+    String(d.getHours()).padStart(2, "0") +
+    ":" +
+    String(d.getMinutes()).padStart(2, "0") +
+    ":" +
+    String(d.getSeconds()).padStart(2, "0")
+  );
+}
+
+function renderPipelineSteps(v, tr, engineLabel) {
+  const segCount = tr.segments?.length || 0;
+  const st = v.status;
+
+  let s1State = "pending";
+  let s1Sub = "aguardando";
+  if (st === "queued" || st === "downloading") {
+    s1State = "active";
+    s1Sub = v.message || "baixando o vídeo";
+  } else if (st === "failed" && !v.has_real_media) {
+    s1State = "error";
+    s1Sub = "falha no download";
+  } else if (v.has_real_media || ["transcribing", "selecting", "ready", "draft"].includes(st)) {
+    s1State = "done";
+    s1Sub = `${v.resolution || "MP4"}${v.duration ? ` · ${fmt(v.duration)}` : ""}`;
+  }
+
+  let s2State = "pending";
+  let s2Sub = "aguardando";
+  if (st === "transcribing") {
+    s2State = "active";
+    s2Sub = v.message || "transcrevendo o áudio (Whisper)";
+  } else if (st === "failed" && v.has_real_media && segCount === 0) {
+    s2State = "error";
+    s2Sub = "sem transcrição";
+  } else if (["selecting", "ready", "draft"].includes(st)) {
+    if (segCount > 0) {
+      s2State = "done";
+      s2Sub = `${segCount} trechos (${tr.source || "whisper"})`;
+    } else {
+      s2State = "warn";
+      s2Sub = "sem transcrição";
+    }
+  }
+
+  let s3State = "pending";
+  let s3Sub = "aguardando";
+  if (st === "selecting") {
+    s3State = "active";
+    s3Sub = v.message || "selecionando melhores trechos";
+  } else if (st === "ready") {
+    s3State = "done";
+    s3Sub = `${v.clips?.length || 0} cortes (${engineLabel})`;
+  } else if (st === "draft") {
+    s3State = "done";
+    s3Sub = "rascunho MCP";
+  } else if (st === "failed" && v.has_real_media && segCount > 0) {
+    s3State = "error";
+    s3Sub = "Falhou";
+  }
+
+  const steps = [
+    { label: "1. Download / Mídia", state: s1State, sub: s1Sub },
+    { label: "2. Transcrição", state: s2State, sub: s2Sub },
+    { label: "3. Escolha de clipes", state: s3State, sub: s3Sub },
+  ];
+
+  return `<div class="steps-bar">
+    ${steps
+      .map(
+        (s) => `<div class="step-item ${s.state}">
+          <div class="step-head"><span class="step-dot"></span><span>${s.label}</span></div>
+          <div class="step-sub">${esc(s.sub)}</div>
+        </div>`
+      )
+      .join("")}
+  </div>`;
+}
+
+function renderLogsPanel(logs) {
+  const rows = (logs || []).length
+    ? logs
+        .map(
+          (l) => `<div class="log-row ${esc(l.level || "info")}" data-no-i18n>
+            <span class="log-ts">${fmtLogTime(l.ts)}</span>
+            <span class="log-step">[${esc(l.step || "info")}]</span>
+            <span class="log-msg">${esc(l.text)}</span>
+          </div>`
+        )
+        .join("")
+    : `<div class="mut">Aguardando registros de execução...</div>`;
+
+  return `<div class="log-panel">
+    <div class="log-head">
+      <span>Logs de processamento</span>
+      <button class="btn ghost sm" type="button" id="copyLogsBtn">Copiar logs</button>
+    </div>
+    <div class="log-box" id="logBox">${rows}</div>
+  </div>`;
+}
+
 async function viewVideo(id) {
+  const prevTrEl = $("#trEdit");
+  const prevTrDirty =
+    prevTrEl &&
+    prevTrEl.dataset.videoId === id &&
+    prevTrEl.dataset.dirty === "1"
+      ? prevTrEl.value
+      : null;
+  const prevTrOpen =
+    $("#trDetails") && $("#trDetails").dataset.videoId === id
+      ? $("#trDetails").open
+      : null;
+
   const [v, tr] = await Promise.all([
     api("/videos/" + id),
     api(`/videos/${id}/transcript`).catch(() => ({ segments: [], source: "none" })),
   ]);
+  if (location.hash !== "#/v/" + id) return;
   renderShell("home", v.title || "Vídeo", "#/");
 
   const isDraft = v.status === "draft";
   const isProcessing = !["ready", "failed", "draft"].includes(v.status);
+  const logs = Array.isArray(v.logs) ? v.logs : [];
+  const logsOpen = OPEN_LOGS.has(id);
+  const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
   const maxReel = CFG.max_reel_seconds || 89;
   const engineLabel =
     v.analysis_engine === "gemini"
@@ -910,10 +1095,31 @@ async function viewVideo(id) {
           </div>
         </div>
         <div class="row">
+          <button class="btn ghost sm" type="button" id="toggleLogs">${
+            logsOpen ? `Ocultar logs (${logs.length})` : `Ver logs (${logs.length})`
+          }</button>
+          <select class="field" id="reMaxClips" title="Quantidade máxima de clipes" style="width:auto;padding:5px 10px;font-size:12.5px">
+            ${[3, 5, 8, 12, 15, 20]
+              .map(
+                (n) => `<option value="${n}" ${(v.options?.max_clips || 8) === n ? "selected" : ""}>Máx. ${n} clipes</option>`
+              )
+              .join("")}
+          </select>
           <button class="btn ghost sm" id="re">${isDraft ? "Gerar agora na web" : "Reanalisar"}</button>
           <button class="btn danger sm" id="del">Excluir</button>
         </div>
       </div>
+
+      ${isProcessing || v.status === "failed" || logsOpen ? renderPipelineSteps(v, tr, engineLabel) : ""}
+
+      ${
+        isProcessing
+          ? `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
+             <div class="mut" style="margin-top:6px">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span></div>`
+          : ""
+      }
+
+      ${logsOpen ? renderLogsPanel(logs) : ""}
 
       ${
         isDraft
@@ -936,12 +1142,13 @@ async function viewVideo(id) {
              </div>`
           : ""
       }
-      ${isProcessing ? `<div class="bar" style="margin-top:12px"><i style="width:60%"></i></div><div class="mut" style="margin-top:6px">Analisando vídeo e preparando transcrição...</div>` : ""}
       ${v.status === "failed" ? `<div class="err">${esc(v.error)}</div>` : ""}
       ${v.warning ? `<div class="mut" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">Aviso: <span>${esc(v.warning)}</span></div>` : ""}
     </div>
 
-    <details class="card" style="margin-bottom:18px" ${tr.segments?.length ? "" : "open"}>
+    <details class="card" id="trDetails" data-video-id="${esc(id)}" style="margin-bottom:18px" ${
+      prevTrOpen !== null ? (prevTrOpen ? "open" : "") : tr.segments?.length ? "" : "open"
+    }>
       <summary style="cursor:pointer;font-weight:600">
         Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(tr.source && tr.source !== "none" ? tr.source : "nenhuma")}${tr.language && tr.language !== "und" ? ` · idioma: ${esc(tr.language)}` : ""})
       </summary>
@@ -962,8 +1169,10 @@ async function viewVideo(id) {
             : `<div class="mut" style="margin-bottom:8px">Este vídeo ainda não tem transcrição. Use "Transcrever novamente (Whisper)" ou cole uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salve.</div>`
         }
         <label class="field-label">Editar ou colar transcrição</label>
-        <textarea class="field" id="trEdit" rows="3" placeholder="[00:05] Frase inicial do vídeo...">${esc(
-          (tr.segments || []).map((s) => `[${fmt(s.start)}] ${s.text}`).join("\n")
+        <textarea class="field" id="trEdit" data-video-id="${esc(id)}" rows="3" placeholder="[00:05] Frase inicial do vídeo...">${esc(
+          prevTrDirty !== null
+            ? prevTrDirty
+            : (tr.segments || []).map((s) => `[${fmt(s.start)}] ${s.text}`).join("\n")
         )}</textarea>
         <div class="row" style="margin-top:8px">
           <button class="btn ghost sm" id="saveTr">Salvar transcrição</button>
@@ -994,12 +1203,38 @@ async function viewVideo(id) {
     </div>
   `;
 
+  if ($("#trEdit")) {
+    if (prevTrDirty !== null) $("#trEdit").dataset.dirty = "1";
+    $("#trEdit").oninput = (e) => {
+      e.target.dataset.dirty = "1";
+    };
+  }
+
+  if (logsOpen && $("#logBox")) {
+    $("#logBox").scrollTop = $("#logBox").scrollHeight;
+  }
+
+  $("#toggleLogs").onclick = () => {
+    if (OPEN_LOGS.has(id)) OPEN_LOGS.delete(id);
+    else OPEN_LOGS.add(id);
+    viewVideo(id).catch((e) => toast(e.message));
+  };
+
+  if ($("#copyLogsBtn")) {
+    $("#copyLogsBtn").onclick = () => {
+      const txt = logs
+        .map((l) => `${fmtLogTime(l.ts)} [${l.step || "info"}] ${l.text}`)
+        .join("\n");
+      copyText(txt || "Sem logs ainda.", "Logs copiados");
+    };
+  }
+
   if (isProcessing) {
     poll = setTimeout(() => {
       if (location.hash === "#/v/" + id) {
         viewVideo(id).catch((e) => toast(e.message));
       }
-    }, 2000);
+    }, 1200);
   }
 
   $("#re").onclick = async () => {
@@ -1007,7 +1242,8 @@ async function viewVideo(id) {
     btn.disabled = true;
     btn.textContent = "Gerando cortes...";
     try {
-      await api(`/videos/${id}/reanalyze`, { method: "POST", body: {} });
+      const maxClips = Number($("#reMaxClips")?.value || v.options?.max_clips || 8);
+      await api(`/videos/${id}/reanalyze`, { method: "POST", body: { max_clips: maxClips } });
       toast("Cortes gerados");
       viewVideo(id);
     } catch (e) {
@@ -1023,6 +1259,7 @@ async function viewVideo(id) {
     try {
       await api(`/videos/${id}/transcribe`, { method: "POST", body: {} });
       toast("Transcrição iniciada");
+      OPEN_LOGS.add(id);
       viewVideo(id);
     } catch (e) {
       toast(e.message);
@@ -1060,6 +1297,7 @@ async function viewVideo(id) {
               body: {
                 mode: v.options?.mode || "fill",
                 caption_style: v.options?.caption_style || "yellow",
+                caption_size: v.options?.caption_size || "md",
                 captions: v.options?.captions !== false,
                 uppercase: v.options?.uppercase !== false,
                 max_seconds: maxReel,
@@ -1081,6 +1319,7 @@ function clipCard(c, v, maxReel) {
   const d = c.end - c.start;
   const defMode = v.options?.mode || "fill";
   const defStyle = v.options?.caption_style || "yellow";
+  const defSize = v.options?.caption_size || "md";
   const defCaps = v.options?.captions !== false;
   const defUpper = v.options?.uppercase !== false;
 
@@ -1126,6 +1365,11 @@ function clipCard(c, v, maxReel) {
             <option value="yellow" ${defStyle === "yellow" ? "selected" : ""}>Legenda Amarela</option>
             <option value="white" ${defStyle === "white" ? "selected" : ""}>Legenda Branca</option>
             <option value="violet" ${defStyle === "violet" ? "selected" : ""}>Legenda Lavanda</option>
+          </select>
+          <select class="field" data-o="caption_size" style="width:auto">
+            <option value="sm" ${defSize === "sm" ? "selected" : ""}>Legenda Pequena</option>
+            <option value="md" ${defSize === "md" ? "selected" : ""}>Legenda Média</option>
+            <option value="lg" ${defSize === "lg" ? "selected" : ""}>Legenda Grande</option>
           </select>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
             <input data-o="captions" type="checkbox" ${defCaps ? "checked" : ""}> legendas
@@ -1240,6 +1484,7 @@ function wireClip(c, v, maxReel) {
           mode: $('[data-o="mode"]', el).value,
           crop_x: parseFloat($('[data-o="crop_x"]', el).value || "0.5"),
           caption_style: $('[data-o="caption_style"]', el).value,
+          caption_size: $('[data-o="caption_size"]', el).value,
           captions: $('[data-o="captions"]', el).checked,
           uppercase: $('[data-o="uppercase"]', el).checked,
           max_seconds: dur > maxReel ? null : maxReel,
@@ -1360,164 +1605,605 @@ async function openSchedule(renderId, clip) {
   $("#x", dlg).onclick = () => dlg.remove();
 }
 
-// ---------- contas ----------
+// ---------- contas (Redes) ----------
+const PLATFORM_ICONS = {
+  youtube: `<svg width="36" height="36" viewBox="0 0 24 24" fill="none"><rect x="2" y="5" width="20" height="14" rx="4" fill="#ff0000"/><path d="M10 9.2v5.6l5-2.8-5-2.8z" fill="#fff"/></svg>`,
+  tiktok: `<svg width="34" height="34" viewBox="0 0 24 24" fill="none"><path d="M16.6 5.8A4.8 4.8 0 0 1 14 2h-3v13.2a2.6 2.6 0 1 1-1.8-2.5V9.6a5.6 5.6 0 1 0 4.8 5.6V8.4a7.7 7.7 0 0 0 4.5 1.4V6.8a4.7 4.7 0 0 1-1.9-1z" fill="#25f4ee" transform="translate(-0.7,-0.5)"/><path d="M16.6 5.8A4.8 4.8 0 0 1 14 2h-3v13.2a2.6 2.6 0 1 1-1.8-2.5V9.6a5.6 5.6 0 1 0 4.8 5.6V8.4a7.7 7.7 0 0 0 4.5 1.4V6.8a4.7 4.7 0 0 1-1.9-1z" fill="#fe2c55" transform="translate(0.7,0.5)"/><path d="M16.6 5.8A4.8 4.8 0 0 1 14 2h-3v13.2a2.6 2.6 0 1 1-1.8-2.5V9.6a5.6 5.6 0 1 0 4.8 5.6V8.4a7.7 7.7 0 0 0 4.5 1.4V6.8a4.7 4.7 0 0 1-1.9-1z" fill="#ffffff"/></svg>`,
+  instagram: `<svg width="34" height="34" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="5" stroke="#e1306c" stroke-width="2"/><circle cx="12" cy="12" r="4" stroke="#e1306c" stroke-width="2"/><circle cx="17.3" cy="6.7" r="1.2" fill="#e1306c"/></svg>`,
+  facebook: `<svg width="34" height="34" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" fill="#1877f2"/><path d="M13.3 20v-7h2.3l.4-2.7h-2.7V8.6c0-.8.2-1.3 1.4-1.3h1.4V4.9c-.3 0-1.1-.1-2.1-.1-2.1 0-3.5 1.3-3.5 3.6v1.9H8.2V13h2.3v7h2.8z" fill="#fff"/></svg>`,
+};
+
+const SHORT_NAMES = {
+  youtube: "YouTube",
+  tiktok: "TikTok",
+  instagram: "Instagram",
+  facebook: "Facebook",
+};
+
 async function viewAccounts() {
   renderShell("accounts", "Contas conectadas");
   const [provs, accs] = await Promise.all([api("/providers"), api("/accounts")]);
-  const group = (k, t) => `
-    <h2 style="margin-top:26px">${t}</h2>
-    <div class="cards-grid">
-      ${provs
-        .filter((p) => p.kind === k)
-        .map(
-          (p) => `
-        <div class="card" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px">
-          <div>
-            <div style="font-weight:600;margin-bottom:4px">${esc(p.name)}</div>
-            <div class="mut">${esc(p.notes)}</div>
-          </div>
-          <button class="btn ghost sm" style="align-self:flex-start" data-add="${p.id}">Conectar</button>
-        </div>`
-        )
-        .join("")}
-    </div>
-  `;
+  const mainOrder = ["youtube", "tiktok", "instagram", "facebook"];
+  const mainProvs = mainOrder.map((id) => provs.find((p) => p.id === id)).filter(Boolean);
+  const extProvs = provs.filter((p) => p.kind === "external");
+
+  function openProviderConnect(p) {
+    const dlg = document.createElement("div");
+    dlg.className = "modal-backdrop";
+    dlg.innerHTML = `
+      <div class="modal-card">
+        <div class="row" style="margin-bottom:6px">
+          ${PLATFORM_ICONS[p.id] ? `<span>${PLATFORM_ICONS[p.id]}</span>` : ""}
+          <h2 style="margin:0">${esc(p.name)}</h2>
+        </div>
+        <div class="mut" style="margin-bottom:10px">${esc(p.notes)}</div>
+        <label class="field-label">Nome da conta</label>
+        <input class="field" id="lb" value="${esc(SHORT_NAMES[p.id] || p.name)}">
+        ${p.fields
+          .map(
+            (f) => `<label class="field-label">${esc(f.label)}</label>
+          <input class="field" data-k="${f.key}" ${f.secret ? 'type="password"' : ""} placeholder="${esc(f.help || "")}">`
+          )
+          .join("")}
+        ${
+          p.id === "postiz" || p.id === "webhook"
+            ? `<label class="field-label">Rede</label>
+             <select class="field" id="nw">${p.networks.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select>`
+            : ""
+        }
+        <div class="err" id="er"></div>
+        <div class="row" style="margin-top:16px">
+          <button class="btn" id="ok">Salvar</button>
+          <button class="btn ghost" id="x">Cancelar</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(dlg);
+    $("#x", dlg).onclick = () => dlg.remove();
+    $("#ok", dlg).onclick = async () => {
+      const credentials = Object.fromEntries(
+        [...dlg.querySelectorAll("[data-k]")].map((i) => [i.dataset.k, i.value.trim()])
+      );
+      try {
+        await api("/accounts", {
+          method: "POST",
+          body: {
+            provider: p.id,
+            network: $("#nw", dlg)?.value || p.networks[0],
+            label: $("#lb", dlg).value,
+            credentials,
+          },
+        });
+        dlg.remove();
+        toast("Conta conectada");
+        viewAccounts();
+      } catch (e) {
+        $("#er", dlg).textContent = e.message;
+      }
+    };
+  }
+
+  function openProviderInfo(p) {
+    const dlg = document.createElement("div");
+    dlg.className = "modal-backdrop";
+    dlg.innerHTML = `
+      <div class="modal-card">
+        <div class="row" style="margin-bottom:8px">
+          ${PLATFORM_ICONS[p.id] ? `<span>${PLATFORM_ICONS[p.id]}</span>` : ""}
+          <h2 style="margin:0">${esc(p.name)}</h2>
+        </div>
+        <p class="mut" style="margin:0 0 12px">${esc(p.notes)}</p>
+        <div class="mut" style="margin-bottom:14px">
+          Campos necessários: ${p.fields.map((f) => `<strong style="color:var(--fg)">${esc(f.label)}</strong>`).join(", ")}
+        </div>
+        <div class="row">
+          <button class="btn" id="connFromInfo">Conectar</button>
+          <button class="btn ghost" id="closeInfo">Fechar</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(dlg);
+    $("#closeInfo", dlg).onclick = () => dlg.remove();
+    $("#connFromInfo", dlg).onclick = () => {
+      dlg.remove();
+      openProviderConnect(p);
+    };
+  }
 
   app.innerHTML = `
-    <div class="section-bar">
-      <h2 class="section-title">Suas contas</h2>
-    </div>
-    <div class="card">
-      ${
+    <div class="networks-head">
+      <h2>${accs.length ? `Contas conectadas (${accs.length})` : "Nenhuma conta conectada."}</h2>
+      <div class="mut">${
         accs.length
-          ? accs
+          ? "Clique em uma rede abaixo para adicionar outra conta ou gerencie suas conexões."
+          : "Escolha uma rede abaixo para conectar a primeira."
+      }</div>
+    </div>
+
+    ${
+      accs.length
+        ? `<div class="card" style="margin-bottom:18px;padding:10px 16px">
+            ${accs
               .map(
                 (a) => `
-            <div class="list-item">
-              <div>
-                <strong>${esc(a.label)}</strong>
-                <span class="mut" style="margin-left:8px">${esc(a.provider)}${a.network ? ` · ${esc(a.network)}` : ""}</span>
-              </div>
-              <button class="btn danger sm" data-del="${a.id}">Remover</button>
-            </div>`
+              <div class="list-item">
+                <div class="row" style="gap:10px">
+                  <strong>${esc(a.label)}</strong>
+                  <span class="mut">${esc(SHORT_NAMES[a.provider] || a.provider)}${a.network && a.network !== a.provider ? ` · ${esc(a.network)}` : ""}</span>
+                </div>
+                <button class="btn danger sm" data-del="${a.id}">Remover</button>
+              </div>`
               )
-              .join("")
-          : '<span class="mut">Nenhuma conta conectada ainda. Escolha um provedor abaixo.</span>'
-      }
+              .join("")}
+          </div>`
+        : ""
+    }
+
+    <div class="networks-grid">
+      ${mainProvs
+        .map((p) => {
+          const count = accs.filter((a) => a.provider === p.id).length;
+          return `
+          <div class="network-card ${count ? "connected" : ""}" data-add="${p.id}" role="button" tabindex="0">
+            <button type="button" class="net-info-btn" data-info="${p.id}" aria-label="Informações" title="Requisitos da API">i</button>
+            <div class="net-icon">${PLATFORM_ICONS[p.id] || ""}</div>
+            <div class="net-name">${esc(SHORT_NAMES[p.id] || p.name)}</div>
+            <div class="net-sub ${count ? "ok" : ""}">${count ? (count === 1 ? "1 conta conectada" : `${count} contas conectadas`) : "0 de 1 conta"}</div>
+          </div>`;
+        })
+        .join("")}
     </div>
-    ${group("internal", "Publicação interna (APIs oficiais)")}
-    ${group("external", "Publicação externa (opcional)")}
+
+    <div style="margin-top:24px">
+      <div class="mut" style="font-weight:600;margin-bottom:10px">Publicação externa (opcional)</div>
+      <div class="ext-grid">
+        ${extProvs
+          .map(
+            (p) => `
+          <div class="ext-card">
+            <div class="grow">
+              <div style="font-weight:600;margin-bottom:2px">${esc(p.name)}</div>
+              <div class="mut" style="font-size:12px">${esc(p.notes)}</div>
+            </div>
+            <button class="btn ghost sm" data-add="${p.id}">Conectar</button>
+          </div>`
+          )
+          .join("")}
+      </div>
+    </div>
   `;
 
   app.querySelectorAll("[data-del]").forEach((b) => {
-    b.onclick = async () => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
       await api("/accounts/" + b.dataset.del, { method: "DELETE" });
+      toast("Conta removida");
       viewAccounts();
     };
   });
 
-  app.querySelectorAll("[data-add]").forEach((b) => {
-    b.onclick = () => {
-      const p = provs.find((x) => x.id === b.dataset.add);
-      const dlg = document.createElement("div");
-      dlg.className = "modal-backdrop";
-      dlg.innerHTML = `
-        <div class="modal-card">
-          <h2>${esc(p.name)}</h2>
-          <label class="field-label">Nome da conta</label>
-          <input class="field" id="lb" value="${esc(p.name)}">
-          ${p.fields
-            .map(
-              (f) => `<label class="field-label">${esc(f.label)}</label>
-            <input class="field" data-k="${f.key}" ${f.secret ? 'type="password"' : ""} placeholder="${esc(f.help || "")}">`
-            )
-            .join("")}
-          ${
-            p.id === "postiz" || p.id === "webhook"
-              ? `<label class="field-label">Rede</label>
-               <select class="field" id="nw">${p.networks.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select>`
-              : ""
-          }
-          <div class="err" id="er"></div>
-          <div class="row" style="margin-top:16px">
-            <button class="btn" id="ok">Salvar</button>
-            <button class="btn ghost" id="x">Cancelar</button>
-          </div>
-        </div>
-      `;
-      document.body.appendChild(dlg);
-      $("#x", dlg).onclick = () => dlg.remove();
-      $("#ok", dlg).onclick = async () => {
-        const credentials = Object.fromEntries(
-          [...dlg.querySelectorAll("[data-k]")].map((i) => [i.dataset.k, i.value.trim()])
-        );
-        try {
-          await api("/accounts", {
-            method: "POST",
-            body: {
-              provider: p.id,
-              network: $("#nw", dlg)?.value || p.networks[0],
-              label: $("#lb", dlg).value,
-              credentials,
-            },
-          });
-          dlg.remove();
-          viewAccounts();
-        } catch (e) {
-          $("#er", dlg).textContent = e.message;
+  app.querySelectorAll("[data-info]").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const p = provs.find((x) => x.id === b.dataset.info);
+      if (p) openProviderInfo(p);
+    };
+  });
+
+  app.querySelectorAll("[data-add]").forEach((el) => {
+    const trigger = () => {
+      const p = provs.find((x) => x.id === el.dataset.add);
+      if (p) openProviderConnect(p);
+    };
+    el.onclick = trigger;
+    if (el.getAttribute("role") === "button") {
+      el.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          trigger();
         }
       };
-    };
+    }
   });
 }
 
-// ---------- posts ----------
+// ---------- posts (Agenda) ----------
+function toLocalDateKey(d) {
+  return (
+    d.getFullYear() +
+    "-" +
+    String(d.getMonth() + 1).padStart(2, "0") +
+    "-" +
+    String(d.getDate()).padStart(2, "0")
+  );
+}
+
+const AGENDA_STATE = {
+  tab: "calendar", // calendar | drafts | list
+  gran: "week", // week | month
+  cursor: new Date(),
+  selectedKey: toLocalDateKey(new Date()),
+};
+
+async function openNewPostFromAgenda(defaultDateKey) {
+  const [accs, renders] = await Promise.all([api("/accounts"), api("/renders")]);
+  if (!accs.length) {
+    toast("Conecte uma conta primeiro");
+    location.hash = "#/accounts";
+    return;
+  }
+  const completed = renders.filter((r) => r.status === "completed");
+  if (!completed.length) {
+    toast("Renderize um corte 9:16 antes de agendar");
+    location.hash = "#/exports";
+    return;
+  }
+
+  const targetDate = defaultDateKey || toLocalDateKey(new Date());
+  const nextHour = String((new Date().getHours() + 1) % 24).padStart(2, "0");
+  const defaultDt = `${targetDate}T${nextHour}:00`;
+
+  const dlg = document.createElement("div");
+  dlg.className = "modal-backdrop";
+  dlg.innerHTML = `
+    <div class="modal-card">
+      <h2 style="margin-top:0">Novo post agendado</h2>
+      <label class="field-label">Vídeo renderizado</label>
+      <select class="field" id="agRend">${completed
+        .map(
+          (r) => `<option value="${r.id}">${esc(r.clip_title || "Corte")} (${fmt(r.duration)})</option>`
+        )
+        .join("")}</select>
+      <label class="field-label">Conta</label>
+      <select class="field" id="agAcc">${accs
+        .map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(SHORT_NAMES[a.provider] || a.provider)})</option>`)
+        .join("")}</select>
+      <label class="field-label">Título</label>
+      <input class="field" id="agTi" value="${esc(completed[0].clip_title || "")}">
+      <label class="field-label">Legenda</label>
+      <textarea class="field" id="agDe" rows="2"></textarea>
+      <label class="field-label">Data e hora</label>
+      <input class="field" id="agWh" type="datetime-local" value="${defaultDt}">
+      <div class="row" style="margin-top:16px">
+        <button class="btn" id="agOk">Agendar</button>
+        <button class="btn ghost" id="agNow">Publicar agora</button>
+        <button class="btn ghost" id="agX">Cancelar</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(dlg);
+
+  $("#agRend", dlg).onchange = () => {
+    const sel = completed.find((r) => r.id === $("#agRend", dlg).value);
+    if (sel) $("#agTi", dlg).value = sel.clip_title || "";
+  };
+
+  const send = async (when) => {
+    try {
+      await api("/posts", {
+        method: "POST",
+        body: {
+          render_id: $("#agRend", dlg).value,
+          account_id: $("#agAcc", dlg).value,
+          title: $("#agTi", dlg).value,
+          description: $("#agDe", dlg).value,
+          scheduled_at: when,
+        },
+      });
+      dlg.remove();
+      toast("Publicação agendada");
+      viewPosts();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  $("#agOk", dlg).onclick = () => send(new Date($("#agWh", dlg).value).getTime() / 1000);
+  $("#agNow", dlg).onclick = () => send(null);
+  $("#agX", dlg).onclick = () => dlg.remove();
+}
+
 async function viewPosts() {
   renderShell("posts", "Agenda de publicações");
-  const ps = await api("/posts");
+  const [ps, renders, videos] = await Promise.all([
+    api("/posts"),
+    api("/renders").catch(() => []),
+    api("/videos").catch(() => []),
+  ]);
+
+  const todayKey = toLocalDateKey(new Date());
+  const byDay = new Map();
+  for (const p of ps) {
+    if (p.status === "cancelled") continue;
+    const key = toLocalDateKey(new Date(p.scheduled_at * 1000));
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push(p);
+  }
+
+  const cursor = new Date(AGENDA_STATE.cursor);
+  cursor.setHours(0, 0, 0, 0);
+  const loc = I18N.locale();
+
+  let cells = [];
+  let rangeTitle = "";
+  if (AGENDA_STATE.gran === "week") {
+    const sun = new Date(cursor);
+    sun.setDate(cursor.getDate() - cursor.getDay());
+    const sat = new Date(sun);
+    sat.setDate(sun.getDate() + 6);
+    const fmtShort = (dt) =>
+      dt.toLocaleDateString(loc, { day: "numeric", month: "short" });
+    rangeTitle = `${fmtShort(sun)} – ${fmtShort(sat)}`;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(sun);
+      d.setDate(sun.getDate() + i);
+      cells.push({ date: d, inMonth: true });
+    }
+  } else {
+    const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+    const last = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0);
+    rangeTitle = first.toLocaleDateString(loc, { month: "long", year: "numeric" });
+    const startOffset = first.getDay();
+    const startGrid = new Date(first);
+    startGrid.setDate(1 - startOffset);
+    const totalCells = startOffset + last.getDate() > 35 ? 42 : 35;
+    for (let i = 0; i < totalCells; i++) {
+      const d = new Date(startGrid);
+      d.setDate(startGrid.getDate() + i);
+      cells.push({ date: d, inMonth: d.getMonth() === cursor.getMonth() });
+    }
+  }
+
+  const selectedPosts = (byDay.get(AGENDA_STATE.selectedKey) || []).sort(
+    (a, b) => a.scheduled_at - b.scheduled_at
+  );
+  const scheduledRenderIds = new Set(ps.filter((p) => p.status !== "cancelled").map((p) => p.render_id));
+  const readyRenders = renders.filter((r) => r.status === "completed" && !scheduledRenderIds.has(r.id));
+  const mcpDrafts = videos.filter((v) => v.status === "draft");
+
+  const renderCalendarBody = () => `
+    <div class="cal-shell">
+      <div class="cal-toolbar">
+        <div class="cal-nav">
+          <button type="button" class="cal-icon-btn" id="calPrev" aria-label="Anterior">‹</button>
+          <span class="cal-range-title" data-no-i18n>${esc(rangeTitle)}</span>
+          <button type="button" class="cal-icon-btn" id="calNext" aria-label="Próximo">›</button>
+          <button type="button" class="btn ghost sm" id="calToday">Hoje</button>
+        </div>
+        <div class="seg-tabs">
+          <button type="button" class="seg-tab ${AGENDA_STATE.gran === "month" ? "active" : ""}" data-gran="month">Mês</button>
+          <button type="button" class="seg-tab ${AGENDA_STATE.gran === "week" ? "active" : ""}" data-gran="week">Semana</button>
+        </div>
+      </div>
+
+      <div class="cal-weekdays">
+        ${["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB"].map((w) => `<div class="cal-wd">${w}</div>`).join("")}
+      </div>
+
+      <div class="cal-grid ${AGENDA_STATE.gran}">
+        ${cells
+          .map((c) => {
+            const k = toLocalDateKey(c.date);
+            const isToday = k === todayKey;
+            const isSel = k === AGENDA_STATE.selectedKey;
+            const dayPosts = byDay.get(k) || [];
+            return `
+            <div class="cal-cell ${isToday ? "today" : ""} ${isSel ? "selected" : ""} ${c.inMonth ? "" : "out"}" data-day="${k}">
+              <span class="cal-day-num ${isToday ? "today" : ""}">${c.date.getDate()}</span>
+              ${dayPosts
+                .slice(0, 3)
+                .map((p) => {
+                  const tm = new Date(p.scheduled_at * 1000).toLocaleTimeString(loc, {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  });
+                  return `<div class="cal-event ${esc(p.status)}" data-no-i18n title="${esc(p.title)}">
+                    <span class="mono mut">${tm}</span>
+                    <span>${esc(p.title || SHORT_NAMES[p.provider] || p.provider)}</span>
+                  </div>`;
+                })
+                .join("")}
+              ${dayPosts.length > 3 ? `<div class="mut" style="font-size:11px">+${dayPosts.length - 3}</div>` : ""}
+            </div>`;
+          })
+          .join("")}
+      </div>
+
+      <div class="cal-detail">
+        ${
+          selectedPosts.length
+            ? `<div style="display:flex;flex-direction:column;gap:10px">
+                ${selectedPosts
+                  .map(
+                    (p) => `
+                  <div class="list-item" style="border-bottom:1px solid var(--line);padding:8px 0">
+                    <div class="grow">
+                      <strong>${esc(p.title || "Sem título")}</strong>
+                      <div class="meta-line" style="margin-top:3px">
+                        <span>${esc(SHORT_NAMES[p.provider] || p.provider)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span class="num">${new Date(p.scheduled_at * 1000).toLocaleTimeString(loc, {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}</span>
+                        <span aria-hidden="true">·</span>
+                        <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(statusText(p.status))}</span>
+                      </div>
+                      ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
+                    </div>
+                    ${p.status === "scheduled" ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>` : ""}
+                  </div>`
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="cal-empty">
+                <div style="color:var(--mut)">${ICONS.calendar}</div>
+                <div style="font-weight:600;color:var(--fg)">Nada agendado para este dia.</div>
+                <button type="button" class="btn" id="emptyNewPost">+ Novo post</button>
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+
+  const renderDraftsBody = () => `
+    <div class="settings-compact">
+      <div class="compact-card">
+        <div class="section-bar" style="margin-bottom:10px">
+          <h2 style="margin:0">Cortes renderizados prontos para agendar (${readyRenders.length})</h2>
+        </div>
+        ${
+          readyRenders.length
+            ? readyRenders
+                .map(
+                  (r) => `<div class="list-item">
+                    <div>
+                      <strong>${esc(r.clip_title || "Corte")}</strong>
+                      <div class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</div>
+                    </div>
+                    <button class="btn sm" data-sched="${r.id}">+ Novo post</button>
+                  </div>`
+                )
+                .join("")
+            : `<div class="mut">Nenhum render pendente de agendamento. Renderize cortes em Exportados ou Cortar vídeo.</div>`
+        }
+      </div>
+      ${
+        mcpDrafts.length
+          ? `<div class="compact-card">
+              <h2 style="margin:0 0 10px">Rascunhos MCP (${mcpDrafts.length})</h2>
+              ${mcpDrafts
+                .map(
+                  (v) => `<div class="list-item">
+                    <div>
+                      <strong>${esc(v.title || "Sem título")}</strong>
+                      <div class="mut">${esc(v.author || "")} · <span class="num">${fmt(v.duration)}</span></div>
+                    </div>
+                    <a class="btn ghost sm" href="#/v/${v.id}">Abrir</a>
+                  </div>`
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+
+  const renderListBody = () =>
+    ps.length
+      ? `<div class="clips-list">${ps
+          .map(
+            (p) => `
+        <div class="card">
+          <div class="row" style="justify-content:space-between">
+            <div class="grow">
+              <strong>${esc(p.title)}</strong>
+              <div class="meta-line" style="margin-top:4px">
+                <span>${esc(SHORT_NAMES[p.provider] || p.provider)}</span>
+                <span aria-hidden="true">·</span>
+                <span class="num">${new Date(p.scheduled_at * 1000).toLocaleString(loc)}</span>
+                <span aria-hidden="true">·</span>
+                <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(statusText(p.status))}</span>
+              </div>
+              ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
+              ${p.result ? `<div class="mut" style="margin-top:4px">${esc(JSON.parse(p.result).url || JSON.parse(p.result).note || "")}</div>` : ""}
+            </div>
+            ${p.status === "scheduled" ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>` : ""}
+          </div>
+        </div>`
+          )
+          .join("")}</div>`
+      : `<div class="empty-state">
+           <p style="margin:0 0 8px;color:var(--fg);font-weight:600">Nenhuma publicação agendada.</p>
+           <p class="mut" style="margin:0">Renderize um corte 9:16 e clique em + Novo post para publicar nas suas contas.</p>
+         </div>`;
+
   app.innerHTML = `
-    <div class="section-bar">
-      <h2 class="section-title">Posts agendados e publicados</h2>
+    <div class="agenda-top">
+      <div class="seg-tabs">
+        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "calendar" ? "active" : ""}" data-agtab="calendar">Calendário</button>
+        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "drafts" ? "active" : ""}" data-agtab="drafts">Rascunhos</button>
+        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "list" ? "active" : ""}" data-agtab="list">Fila (${ps.filter((x) => x.status === "scheduled").length})</button>
+      </div>
+      <button type="button" class="btn" id="newPostBtn">+ Novo post</button>
     </div>
     ${
-      ps.length
-        ? `<div class="clips-list">${ps
-            .map(
-              (p) => `
-          <div class="card">
-            <div class="row" style="justify-content:space-between">
-              <div class="grow">
-                <strong>${esc(p.title)}</strong>
-                <div class="meta-line" style="margin-top:4px">
-                  <span>${esc(p.provider)}</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="num">${new Date(p.scheduled_at * 1000).toLocaleString(I18N.locale())}</span>
-                  <span aria-hidden="true">·</span>
-                  <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(statusText(p.status))}</span>
-                </div>
-                ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
-                ${p.result ? `<div class="mut" style="margin-top:4px">${esc(JSON.parse(p.result).url || JSON.parse(p.result).note || "")}</div>` : ""}
-              </div>
-              ${p.status === "scheduled" ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>` : ""}
-            </div>
-          </div>`
-            )
-            .join("")}</div>`
-        : `<div class="empty-state">
-             <p style="margin:0 0 8px;color:var(--fg);font-weight:600">Nenhuma publicação agendada.</p>
-             <p class="mut" style="margin:0">Renderize um corte 9:16 e clique em Agendar para publicar nas suas contas.</p>
-           </div>`
+      AGENDA_STATE.tab === "calendar"
+        ? renderCalendarBody()
+        : AGENDA_STATE.tab === "drafts"
+          ? renderDraftsBody()
+          : renderListBody()
     }
   `;
+
+  $("#newPostBtn").onclick = () => openNewPostFromAgenda(AGENDA_STATE.selectedKey);
+  if ($("#emptyNewPost")) {
+    $("#emptyNewPost").onclick = () => openNewPostFromAgenda(AGENDA_STATE.selectedKey);
+  }
+
+  app.querySelectorAll("[data-agtab]").forEach((b) => {
+    b.onclick = () => {
+      AGENDA_STATE.tab = b.dataset.agtab;
+      viewPosts();
+    };
+  });
+
+  app.querySelectorAll("[data-gran]").forEach((b) => {
+    b.onclick = () => {
+      AGENDA_STATE.gran = b.dataset.gran;
+      viewPosts();
+    };
+  });
+
+  if ($("#calPrev")) {
+    $("#calPrev").onclick = () => {
+      const d = new Date(AGENDA_STATE.cursor);
+      if (AGENDA_STATE.gran === "week") d.setDate(d.getDate() - 7);
+      else d.setMonth(d.getMonth() - 1);
+      AGENDA_STATE.cursor = d;
+      viewPosts();
+    };
+    $("#calNext").onclick = () => {
+      const d = new Date(AGENDA_STATE.cursor);
+      if (AGENDA_STATE.gran === "week") d.setDate(d.getDate() + 7);
+      else d.setMonth(d.getMonth() + 1);
+      AGENDA_STATE.cursor = d;
+      viewPosts();
+    };
+    $("#calToday").onclick = () => {
+      const nowD = new Date();
+      AGENDA_STATE.cursor = nowD;
+      AGENDA_STATE.selectedKey = toLocalDateKey(nowD);
+      viewPosts();
+    };
+  }
+
+  app.querySelectorAll("[data-day]").forEach((c) => {
+    c.onclick = () => {
+      AGENDA_STATE.selectedKey = c.dataset.day;
+      viewPosts();
+    };
+  });
+
+  app.querySelectorAll("[data-sched]").forEach((b) => {
+    b.onclick = async () => {
+      const rend = readyRenders.find((r) => r.id === b.dataset.sched);
+      await openSchedule(b.dataset.sched, { title: rend?.clip_title || "Corte", description: "", hashtags: "" });
+      viewPosts();
+    };
+  });
+
   app.querySelectorAll("[data-c]").forEach((b) => {
     b.onclick = async () => {
       await api("/posts/" + b.dataset.c, { method: "DELETE" });
+      toast("Agendamento cancelado");
       viewPosts();
     };
   });
 }
 
-// ---------- configurações (MCP + Cookies + IA) ----------
+// ---------- configurações (compacta: Cookies + MCP + Motores) ----------
+let COOKIE_EDITOR_OPEN = false;
+
 async function viewSettings(freshToken = null) {
   renderShell("settings", "Configurações (MCP & Cookies)");
   const [mcp, cookies] = await Promise.all([
@@ -1540,33 +2226,78 @@ async function viewSettings(freshToken = null) {
     2
   );
 
+  const showCookieBox = !cookies.configured || COOKIE_EDITOR_OPEN;
+
   app.innerHTML = `
-    <div class="settings-stack">
-      <div class="card">
-        <div class="section-bar" style="margin-bottom:8px">
-          <h2 style="margin:0">Servidor MCP (Model Context Protocol)</h2>
-          <button class="btn ghost sm" id="refreshMcp">↻ Atualizar conexões</button>
+    <div class="settings-compact">
+      <div class="compact-card">
+        <div class="cookie-row">
+          <div>
+            <div style="font-weight:700;font-size:15px">Cookies do YouTube</div>
+            <div class="mut" style="margin-top:2px">
+              ${
+                cookies.configured
+                  ? `<span class="status-text ok">Configurado</span> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`
+                  : `<span class="status-text warn">Não configurado</span> — cole abaixo ou envie cookies.txt`
+              }
+            </div>
+          </div>
+          <div class="row" style="gap:8px">
+            ${
+              cookies.configured && !COOKIE_EDITOR_OPEN
+                ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">Colar / Atualizar</button>`
+                : ""
+            }
+            <label class="btn ghost sm" style="margin:0;cursor:pointer">
+              Enviar .txt
+              <input type="file" id="cookieFile" accept=".txt" hidden>
+            </label>
+            ${cookies.configured ? `<button class="btn danger sm" type="button" id="delCookies">Remover</button>` : ""}
+          </div>
         </div>
-        <p class="mut" style="margin:0 0 14px">
-          Conecte o Claude.ai ou seu cliente MCP usando apenas a URL abaixo (<strong>OAuth auto-detect</strong> com login do Cutso) ou gere um token Bearer manual para Claude Desktop, Cursor e Windsurf.
-        </p>
+        ${
+          showCookieBox
+            ? `<div style="margin-top:10px">
+                 <textarea class="field mono" id="cookieText" rows="2" placeholder="Cole aqui o cookies.txt ou cabeçalho Cookie: ... (salva automaticamente ao colar)"></textarea>
+                 <div class="row" style="margin-top:8px">
+                   <button class="btn sm" type="button" id="saveCookies">Salvar cookies</button>
+                   ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">Cancelar</button>` : ""}
+                 </div>
+               </div>`
+            : ""
+        }
+      </div>
 
-        <label class="field-label" style="margin-top:0">Endpoint MCP (Streamable HTTP + OAuth 2.1 Auto-detect)</label>
-        <div class="row">
-          <input class="field mono" readonly value="${esc(mcpUrl)}">
-          <button class="btn ghost sm" id="copyUrl">Copiar URL</button>
+      <div class="compact-card">
+        <div class="section-bar" style="margin-bottom:10px">
+          <div>
+            <h2 style="margin:0;font-size:15px">Servidor MCP (Model Context Protocol)</h2>
+            <div class="mut" style="font-size:12px">Use a URL abaixo com OAuth auto-detect no Claude.ai ou gere um token Bearer.</div>
+          </div>
+          <button class="btn ghost sm" id="refreshMcp">↻ Atualizar</button>
         </div>
 
-        <label class="field-label">Gerar novo token de acesso MCP</label>
-        <div class="row">
-          <input class="field" id="tokLabel" placeholder="Ex.: Claude Desktop, Cursor, Meu Agente">
-          <button class="btn sm" id="newTok">Gerar token</button>
+        <div class="settings-split">
+          <div>
+            <label class="field-label" style="margin-top:0">Endpoint MCP (OAuth 2.1)</label>
+            <div class="row">
+              <input class="field mono" readonly value="${esc(mcpUrl)}">
+              <button class="btn ghost sm" id="copyUrl">Copiar URL</button>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" style="margin-top:0">Gerar token Bearer</label>
+            <div class="row">
+              <input class="field" id="tokLabel" placeholder="Ex.: Claude Desktop, Cursor">
+              <button class="btn sm" id="newTok">Gerar</button>
+            </div>
+          </div>
         </div>
 
         ${
           freshToken
-            ? `<div style="margin-top:12px;padding:12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft)">
-                 <div style="font-weight:600;margin-bottom:6px">Token criado (${esc(freshToken.label)}) — copie agora, não será exibido novamente:</div>
+            ? `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft)">
+                 <div style="font-weight:600;margin-bottom:6px;font-size:13px">Token criado (${esc(freshToken.label)}) — copie agora, não será exibido novamente:</div>
                  <div class="row">
                    <input class="field mono" readonly value="${esc(freshToken.token)}">
                    <button class="btn sm" id="copyNewTok">Copiar token</button>
@@ -1575,101 +2306,65 @@ async function viewSettings(freshToken = null) {
             : ""
         }
 
-        <label class="field-label">Tokens ativos (${mcp.tokens.length})</label>
-        <div>
-          ${
-            mcp.tokens.length
-              ? mcp.tokens
-                  .map(
-                    (t) => `
-                  <div class="list-item">
+        <div class="settings-split">
+          <div>
+            <label class="field-label" style="margin-top:4px">Tokens ativos (${mcp.tokens.length})</label>
+            ${
+              mcp.tokens.length
+                ? mcp.tokens
+                    .map(
+                      (t) => `
+                  <div class="list-item" style="padding:7px 0">
                     <div>
-                      <strong>${esc(t.label)}</strong>
-                      <span class="mono mut" style="margin-left:8px">${esc(t.prefix)}</span>
-                      <div class="mut">Criado em ${fmtDate(t.created_at)} · Último uso: ${fmtDate(t.last_used_at)}</div>
+                      <strong>${esc(t.label)}</strong> <span class="mono mut">${esc(t.prefix)}</span>
+                      <div class="mut" style="font-size:12px">Último uso: ${fmtDate(t.last_used_at)}</div>
                     </div>
                     <button class="btn danger sm" data-rev="${t.id}">Revogar</button>
                   </div>`
-                  )
-                  .join("")
-              : `<div class="mut">Nenhum token MCP criado ainda.</div>`
-          }
-        </div>
-
-        <label class="field-label" style="margin-top:18px">Clientes conectados (${mcp.sessions.length})</label>
-        <div>
-          ${
-            mcp.sessions.length
-              ? mcp.sessions
-                  .map(
-                    (s) => `
-                  <div class="list-item">
+                    )
+                    .join("")
+                : `<div class="mut" style="font-size:12.5px">Nenhum token MCP criado ainda.</div>`
+            }
+          </div>
+          <div>
+            <label class="field-label" style="margin-top:4px">Clientes conectados (${mcp.sessions.length})</label>
+            ${
+              mcp.sessions.length
+                ? mcp.sessions
+                    .map(
+                      (s) => `
+                  <div class="list-item" style="padding:7px 0">
                     <div>
-                      <strong>${esc(s.client_name)} ${esc(s.client_version)}</strong>
-                      <span class="mut" style="margin-left:8px">Token: ${esc(s.token_label)}</span>
-                      <div class="mut">Última ferramenta: <code class="mono">${esc(s.last_tool || "—")}</code> · Visto em ${fmtDate(s.last_seen)}</div>
+                      <strong>${esc(s.client_name)}</strong>
+                      <div class="mut" style="font-size:12px"><code class="mono">${esc(s.last_tool || "—")}</code> · ${fmtDate(s.last_seen)}</div>
                     </div>
                     <button class="btn danger sm" data-disc="${s.id}">Desconectar</button>
                   </div>`
-                  )
-                  .join("")
-              : `<div class="mut">Nenhuma sessão MCP ativa no momento.</div>`
-          }
+                    )
+                    .join("")
+                : `<div class="mut" style="font-size:12.5px">Nenhuma sessão MCP ativa no momento.</div>`
+            }
+          </div>
         </div>
 
-        <div class="section-bar" style="margin-top:18px;margin-bottom:6px">
-          <label class="field-label" style="margin:0">JSON de configuração do cliente MCP</label>
-          <button class="btn ghost sm" id="copyJson">Copiar JSON</button>
-        </div>
-        <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
-
-        <details style="margin-top:14px">
-          <summary style="cursor:pointer;font-weight:600">Ferramentas disponíveis no MCP (13)</summary>
-          <div class="mut" style="margin-top:8px;line-height:1.8">
-            <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>.
+        <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
+          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (13)</summary>
+          <div style="margin-top:10px">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px">
+              <span class="mut">JSON do cliente</span>
+              <button class="btn ghost sm" id="copyJson">Copiar JSON</button>
+            </div>
+            <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
+            <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
+              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>.
+            </div>
           </div>
         </details>
       </div>
 
-      <div class="card">
-        <h2 style="margin-bottom:6px">Cookies do YouTube (cookies.txt)</h2>
-        <p class="mut" style="margin:0 0 12px">
-          Atualize seus cookies do YouTube no formato Netscape (<code class="mono">cookies.txt</code>) ou cabeçalho <code class="mono">Cookie: ...</code> para ler duração real, legendas e vídeos restritos. Os cookies ficam salvos somente no servidor.
-        </p>
-        <div class="mut" style="margin-bottom:10px">
-          Estado atual: ${
-            cookies.configured
-              ? `<span class="status-text ok">Configurado</span> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · atualizado em ${fmtDate(cookies.updated_at)}` : ""}`
-              : `<span class="status-text warn">Não configurado</span> (usando cookies padrão públicos)`
-          }
-        </div>
-        <textarea class="field mono" id="cookieText" rows="5" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;0&#9;SOCS&#9;CAI..."></textarea>
-        <div class="row" style="margin-top:10px">
-          <button class="btn sm" id="saveCookies">Salvar cookies</button>
-          <label class="btn ghost sm" style="margin:0;cursor:pointer">
-            Carregar arquivo cookies.txt
-            <input type="file" id="cookieFile" accept=".txt" hidden>
-          </label>
-          ${cookies.configured ? `<button class="btn danger sm" id="delCookies">Remover cookies</button>` : ""}
-        </div>
-      </div>
-
-      <div class="card">
-        <h2 style="margin-bottom:6px">Transcrição e seleção de cortes</h2>
-        <p class="mut" style="margin:0 0 8px">
-          Transcrição do áudio: <strong>${
-            CFG.whisper_available
-              ? `Whisper local ativo (modelo ${esc(CFG.whisper_model || "small")}) — sem API externa.`
-              : "faster-whisper não está instalado no servidor — instale-o (veja o README) para transcrever o áudio."
-          }</strong>
-        </p>
-        <p class="mut" style="margin:0">
-          Seleção de cortes: <strong>${
-            mcp.gemini_configured
-              ? "Gemini AI ativo (usado só para escolher e titular os cortes)."
-              : "Heurística local — defina GEMINI_API_KEY no servidor para usar o Gemini, ou envie os vídeos como rascunho para sua IA gerar via MCP."
-          }</strong>
-        </p>
+      <div class="compact-card engine-strip">
+        <div><span class="mut">Transcrição:</span> <strong>${CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "faster-whisper indisponível"}</strong></div>
+        <div><span class="mut">Seleção de cortes:</span> <strong>${mcp.gemini_configured ? "Gemini AI ativo" : "Heurística local / MCP"}</strong></div>
       </div>
     </div>
   `;
@@ -1710,30 +2405,60 @@ async function viewSettings(freshToken = null) {
     };
   });
 
-  $("#cookieFile").onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    $("#cookieText").value = await f.text();
-  };
-
-  $("#saveCookies").onclick = async () => {
-    const raw = $("#cookieText").value.trim();
-    if (!raw) {
+  async function saveCookiesRaw(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) {
       toast("Cole ou carregue o conteúdo do cookies.txt");
       return;
     }
     try {
-      await api("/settings/cookies", { method: "PUT", body: { cookies: raw } });
+      await api("/settings/cookies", { method: "PUT", body: { cookies: clean } });
+      COOKIE_EDITOR_OPEN = false;
       toast("Cookies atualizados no servidor");
       viewSettings();
     } catch (e) {
       toast(e.message);
     }
+  }
+
+  if ($("#editCookiesBtn")) {
+    $("#editCookiesBtn").onclick = () => {
+      COOKIE_EDITOR_OPEN = true;
+      viewSettings(freshToken);
+    };
+  }
+  if ($("#cancelCookies")) {
+    $("#cancelCookies").onclick = () => {
+      COOKIE_EDITOR_OPEN = false;
+      viewSettings(freshToken);
+    };
+  }
+
+  $("#cookieFile").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    await saveCookiesRaw(await f.text());
   };
+
+  if ($("#cookieText")) {
+    $("#cookieText").onpaste = () => {
+      setTimeout(() => {
+        const val = $("#cookieText")?.value?.trim();
+        if (val && val.length >= 12) {
+          void saveCookiesRaw(val);
+        }
+      }, 30);
+    };
+  }
+
+  if ($("#saveCookies")) {
+    $("#saveCookies").onclick = () => saveCookiesRaw($("#cookieText").value);
+  }
 
   if ($("#delCookies")) {
     $("#delCookies").onclick = async () => {
       await api("/settings/cookies", { method: "DELETE" });
+      COOKIE_EDITOR_OPEN = false;
       toast("Cookies removidos");
       viewSettings();
     };

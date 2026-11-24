@@ -12,6 +12,22 @@ const W = 1080;
 const H = 1920;
 const TERMINAL = /[.!?…]$/;
 
+export const CAPTION_SIZES: Record<"sm" | "md" | "lg", number> = {
+  sm: 50,
+  md: 64,
+  lg: 78,
+};
+
+function resolveCaptionFontSize(captionSize?: string | number, fallback = 64): number {
+  if (typeof captionSize === "number" && Number.isFinite(captionSize)) {
+    return Math.round(Math.max(36, Math.min(96, captionSize)));
+  }
+  if (captionSize === "sm" || captionSize === "md" || captionSize === "lg") {
+    return CAPTION_SIZES[captionSize];
+  }
+  return fallback;
+}
+
 const STYLE_COLORS: Record<string, string> = {
   yellow: "&H0000E5FF&",
   white: "&H00FFFFFF&",
@@ -38,6 +54,7 @@ export function buildAss(
   options: {
     upper?: boolean;
     captionStyle?: "yellow" | "white" | "violet";
+    captionSize?: "sm" | "md" | "lg";
     font?: string;
     size?: number;
     marginV?: number;
@@ -45,8 +62,8 @@ export function buildAss(
 ): string {
   const upper = options.upper ?? true;
   const font = options.font ?? "DejaVu Sans";
-  const size = options.size ?? 74;
-  const marginV = options.marginV ?? 480;
+  const size = options.size ?? resolveCaptionFontSize(options.captionSize, CAPTION_SIZES.md);
+  const marginV = options.marginV ?? 460;
   const highlight = STYLE_COLORS[options.captionStyle ?? "yellow"] ?? STYLE_COLORS.yellow;
 
   const words: TranscriptWord[] = [];
@@ -58,30 +75,36 @@ export function buildAss(
     }
   }
 
+  const maxWords = size >= 74 ? 3 : 4;
+  const maxChars = size >= 74 ? 18 : size <= 54 ? 28 : 22;
   const chunks: TranscriptWord[][] = [];
   let cur: TranscriptWord[] = [];
+  let curChars = 0;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     cur.push(w);
+    curChars += w.w.length + (cur.length > 1 ? 1 : 0);
     const nxt = i + 1 < words.length ? words[i + 1] : null;
     const gap = nxt ? nxt.start - w.end : 9;
-    if (cur.length >= 4 || gap > 0.6 || TERMINAL.test(w.w)) {
+    if (cur.length >= maxWords || curChars >= maxChars || gap > 0.6 || TERMINAL.test(w.w)) {
       chunks.push(cur);
       cur = [];
+      curChars = 0;
     }
   }
   if (cur.length > 0) chunks.push(cur);
 
+  // WrapStyle: 0 habilita quebra automática inteligente respeitando MarginL/MarginR
   const header = `[Script Info]
 ScriptType: v4.00+
 PlayResX: ${W}
 PlayResY: ${H}
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,${font},${size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,${marginV},1
+Style: Cap,${font},${size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,88,88,${marginV},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -104,7 +127,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       const parts = ch.map((x, m) => {
         const txt = cleanWord(x.w, upper);
         if (m === k) {
-          return `{\\c${highlight}\\fscx108\\fscy108}${txt}{\\r}`;
+          return `{\\c${highlight}\\fscx105\\fscy105}${txt}{\\r}`;
         }
         return txt;
       });
@@ -124,6 +147,7 @@ export async function renderClip(params: {
   cropX?: number;
   captions?: boolean;
   captionStyle?: "yellow" | "white" | "violet";
+  captionSize?: "sm" | "md" | "lg";
   upper?: boolean;
   maxSeconds?: number | null;
 }): Promise<{ duration: number; size: number }> {
@@ -147,6 +171,7 @@ export async function renderClip(params: {
     const assText = buildAss(params.transcript, params.start, params.end, {
       upper: params.upper ?? true,
       captionStyle: params.captionStyle ?? "yellow",
+      captionSize: params.captionSize ?? "md",
     });
     if (assText.includes("Dialogue:")) {
       fs.writeFileSync(assPath, assText, "utf-8");

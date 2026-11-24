@@ -129,21 +129,40 @@ export function parseWhisperOutput(stdout: string, fallbackDuration: number): Tr
   };
 }
 
-function runPython(args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
+function runPython(
+  args: string[],
+  timeoutMs: number,
+  onLog?: (text: string, level?: "info" | "warn") => void
+): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(PYTHON_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     let err = "";
+    let lineBuf = "";
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
     }, timeoutMs);
 
+    const flushLine = (raw: string) => {
+      const clean = raw.replace(/\s+/g, " ").trim();
+      if (!clean || clean.length < 3) return;
+      // Ignore pure carriage-return percentage bars without informative text
+      if (/^[\d.%|\s/[\]:-]+$/.test(clean)) return;
+      const lvl = /falh|erro|sem vad|retry|warn/i.test(clean) ? "warn" : "info";
+      onLog?.(`whisper: ${clean.slice(0, 240)}`, lvl);
+    };
+
     child.stdout.on("data", (d: Buffer) => out.push(d));
     child.stderr.on("data", (d: Buffer) => {
-      err += d.toString();
+      const chunk = d.toString();
+      err += chunk;
       if (err.length > 20_000) err = err.slice(-10_000);
+      lineBuf += chunk;
+      const parts = lineBuf.split(/\r?\n|\r/);
+      lineBuf = parts.pop() || "";
+      for (const p of parts) flushLine(p);
     });
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -151,6 +170,7 @@ function runPython(args: string[], timeoutMs: number): Promise<{ stdout: string;
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (lineBuf) flushLine(lineBuf);
       if (timedOut) {
         reject(new Error(`a transcrição excedeu o tempo limite de ${Math.round(timeoutMs / 1000)}s`));
         return;
@@ -171,7 +191,11 @@ function runPython(args: string[], timeoutMs: number): Promise<{ stdout: string;
 export function transcribeWithWhisper(
   mediaPath: string,
   duration: number,
-  opts: { language?: string; onStage?: (msg: string) => void } = {}
+  opts: {
+    language?: string;
+    onStage?: (msg: string) => void;
+    onLog?: (text: string, level?: "info" | "warn") => void;
+  } = {}
 ): Promise<Transcript> {
   return enqueue(async () => {
     const tmp = path.join(
@@ -180,9 +204,14 @@ export function transcribeWithWhisper(
     );
     try {
       opts.onStage?.("extracting-audio");
+      opts.onLog?.("ffmpeg: extracting 16 kHz mono WAV audio...");
       await extractAudio(mediaPath, tmp);
+      const wavMb = (fs.statSync(tmp).size / 1_048_576).toFixed(1);
+      opts.onLog?.(`ffmpeg: audio extracted (${wavMb} MB)`);
 
       opts.onStage?.("transcribing");
+      const targetLang = opts.language || WHISPER_LANGUAGE;
+      opts.onLog?.(`faster-whisper: starting model=${WHISPER_MODEL}, lang=${targetLang}, threads=${WHISPER_THREADS}`);
       fs.mkdirSync(WHISPER_DIR, { recursive: true });
       const timeoutMs = (WHISPER_TIMEOUT > 0 ? WHISPER_TIMEOUT : Math.max(900, Math.ceil(duration * 4))) * 1000;
       const started = Date.now();
@@ -193,7 +222,7 @@ export function transcribeWithWhisper(
           "--model",
           WHISPER_MODEL,
           "--language",
-          opts.language || WHISPER_LANGUAGE,
+          targetLang,
           "--threads",
           String(WHISPER_THREADS),
           "--beam",
@@ -201,15 +230,21 @@ export function transcribeWithWhisper(
           "--model-dir",
           WHISPER_DIR,
         ],
-        timeoutMs
+        timeoutMs,
+        opts.onLog
       );
       const tr = parseWhisperOutput(stdout, duration);
       const words = tr.segments.reduce((n, s) => n + s.words.length, 0);
+      const took = Math.round((Date.now() - started) / 1000);
+      const summary = `faster-whisper: ${tr.segments.length} segments, ${words} words, lang=${tr.language}, ${took}s${
+        stderr.includes("sem VAD") ? " (retried without VAD)" : ""
+      }`;
+      opts.onLog?.(summary);
       log.info(
         "whisper",
-        `ok: ${tr.segments.length} trechos, ${words} palavras, idioma=${tr.language}, ${Math.round(
-          (Date.now() - started) / 1000
-        )}s${stderr.includes("sem VAD") ? " (repetido sem VAD)" : ""}`
+        `ok: ${tr.segments.length} trechos, ${words} palavras, idioma=${tr.language}, ${took}s${
+          stderr.includes("sem VAD") ? " (repetido sem VAD)" : ""
+        }`
       );
       return tr;
     } finally {

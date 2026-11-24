@@ -1023,3 +1023,522 @@ input[type="range"] {
   border-bottom: 0;
   padding-bottom: 0;
 }
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--mut);
+  cursor: pointer;
+  user-select: none;
+}
+
+.check-row input[type="checkbox"] {
+  accent-color: var(--acc);
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+/* Pipeline Steps & Live Logs */
+.steps-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.step-item {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.step-item.active {
+  border-color: var(--acc);
+  background: var(--acc-soft);
+}
+
+.step-item.done {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.step-item.warn {
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+.step-item.error {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.step-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  flex-shrink: 0;
+}
+
+.step-item.active .step-dot {
+  background: var(--acc);
+  box-shadow: 0 0 0 3px rgba(161, 149, 255, 0.25);
+}
+
+.step-item.done .step-dot { background: var(--ok); }
+.step-item.warn .step-dot { background: var(--warn); }
+.step-item.error .step-dot { background: var(--bad); }
+
+.step-sub {
+  font-size: 12px;
+  color: var(--mut);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-panel {
+  margin-top: 14px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.log-box {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  word-break: break-word;
+}
+
+.log-ts {
+  color: var(--mut);
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.log-step {
+  color: var(--acc);
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.log-msg {
+  color: var(--fg);
+}
+
+.log-row.warn .log-msg { color: var(--warn); }
+.log-row.error .log-msg { color: var(--bad); }
+
+@media (max-width: 760px) {
+  .steps-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Redes / Contas (Grid de plataformas) */
+.networks-head {
+  margin-bottom: 18px;
+}
+
+.networks-head h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.networks-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.network-card {
+  position: relative;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 26px 16px 22px;
+  min-height: 168px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.network-card:hover {
+  border-color: var(--line-strong);
+  background: var(--card);
+  transform: translateY(-1px);
+}
+
+.network-card.connected {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.net-info-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--mut);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.net-info-btn:hover {
+  color: var(--fg);
+  border-color: var(--acc);
+}
+
+.net-icon {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.net-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.net-sub {
+  font-size: 12.5px;
+  color: var(--mut);
+}
+
+.net-sub.ok {
+  color: var(--ok);
+}
+
+.ext-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ext-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Agenda (Calendário semanal/mensal) */
+.agenda-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.seg-tabs {
+  display: inline-flex;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.seg-tab {
+  border: 0;
+  background: transparent;
+  color: var(--mut);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg-tab.active {
+  background: #23232f;
+  color: var(--fg);
+}
+
+.cal-shell {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.cal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cal-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mut);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+
+.cal-icon-btn:hover {
+  background: var(--card);
+  color: var(--fg);
+}
+
+.cal-range-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fg);
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+}
+
+.cal-wd {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mut);
+  letter-spacing: 0.05em;
+  padding: 9px 4px;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.cal-cell {
+  min-height: 128px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  background: transparent;
+  transition: background 0.14s ease;
+  min-width: 0;
+}
+
+.cal-grid.month .cal-cell {
+  min-height: 92px;
+}
+
+.cal-cell:nth-child(7n) {
+  border-right: 0;
+}
+
+.cal-cell:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.cal-cell.today {
+  background: rgba(161, 149, 255, 0.1);
+}
+
+.cal-cell.selected {
+  box-shadow: inset 0 0 0 1px var(--acc);
+}
+
+.cal-cell.out {
+  opacity: 0.42;
+}
+
+.cal-day-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mut);
+  font-variant-numeric: tabular-nums;
+}
+
+.cal-day-num.today {
+  background: var(--acc);
+  color: var(--acc-fg);
+}
+
+.cal-event {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cal-event.published {
+  border-color: rgba(34, 197, 94, 0.4);
+}
+
+.cal-event.failed {
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.cal-detail {
+  padding: 20px 18px 24px;
+  border-top: 1px solid var(--line);
+}
+
+.cal-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 26px 12px;
+  text-align: center;
+}
+
+/* Compact Settings */
+.settings-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.compact-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.cookie-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.engine-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.options-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 980px) {
+  .networks-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-split, .options-3col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .networks-grid, .ext-grid {
+    grid-template-columns: 1fr;
+  }
+  .cal-cell {
+    min-height: 76px;
+    padding: 5px;
+  }
+}

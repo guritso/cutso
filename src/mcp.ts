@@ -179,6 +179,8 @@ const MCP_TOOLS = [
         custom_prompt: { type: "string" },
         min_len: { type: "number" },
         max_len: { type: "number" },
+        max_clips: { type: "number", description: "Quantidade máxima de clipes (1 a 20)." },
+        caption_size: { type: "string", enum: ["sm", "md", "lg"] },
       },
       required: ["url"],
       additionalProperties: false,
@@ -293,6 +295,7 @@ const MCP_TOOLS = [
         crop_x: { type: "number", description: "Posição horizontal 0.0 (esquerda) a 1.0 (direita)." },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
+        caption_size: { type: "string", enum: ["sm", "md", "lg"], description: "Tamanho da legenda: sm, md ou lg." },
         uppercase: { type: "boolean" },
       },
       required: ["clip_id"],
@@ -454,6 +457,8 @@ async function executeMcpTool(
         custom_prompt: typeof args.custom_prompt === "string" ? args.custom_prompt : "",
         min_len: typeof args.min_len === "number" ? args.min_len : 30,
         max_len: typeof args.max_len === "number" ? args.max_len : 89,
+        max_clips: typeof args.max_clips === "number" ? args.max_clips : 8,
+        caption_size: args.caption_size === "sm" || args.caption_size === "md" || args.caption_size === "lg" ? args.caption_size : "md",
       };
       const added = services.addVideoUrl(url, uid, opts, meta);
       return { ...added, metadata: meta, status: "queued" };
@@ -545,6 +550,7 @@ async function executeMcpTool(
         crop_x: args.crop_x,
         captions: args.captions,
         caption_style: args.caption_style,
+        caption_size: args.caption_size,
         uppercase: args.uppercase,
       });
       return started;

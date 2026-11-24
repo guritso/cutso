@@ -21,8 +21,16 @@ export interface AnalysisOptions {
   mode?: "fill" | "blur";
   captions?: boolean;
   caption_style?: "yellow" | "white" | "violet";
+  caption_size?: "sm" | "md" | "lg";
   uppercase?: boolean;
   save_as_draft?: boolean;
+}
+
+export interface JobLogEntry {
+  ts: number;
+  step: "probe" | "download" | "transcribe" | "select" | "done" | "error";
+  level: "info" | "warn" | "error";
+  text: string;
 }
 
 export interface Video {
@@ -43,6 +51,7 @@ export interface Video {
   error: string | null;
   /** Aviso não fatal (ex.: transcrição falhou mas o vídeo foi baixado). */
   warning?: string | null;
+  logs?: JobLogEntry[];
   created_at: number;
 }
 
@@ -106,6 +115,7 @@ export interface Job {
   progress: number;
   message: string | null;
   error: string | null;
+  logs?: JobLogEntry[];
   created_at: number;
   updated_at: number;
 }

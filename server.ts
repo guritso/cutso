@@ -273,9 +273,15 @@ app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
 
 app.get("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
+  const latestJob = [...db.jobs.values()]
+    .filter((j) => j.kind === "analyze" && j.payload.includes(v.id))
+    .sort((a, b) => b.created_at - a.created_at)[0];
   res.json({
     ...v,
     clips: services.listClips(v.id),
+    progress: latestJob?.progress ?? (v.status === "ready" || v.status === "draft" ? 100 : null),
+    message: latestJob?.message ?? null,
+    logs: latestJob?.logs ?? v.logs ?? [],
   });
 });
 
