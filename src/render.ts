@@ -221,6 +221,8 @@ export function buildAss(
     titlePosition?: "top" | "center" | "bottom";
     titleDuration?: "always" | "start";
     titleBackground?: "none" | "dark" | "accent";
+    showCredits?: boolean;
+    creditsText?: string;
   } = {}
 ): string {
   const clipDur = Math.max(0.1, end - start);
@@ -416,6 +418,13 @@ export function buildAss(
     }
   }
 
+  const cleanCredits = options.showCredits ? cleanAssText(options.creditsText || "").slice(0, 80) : "";
+  if (cleanCredits) {
+    lines.push(
+      `Dialogue: 1,0:00:00.00,${tsCs(clipEndCs)},Credits,,0,0,0,,{\\an2\\pos(540,${H - 44})}${cleanCredits}`
+    );
+  }
+
   // WrapStyle: 2 desativa quebra automática surpresa no libass — usa apenas nossos \N determinísticos
   const header = `[Script Info]
 ScriptType: v4.00+
@@ -429,6 +438,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Cap,${font},${size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,${marginV},1
 Style: Title,${font},${titleFontSize},${highlight},${highlight},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,${titleOutline},2,5,40,40,0,1
 Style: TitleBg,${font},48,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+Style: Credits,${font},26,&H55FFFFFF,&H55FFFFFF,&H70000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,60,60,44,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -454,6 +464,8 @@ export async function renderClip(params: {
   titlePosition?: "top" | "center" | "bottom";
   titleDuration?: "always" | "start";
   titleBackground?: "none" | "dark" | "accent";
+  showCredits?: boolean;
+  creditsText?: string;
   maxSeconds?: number | null;
 }): Promise<{ duration: number; size: number }> {
   const dur = params.end - params.start;
@@ -471,9 +483,10 @@ export async function renderClip(params: {
   const assPath = path.join(workDir, assName);
   const wantCaptions = params.captions ?? true;
   const wantTitle = Boolean(params.showTitle && params.title?.trim());
+  const wantCredits = Boolean(params.showCredits && params.creditsText?.trim());
   let useAss = false;
 
-  if (wantCaptions || wantTitle) {
+  if (wantCaptions || wantTitle || wantCredits) {
     const assText = buildAss(params.transcript, params.start, params.end, {
       upper: params.upper ?? true,
       captions: wantCaptions,
@@ -484,6 +497,8 @@ export async function renderClip(params: {
       titlePosition: params.titlePosition ?? "top",
       titleDuration: params.titleDuration ?? "always",
       titleBackground: params.titleBackground ?? "none",
+      showCredits: wantCredits,
+      creditsText: params.creditsText,
     });
     if (assText.includes("Dialogue:")) {
       fs.writeFileSync(assPath, assText, "utf-8");

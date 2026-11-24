@@ -56,14 +56,29 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
-async function extractAudio(mediaPath: string, wavPath: string): Promise<void> {
+export class TranscriptionSkippedError extends Error {
+  constructor() {
+    super("transcrição pulada pelo usuário");
+    this.name = "AbortError";
+  }
+}
+
+export function isTranscriptionSkippedError(err: unknown): boolean {
+  return err instanceof TranscriptionSkippedError || (err instanceof Error && err.name === "AbortError");
+}
+
+async function extractAudio(mediaPath: string, wavPath: string, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new TranscriptionSkippedError();
   try {
     await execFileAsync(
       "ffmpeg",
       ["-y", "-v", "error", "-i", mediaPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath],
-      { maxBuffer: 10 * 1024 * 1024, timeout: 30 * 60_000 }
+      { maxBuffer: 10 * 1024 * 1024, timeout: 30 * 60_000, signal }
     );
   } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw new TranscriptionSkippedError();
+    }
     const stderr = (err as { stderr?: string }).stderr || "";
     throw new Error(`falha ao extrair o áudio: ${lastLine(stderr) || (err as Error).message}`);
   }
@@ -132,18 +147,34 @@ export function parseWhisperOutput(stdout: string, fallbackDuration: number): Tr
 function runPython(
   args: string[],
   timeoutMs: number,
-  onLog?: (text: string, level?: "info" | "warn") => void
+  onLog?: (text: string, level?: "info" | "warn") => void,
+  signal?: AbortSignal
 ): Promise<{ stdout: string; stderr: string }> {
+  if (signal?.aborted) {
+    return Promise.reject(new TranscriptionSkippedError());
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(PYTHON_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     let err = "";
     let lineBuf = "";
     let timedOut = false;
+    let aborted = false;
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
     }, timeoutMs);
+
+    const onAbort = () => {
+      aborted = true;
+      child.kill("SIGKILL");
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
 
     const flushLine = (raw: string) => {
       const clean = raw.replace(/\s+/g, " ").trim();
@@ -165,12 +196,16 @@ function runPython(
       for (const p of parts) flushLine(p);
     });
     child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
+      cleanup();
+      reject(aborted ? new TranscriptionSkippedError() : e);
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
+      cleanup();
       if (lineBuf) flushLine(lineBuf);
+      if (aborted) {
+        reject(new TranscriptionSkippedError());
+        return;
+      }
       if (timedOut) {
         reject(new Error(`a transcrição excedeu o tempo limite de ${Math.round(timeoutMs / 1000)}s`));
         return;
@@ -193,11 +228,15 @@ export function transcribeWithWhisper(
   duration: number,
   opts: {
     language?: string;
+    signal?: AbortSignal;
     onStage?: (msg: string) => void;
     onLog?: (text: string, level?: "info" | "warn") => void;
   } = {}
 ): Promise<Transcript> {
   return enqueue(async () => {
+    if (opts.signal?.aborted) {
+      throw new TranscriptionSkippedError();
+    }
     const tmp = path.join(
       os.tmpdir(),
       `cutso-whisper-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.wav`
@@ -205,10 +244,13 @@ export function transcribeWithWhisper(
     try {
       opts.onStage?.("extracting-audio");
       opts.onLog?.("ffmpeg: extracting 16 kHz mono WAV audio...");
-      await extractAudio(mediaPath, tmp);
+      await extractAudio(mediaPath, tmp, opts.signal);
       const wavMb = (fs.statSync(tmp).size / 1_048_576).toFixed(1);
       opts.onLog?.(`ffmpeg: audio extracted (${wavMb} MB)`);
 
+      if (opts.signal?.aborted) {
+        throw new TranscriptionSkippedError();
+      }
       opts.onStage?.("transcribing");
       const targetLang = opts.language || WHISPER_LANGUAGE;
       opts.onLog?.(`faster-whisper: starting model=${WHISPER_MODEL}, lang=${targetLang}, threads=${WHISPER_THREADS}`);
@@ -231,7 +273,8 @@ export function transcribeWithWhisper(
           WHISPER_DIR,
         ],
         timeoutMs,
-        opts.onLog
+        opts.onLog,
+        opts.signal
       );
       const tr = parseWhisperOutput(stdout, duration);
       const words = tr.segments.reduce((n, s) => n + s.words.length, 0);

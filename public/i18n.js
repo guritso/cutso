@@ -522,7 +522,23 @@
   "Faixa na cor da legenda": "Caption-colored bar",
   "Fundo: Nenhum": "Background: None",
   "Fundo: Faixa escura": "Background: Dark bar",
-  "Fundo: Cor da legenda": "Background: Caption color"
+  "Fundo: Cor da legenda": "Background: Caption color",
+  "Créditos discretos no rodapé": "Subtle footer credits",
+  "Padrão: autor do vídeo": "Default: video author",
+  "Pular transcrição (vídeo sem fala)": "Skip transcription (no speech video)",
+  "Pular transcrição": "Skip transcription",
+  "Pulando...": "Skipping...",
+  "Pulando transcrição...": "Skipping transcription...",
+  "transcrição pulada": "transcription skipped",
+  "transcrição pulada pelo usuário": "transcription skipped by user",
+  "créditos no rodapé": "footer credits",
+  "Créditos (padrão: autor)": "Credits (default: author)",
+  "Excluir corte": "Delete clip",
+  "Corte excluído": "Clip deleted",
+  "Ordem: Melhor nota": "Order: Top score",
+  "Ordem: Cronológica": "Order: Chronological",
+  "Configuração JSON e ferramentas MCP (21)": "JSON config and MCP tools (21)",
+  "JSON do cliente (com suporte a prévia visual MCP Apps no Claude Web)": "Client JSON (with MCP Apps inline preview support in Claude Web)"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };

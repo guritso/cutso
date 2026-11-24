@@ -127,6 +127,10 @@ function authenticateMcpRequest(req: Request): McpAuthContext | null {
   return null;
 }
 
+const UI_PANEL_URI = "ui://cutso/panel";
+const UI_MIME_TYPE = "text/html;profile=mcp-app";
+const UI_TOOL_META = { ui: { resourceUri: UI_PANEL_URI } };
+
 const MCP_TOOLS = [
   {
     name: "list_drafts",
@@ -137,6 +141,7 @@ const MCP_TOOLS = [
       properties: {},
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "list_videos",
@@ -152,19 +157,26 @@ const MCP_TOOLS = [
       },
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "get_video_config_and_transcript",
     description:
-      "Obtém metadados do vídeo, todas as configurações escolhidas pelo usuário (trim_start, trim_end, focus, custom_prompt, min_len, max_len, mode, caption_style) e a transcrição completa com timestamps. A transcrição vem do áudio (faster-whisper local); transcript.source indica a origem (whisper, youtube, manual ou none) e warning explica falhas.",
+      "Obtém metadados do vídeo, analysis_engine real, configurações (trim_start, trim_end, focus, min_len, max_len, mode, caption_style, show_credits, skip_transcription) e a transcrição completa com timestamps.",
     inputSchema: {
       type: "object",
       properties: {
         video_id: { type: "string", description: "ID do vídeo ou rascunho." },
+        sort: {
+          type: "string",
+          enum: ["score", "chronological"],
+          description: "Ordenação de existing_clips: 'score' (nota, padrão) ou 'chronological' (ordem no vídeo).",
+        },
       },
       required: ["video_id"],
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "add_video_url",
@@ -175,6 +187,7 @@ const MCP_TOOLS = [
       properties: {
         url: { type: "string", description: "URL http(s) do vídeo." },
         save_as_draft: { type: "boolean", description: "Se true, salva como rascunho para revisão/geração posterior." },
+        skip_transcription: { type: "boolean", description: "Se true, pula a transcrição de áudio (ideal para vídeos sem fala)." },
         focus: { type: "string", enum: ["viral", "humor", "podcast", "dicas", "polemicas", "custom"] },
         custom_prompt: { type: "string" },
         min_len: { type: "number" },
@@ -189,6 +202,8 @@ const MCP_TOOLS = [
         title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título no vídeo." },
         title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (vídeo todo) ou start (apenas no começo)." },
         title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa de fundo horizontal (ponta a ponta) atrás do título: none, dark ou accent." },
+        show_credits: { type: "boolean", description: "Exibir créditos discretos no rodapé do vídeo." },
+        credits_text: { type: "string", description: "Texto customizado dos créditos (opcional; padrão usa o autor do vídeo)." },
       },
       required: ["url"],
       additionalProperties: false,
@@ -209,7 +224,7 @@ const MCP_TOOLS = [
   {
     name: "save_ai_clips",
     description:
-      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'. ATENÇÃO: por padrão SUBSTITUI todos os cortes existentes do vídeo; use append=true para manter os atuais. Se qualquer corte for inválido nada é alterado.",
+      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'. ATENÇÃO: por padrão SUBSTITUI todos os cortes existentes do vídeo; use append=true para manter os atuais. Use sort='chronological' se quiser os cortes devolvidos na ordem do vídeo.",
     inputSchema: {
       type: "object",
       properties: {
@@ -217,6 +232,11 @@ const MCP_TOOLS = [
         append: {
           type: "boolean",
           description: "Se true, adiciona aos cortes existentes em vez de substituí-los (padrão: false).",
+        },
+        sort: {
+          type: "string",
+          enum: ["score", "chronological"],
+          description: "Ordem dos clipes retornados: 'score' (nota, padrão) ou 'chronological' (ordem cronológica).",
         },
         clips: {
           type: "array",
@@ -239,11 +259,12 @@ const MCP_TOOLS = [
       required: ["video_id", "clips"],
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "generate_clips_with_ai",
     description:
-      "Dispara a geração automática de cortes para um vídeo/rascunho a partir da transcrição existente, usando a API Gemini (GEMINI_API_KEY) para escolher os trechos ou, se a chave não existir ou falhar, o motor heurístico local. A transcrição em si é feita localmente pelo Whisper, não pelo Gemini. Substitui os cortes atuais.",
+      "Dispara a geração automática de cortes para um vídeo/rascunho a partir da transcrição existente, usando a IA configurada no servidor ou, se não existir/falhar, o motor heurístico local. Substitui os cortes atuais.",
     inputSchema: {
       type: "object",
       properties: {
@@ -257,6 +278,7 @@ const MCP_TOOLS = [
       required: ["video_id"],
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "transcribe_video",
@@ -276,20 +298,68 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: "list_clips",
-    description: "Lista todos os cortes gerados/salvos de um vídeo.",
+    name: "skip_transcription",
+    description:
+      "Pula imediatamente a transcrição de áudio em andamento (Whisper) ou marca o vídeo para não transcrever (vídeos sem fala), liberando o fluxo para concluir ou salvar cortes.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string" },
+        video_id: { type: "string", description: "ID do vídeo em processamento ou fila." },
       },
       required: ["video_id"],
       additionalProperties: false,
     },
   },
   {
+    name: "update_transcript",
+    description:
+      "Corrige palavras erradas do Whisper (ex.: 'Keek' -> 'Heat') preservando os timestamps exatos por palavra para as legendas queimadas, ou substitui o texto completo da transcrição.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string", description: "ID do vídeo." },
+        replacements: {
+          type: "array",
+          description: "Lista de substituições (case-insensitive) preservando tempos exatos do Whisper.",
+          items: {
+            type: "object",
+            properties: {
+              find: { type: "string", description: "Palavra ou expressão errada (ex.: 'Keek', 'his assist')." },
+              replace: { type: "string", description: "Forma correta (ex.: 'Heat', 'physicists')." },
+            },
+            required: ["find", "replace"],
+          },
+        },
+        text: {
+          type: "string",
+          description: "Texto completo substituto (opcional; usado apenas quando 'replacements' não é enviado).",
+        },
+      },
+      required: ["video_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_clips",
+    description: "Lista os cortes gerados/salvos de um vídeo, ordenados por nota ou em ordem cronológica.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string" },
+        sort: {
+          type: "string",
+          enum: ["score", "chronological"],
+          description: "Ordenação: 'score' (nota, padrão) ou 'chronological' (início no vídeo).",
+        },
+      },
+      required: ["video_id"],
+      additionalProperties: false,
+    },
+    _meta: UI_TOOL_META,
+  },
+  {
     name: "update_clip",
-    description: "Edita início, fim, título, descrição, hashtags e configurações individuais de render/legenda/título de um corte.",
+    description: "Edita início, fim, título, descrição, hashtags e configurações individuais de render/legenda/título/créditos de um corte.",
     inputSchema: {
       type: "object",
       properties: {
@@ -309,6 +379,20 @@ const MCP_TOOLS = [
         title_position: { type: "string", enum: ["top", "center", "bottom"] },
         title_duration: { type: "string", enum: ["always", "start"] },
         title_background: { type: "string", enum: ["none", "dark", "accent"] },
+        show_credits: { type: "boolean" },
+        credits_text: { type: "string" },
+      },
+      required: ["clip_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "delete_clip",
+    description: "Exclui um único corte e seus renders associados sem apagar o vídeo nem os demais cortes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        clip_id: { type: "string", description: "ID do corte a excluir." },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -316,7 +400,7 @@ const MCP_TOOLS = [
   },
   {
     name: "render_clip",
-    description: "Renderiza um corte em MP4 vertical 9:16 (1080x1920) com legendas queimadas via FFmpeg.",
+    description: "Renderiza um corte em MP4 vertical 9:16 (1080x1920) com legendas/título/créditos queimados via FFmpeg.",
     inputSchema: {
       type: "object",
       properties: {
@@ -331,6 +415,8 @@ const MCP_TOOLS = [
         title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título: top, center ou bottom." },
         title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (sempre) ou start (só no começo)." },
         title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa horizontal de fundo do título (ponta a ponta): none, dark ou accent." },
+        show_credits: { type: "boolean", description: "Exibir créditos discretos no rodapé do vídeo." },
+        credits_text: { type: "string", description: "Texto dos créditos (opcional; padrão usa o autor do vídeo)." },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -338,7 +424,8 @@ const MCP_TOOLS = [
   },
   {
     name: "get_render_status",
-    description: "Consulta o status e metadados de um render MP4.",
+    description:
+      "Consulta o status e metadados de um render MP4. Quando concluído e o servidor está em HTTPS (CUTSO_PUBLIC_URL ou domínio HTTPS), inclui public_url assinada imediatamente (sem precisar agendar/publicar antes).",
     inputSchema: {
       type: "object",
       properties: {
@@ -347,6 +434,7 @@ const MCP_TOOLS = [
       required: ["render_id"],
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "list_renders",
@@ -359,6 +447,7 @@ const MCP_TOOLS = [
       },
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "delete_render",
@@ -412,6 +501,7 @@ const MCP_TOOLS = [
       },
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
   },
   {
     name: "delete_post",
@@ -431,8 +521,9 @@ const MCP_TOOLS = [
 async function executeMcpTool(
   uid: number,
   name: string,
-  args: Record<string, unknown>
-): Promise<unknown> {
+  args: Record<string, unknown>,
+  reqOrigin?: string
+): Promise<Record<string, unknown>> {
   const requireOwnedVideo = (vid: string) => {
     const v = db.videos.get(vid);
     if (!v || v.user_id !== uid) throw new Error("vídeo não encontrado");
@@ -494,7 +585,8 @@ async function executeMcpTool(
           author: v.author,
           duration: v.duration,
           status: v.status,
-          analysis_engine: v.analysis_engine ?? "pending",
+          analysis_engine: services.resolveAnalysisEngine(v),
+          ai_label: v.ai_label ?? null,
           clips_count: services.listClips(v.id).length,
           options: v.options,
           created_at: v.created_at,
@@ -504,6 +596,7 @@ async function executeMcpTool(
 
     case "get_video_config_and_transcript": {
       const v = requireOwnedVideo(String(args.video_id || ""));
+      const sort = args.sort === "chronological" ? "chronological" : "score";
       const tr = db.transcripts.get(v.id) || {
         language: "und",
         duration: v.duration || 0,
@@ -518,6 +611,8 @@ async function executeMcpTool(
         duration: v.duration,
         resolution: v.resolution,
         status: v.status,
+        analysis_engine: services.resolveAnalysisEngine(v),
+        ai_label: v.ai_label ?? null,
         has_real_media: v.has_real_media,
         error: v.error,
         warning: v.warning ?? null,
@@ -534,7 +629,7 @@ async function executeMcpTool(
             text: s.text,
           })),
         },
-        existing_clips: services.listClips(v.id),
+        existing_clips: services.listClips(v.id, sort),
       };
     }
 
@@ -544,6 +639,7 @@ async function executeMcpTool(
       const meta = await services.probeUrlMetadata(url, uid);
       const opts: AnalysisOptions = {
         save_as_draft: args.save_as_draft !== false,
+        skip_transcription: args.skip_transcription === true,
         focus: typeof args.focus === "string" ? args.focus : "viral",
         custom_prompt: typeof args.custom_prompt === "string" ? args.custom_prompt : "",
         min_len: typeof args.min_len === "number" ? args.min_len : 30,
@@ -570,6 +666,8 @@ async function executeMcpTool(
           args.title_background === "dark" || args.title_background === "accent" || args.title_background === "none"
             ? args.title_background
             : "none",
+        show_credits: typeof args.show_credits === "boolean" ? args.show_credits : false,
+        credits_text: typeof args.credits_text === "string" ? args.credits_text.trim().slice(0, 80) : "",
       };
       const added = services.addVideoUrl(url, uid, opts, meta);
       return { ...added, metadata: meta, status: "queued" };
@@ -584,6 +682,7 @@ async function executeMcpTool(
     case "save_ai_clips": {
       const v = requireOwnedVideo(String(args.video_id || ""));
       const clips = Array.isArray(args.clips) ? args.clips : [];
+      const sort = args.sort === "chronological" ? "chronological" : "score";
       const saved = services.saveManualClips(
         v.id,
         clips as Array<{
@@ -596,13 +695,14 @@ async function executeMcpTool(
           reason?: string;
         }>,
         "mcp",
-        { append: args.append === true }
+        { append: args.append === true, sort }
       );
       return {
         ok: true,
         video_id: v.id,
         status: "ready",
         analysis_engine: "mcp",
+        sort,
         clips_count: saved.length,
         clips: saved,
       };
@@ -621,6 +721,7 @@ async function executeMcpTool(
         ok: true,
         video_id: v.id,
         engine: result.engine,
+        analysis_engine: result.engine,
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
         clips_count: result.clips.length,
@@ -636,14 +737,64 @@ async function executeMcpTool(
       return { ok: true, video_id: v.id, job_id: started.job_id, status: "transcribing" };
     }
 
+    case "skip_transcription": {
+      const v = requireOwnedVideo(String(args.video_id || ""));
+      const res = services.skipTranscription(v.id, uid);
+      return { ok: true, video_id: v.id, ...res };
+    }
+
+    case "update_transcript": {
+      const v = requireOwnedVideo(String(args.video_id || ""));
+      const replacements = Array.isArray(args.replacements)
+        ? (args.replacements as Array<{ find: string; replace: string }>)
+        : null;
+      if (replacements && replacements.length > 0) {
+        const existing = db.transcripts.get(v.id);
+        if (!existing || existing.segments.length === 0) {
+          throw new Error("o vídeo ainda não tem transcrição para corrigir por substituição");
+        }
+        const patched = services.patchTranscriptSegments(existing, replacements);
+        db.transcripts.set(v.id, patched.transcript);
+        saveStore();
+        return {
+          ok: true,
+          video_id: v.id,
+          source: patched.transcript.source || "manual",
+          replacements_applied: patched.replacements_applied,
+          segments_count: patched.transcript.segments.length,
+        };
+      }
+      if (typeof args.text === "string") {
+        const tr = services.buildTranscriptFromPlainText(args.text, v.duration || 120);
+        db.transcripts.set(v.id, tr);
+        saveStore();
+        return {
+          ok: true,
+          video_id: v.id,
+          source: tr.source || "manual",
+          replacements_applied: 0,
+          segments_count: tr.segments.length,
+        };
+      }
+      throw new Error("informe 'replacements' ou 'text' para atualizar a transcrição");
+    }
+
     case "list_clips": {
       const v = requireOwnedVideo(String(args.video_id || ""));
-      return { video_id: v.id, clips: services.listClips(v.id) };
+      const sort = args.sort === "chronological" ? "chronological" : "score";
+      return { video_id: v.id, sort, clips: services.listClips(v.id, sort) };
     }
 
     case "update_clip": {
       const c = requireOwnedClip(String(args.clip_id || ""));
-      return services.updateClip(c, args as Record<string, unknown>);
+      const updated = services.updateClip(c, args as Record<string, unknown>);
+      return { ...updated };
+    }
+
+    case "delete_clip": {
+      const c = requireOwnedClip(String(args.clip_id || ""));
+      services.deleteClip(c.id);
+      return { ok: true, clip_id: c.id, video_id: c.video_id };
     }
 
     case "render_clip": {
@@ -659,6 +810,8 @@ async function executeMcpTool(
         title_position: args.title_position,
         title_duration: args.title_duration,
         title_background: args.title_background,
+        show_credits: args.show_credits,
+        credits_text: args.credits_text,
       });
       return started;
     }
@@ -667,16 +820,17 @@ async function executeMcpTool(
       const rid = String(args.render_id || "");
       const r = db.renders.get(rid);
       if (!r) throw new Error("render não encontrado");
-      requireOwnedClip(r.clip_id);
+      const clip = requireOwnedClip(r.clip_id);
       return {
         id: r.id,
         clip_id: r.clip_id,
+        clip_title: clip.title,
         status: r.status,
         duration: r.duration,
         size: r.size,
         error: r.error,
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
-        public_url: r.status === "completed" ? auth.publicRenderUrl(r.id) : null,
+        public_url: r.status === "completed" ? auth.publicRenderUrl(r.id, reqOrigin) : null,
       };
     }
 
@@ -700,7 +854,7 @@ async function executeMcpTool(
             duration: r.duration,
             size: r.size,
             error: r.error,
-            public_url: r.status === "completed" ? auth.publicRenderUrl(r.id) : null,
+            public_url: r.status === "completed" ? auth.publicRenderUrl(r.id, reqOrigin) : null,
             created_at: r.created_at,
           };
         })
@@ -833,6 +987,288 @@ function setMcpCorsHeaders(req: Request, res: Response): void {
   }
 }
 
+function buildMcpAppHtml(): string {
+  return `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  :root {
+    --bg: #0f0f14;
+    --card: #16161e;
+    --line: #272736;
+    --fg: #f3f3f7;
+    --mut: #9494a8;
+    --acc: #a195ff;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px;
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { font-weight: 700; font-size: 13.5px; color: var(--fg); }
+  .sub { font-size: 12px; color: var(--mut); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 11px 12px;
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .title { font-weight: 600; font-size: 13.5px; color: var(--fg); margin: 0; }
+  .meta { font-size: 12px; color: var(--mut); margin-top: 4px; }
+  .badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(161, 149, 255, 0.14);
+    color: var(--acc);
+    border: 1px solid rgba(161, 149, 255, 0.25);
+  }
+  .ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1); }
+  .warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.1); }
+  .bad { color: var(--bad); border-color: rgba(248, 113, 113, 0.3); background: rgba(248, 113, 113, 0.1); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+  video {
+    width: 100%;
+    max-width: 280px;
+    aspect-ratio: 9 / 16;
+    background: #000;
+    border-radius: 8px;
+    margin-top: 8px;
+    display: block;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 8px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: #1f1f2b;
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .btn:hover { border-color: var(--acc); }
+  .segs {
+    max-height: 220px;
+    overflow-y: auto;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .seg { display: flex; gap: 8px; font-size: 12px; }
+  .seg .ts { color: var(--acc); min-width: 44px; font-family: ui-monospace, monospace; }
+  .empty { color: var(--mut); font-size: 12.5px; padding: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="root"><div class="empty">Aguardando dados do Cutso MCP...</div></div>
+<script>
+(function () {
+  var root = document.getElementById("root");
+  var rpcSeq = 1;
+
+  function send(msg) {
+    try { window.parent.postMessage(msg, "*"); } catch (e) {}
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+
+  function fmt(sec) {
+    var n = Math.max(0, Math.round(Number(sec) || 0));
+    var h = Math.floor(n / 3600);
+    var m = Math.floor((n % 3600) / 60);
+    var r = n % 60;
+    if (h > 0) return h + ":" + String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+    return m + ":" + String(r).padStart(2, "0");
+  }
+
+  function badgeCls(st) {
+    if (st === "ready" || st === "completed" || st === "published") return "ok";
+    if (st === "failed" || st === "cancelled") return "bad";
+    return "warn";
+  }
+
+  function openExternal(url) {
+    if (!url) return;
+    send({ jsonrpc: "2.0", id: ++rpcSeq, method: "ui/open-link", params: { url: url } });
+  }
+
+  function renderClipCard(c) {
+    var tags = c.hashtags ? '<div class="meta">' + esc(c.hashtags) + "</div>" : "";
+    var desc = c.description ? '<div class="meta">' + esc(c.description) + "</div>" : "";
+    var reason = c.reason ? '<div class="meta">' + esc(c.reason) + "</div>" : "";
+    return '<div class="card">' +
+      '<div class="row"><div class="title">' + esc(c.title || "Corte") + '</div>' +
+      '<span class="badge">' + esc(c.score != null ? c.score + "/10" : "-") + "</span></div>" +
+      '<div class="meta mono">' + fmt(c.start) + " – " + fmt(c.end) + " (" + Math.max(1, Math.round((c.end || 0) - (c.start || 0))) + "s) · ID " + esc(c.id || "") + "</div>" +
+      desc + tags + reason +
+    "</div>";
+  }
+
+  function renderRenderCard(r) {
+    var st = r.status || "queued";
+    var info = [];
+    if (r.duration) info.push(fmt(r.duration));
+    if (r.size) info.push((r.size / 1e6).toFixed(1) + " MB");
+    var player = st === "completed" && r.public_url
+      ? '<video controls playsinline preload="metadata" src="' + esc(r.public_url) + '"></video>' +
+        '<button type="button" class="btn" data-open="' + esc(r.public_url) + '">Abrir / Baixar MP4 ↗</button>'
+      : (st === "completed" ? '<div class="meta">Concluído (defina HTTPS/CUTSO_PUBLIC_URL para prévia direta)</div>' : "");
+    var errHtml = r.error ? '<div class="meta" style="color:var(--bad)">' + esc(r.error) + "</div>" : "";
+    return '<div class="card">' +
+      '<div class="row"><div class="title">' + esc(r.clip_title || ("Render " + (r.id || ""))) + '</div>' +
+      '<span class="badge ' + badgeCls(st) + '">' + esc(st) + "</span></div>" +
+      '<div class="meta mono">render: ' + esc(r.id || "") + (info.length ? " · " + esc(info.join(" · ")) : "") + "</div>" +
+      player + errHtml +
+    "</div>";
+  }
+
+  function renderPayload(data) {
+    if (!data || typeof data !== "object") {
+      root.innerHTML = '<div class="empty">Nenhum dado estruturado disponível.</div>';
+      return;
+    }
+
+    if (Array.isArray(data.drafts) || Array.isArray(data.videos)) {
+      var list = data.drafts || data.videos;
+      var label = data.drafts ? "Rascunhos MCP" : "Vídeos do Workspace";
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Cutso · ' + label + '</span><span class="sub">' + list.length + ' itens</span></div>' +
+        (list.length
+          ? '<div class="grid">' + list.map(function (v) {
+              var st = v.status || "pending";
+              return '<div class="card">' +
+                '<div class="row"><div class="title">' + esc(v.title || "Sem título") + '</div>' +
+                '<span class="badge ' + badgeCls(st) + '">' + esc(st) + '</span></div>' +
+                '<div class="meta">' + esc(v.author || "") + (v.duration ? " · " + fmt(v.duration) : "") +
+                (v.analysis_engine ? " · motor: " + esc(v.analysis_engine) : "") + '</div>' +
+                '<div class="meta mono">ID: ' + esc(v.video_id) + (v.clips_count != null ? " · " + v.clips_count + " cortes" : "") + '</div>' +
+              "</div>";
+            }).join("") + "</div>"
+          : '<div class="empty">Nenhum item encontrado.</div>');
+    } else if (data.transcript && data.video_id) {
+      var segs = (data.transcript.segments || []).slice(0, 60);
+      var clips = Array.isArray(data.existing_clips) ? data.existing_clips : [];
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Vídeo") + '</span>' +
+        '<span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + (data.analysis_engine ? " · " + esc(data.analysis_engine) : "") + '</span></div>' +
+        '<div class="meta">' + esc(data.author || "") + (data.duration ? " · " + fmt(data.duration) : "") +
+        " · fonte transcrição: " + esc(data.transcript.source || "none") + " (" + (data.transcript.segments_count || 0) + " trechos)</div>" +
+        (segs.length ? '<div class="segs">' + segs.map(function (s) {
+          return '<div class="seg"><span class="ts">' + fmt(s.start) + '</span><span>' + esc(s.text) + '</span></div>';
+        }).join("") + "</div>" : "") +
+        (clips.length ? '<div style="margin-top:10px;font-weight:600">Cortes (' + clips.length + ')</div><div class="grid" style="margin-top:6px">' + clips.map(renderClipCard).join("") + "</div>" : "");
+    } else if (Array.isArray(data.clips)) {
+      var sortTxt = data.sort ? " · ordem: " + esc(data.sort) : "";
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Cortes (' + data.clips.length + ')</span><span class="sub">' +
+        (data.analysis_engine ? "motor: " + esc(data.analysis_engine) : "") + sortTxt + '</span></div>' +
+        (data.clips.length ? '<div class="grid">' + data.clips.map(renderClipCard).join("") + '</div>' : '<div class="empty">Nenhum corte encontrado.</div>');
+    } else if (Array.isArray(data.renders)) {
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Exportados (' + data.renders.length + ')</span></div>' +
+        (data.renders.length ? '<div class="grid">' + data.renders.map(renderRenderCard).join("") + '</div>' : '<div class="empty">Nenhum render encontrado.</div>');
+    } else if (data.clip_id && (data.file_url !== undefined || data.public_url !== undefined)) {
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Render MP4</span></div>' + renderRenderCard(data);
+    } else if (Array.isArray(data.posts)) {
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Agenda (' + data.posts.length + ')</span></div>' +
+        (data.posts.length ? '<div class="grid">' + data.posts.map(function (p) {
+          return '<div class="card">' +
+            '<div class="row"><div class="title">' + esc(p.title || "Post") + '</div>' +
+            '<span class="badge ' + badgeCls(p.status) + '">' + esc(p.status) + '</span></div>' +
+            '<div class="meta">' + esc(p.network || p.provider || "") + (p.scheduled_at ? " · " + new Date(p.scheduled_at * 1000).toLocaleString() : "") + '</div>' +
+            (p.error ? '<div class="meta" style="color:var(--bad)">' + esc(p.error) + '</div>' : "") +
+          "</div>";
+        }).join("") + '</div>' : '<div class="empty">Nenhum post agendado.</div>');
+    } else {
+      root.innerHTML = '<div class="card"><pre class="mono" style="margin:0;white-space:pre-wrap">' + esc(JSON.stringify(data, null, 2)) + "</pre></div>";
+    }
+
+    root.querySelectorAll("[data-open]").forEach(function (b) {
+      b.onclick = function () { openExternal(b.getAttribute("data-open")); };
+    });
+    notifySize();
+  }
+
+  function notifySize() {
+    send({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { height: Math.ceil(document.documentElement.scrollHeight) }
+    });
+  }
+
+  window.addEventListener("message", function (ev) {
+    var msg = ev && ev.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.id === 1 && msg.result) {
+      send({ jsonrpc: "2.0", method: "ui/notifications/initialized" });
+      return;
+    }
+    if (msg.method === "ui/notifications/tool-result" && msg.params) {
+      var payload = msg.params.structuredContent;
+      if (!payload && Array.isArray(msg.params.content) && msg.params.content[0] && msg.params.content[0].text) {
+        try { payload = JSON.parse(msg.params.content[0].text); } catch (e) {}
+      }
+      if (payload) renderPayload(payload);
+    }
+  });
+
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(notifySize).observe(document.body);
+  }
+
+  send({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "ui/initialize",
+    params: {
+      appInfo: { name: "cutso-panel", version: "0.3.0" },
+      appCapabilities: {},
+      protocolVersion: "2026-01-26"
+    }
+  });
+})();
+</script>
+</body>
+</html>`;
+}
+
 function sendMcpUnauthorized(req: Request, res: Response, rpcId: string | number | null = null, isJsonRpc = false): void {
   const origin = auth.getRequestOrigin(req);
   res.setHeader(
@@ -879,7 +1315,7 @@ export function mountMcpRoutes(app: Express): void {
     }
     res.json({
       name: "Cutso MCP",
-      version: "0.2.0",
+      version: "0.3.0",
       endpoint: `${auth.getRequestOrigin(req)}/mcp`,
       tools: MCP_TOOLS.map((t) => t.name),
     });
@@ -962,10 +1398,15 @@ export function mountMcpRoutes(app: Express): void {
           capabilities: {
             tools: { listChanged: false },
             resources: { listChanged: false },
+            extensions: {
+              "io.modelcontextprotocol/ui": {
+                mimeTypes: [UI_MIME_TYPE],
+              },
+            },
           },
           serverInfo: {
             name: "Cutso",
-            version: "0.2.0",
+            version: "0.3.0",
           },
         },
       });
@@ -1003,12 +1444,14 @@ export function mountMcpRoutes(app: Express): void {
       }
 
       try {
-        const out = await executeMcpTool(authCtx.userId, toolName, toolArgs);
+        const reqOrigin = auth.getRequestOrigin(req);
+        const out = await executeMcpTool(authCtx.userId, toolName, toolArgs, reqOrigin);
         res.json({
           jsonrpc: "2.0",
           id,
           result: {
             content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+            structuredContent: out,
             isError: false,
           },
         });
@@ -1037,6 +1480,12 @@ export function mountMcpRoutes(app: Express): void {
         result: {
           resources: [
             {
+              uri: UI_PANEL_URI,
+              name: "Cutso Studio Inline",
+              description: "Visualização interativa de clipes, transcrições, renders MP4 e agenda no chat (MCP Apps).",
+              mimeType: UI_MIME_TYPE,
+            },
+            {
               uri: "cutso://drafts",
               name: "Rascunhos aguardando MCP",
               mimeType: "application/json",
@@ -1054,10 +1503,37 @@ export function mountMcpRoutes(app: Express): void {
 
     if (method === "resources/read") {
       const uri = String(rpc.params?.uri || "");
+      const reqOrigin = auth.getRequestOrigin(req);
+      if (uri === UI_PANEL_URI) {
+        res.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: UI_PANEL_URI,
+                mimeType: UI_MIME_TYPE,
+                text: buildMcpAppHtml(),
+                _meta: {
+                  ui: {
+                    prefersBorder: true,
+                    csp: {
+                      connectDomains: [],
+                      resourceDomains: reqOrigin ? [reqOrigin] : [],
+                      frameDomains: [],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        });
+        return;
+      }
       const payload =
         uri === "cutso://drafts"
-          ? await executeMcpTool(authCtx.userId, "list_drafts", {})
-          : await executeMcpTool(authCtx.userId, "list_videos", {});
+          ? await executeMcpTool(authCtx.userId, "list_drafts", {}, reqOrigin)
+          : await executeMcpTool(authCtx.userId, "list_videos", {}, reqOrigin);
       res.json({
         jsonrpc: "2.0",
         id,

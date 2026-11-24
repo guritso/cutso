@@ -81,6 +81,9 @@ function saveConfigurePrefs(st) {
         titlePosition: st.titlePosition,
         titleDuration: st.titleDuration,
         titleBackground: st.titleBackground,
+        showCredits: st.showCredits,
+        creditsText: st.creditsText,
+        skipTranscription: st.skipTranscription,
       })
     );
   } catch {}
@@ -730,6 +733,9 @@ function viewConfigure() {
     titleBackground: ["none", "dark", "accent"].includes(savedPrefs?.titleBackground)
       ? savedPrefs.titleBackground
       : "none",
+    showCredits: Boolean(savedPrefs?.showCredits),
+    creditsText: typeof savedPrefs?.creditsText === "string" ? savedPrefs.creditsText : "",
+    skipTranscription: Boolean(savedPrefs?.skipTranscription),
     showLogs: autoLogsEnabled(),
   };
 
@@ -917,6 +923,12 @@ function viewConfigure() {
                 </select>
               </div>
             </div>
+            <div class="row" style="margin-top:12px;align-items:center;gap:12px">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
+                <input type="checkbox" id="cfgCredits" ${state.showCredits ? "checked" : ""}> Créditos discretos no rodapé
+              </label>
+              <input class="field grow" id="cfgCreditsText" value="${esc(state.creditsText)}" placeholder="Padrão: autor do vídeo" ${!state.showCredits ? "disabled" : ""} style="max-width:300px">
+            </div>
           </div>
         </div>
 
@@ -950,6 +962,10 @@ function viewConfigure() {
             <span class="mut">Motor na web</span>
             <strong>${CFG.ai?.configured || CFG.gemini_configured ? esc(CFG.ai?.engine_label || "Gemini AI ativo") : "Rascunho MCP / Heurística"}</strong>
           </div>
+          <label class="check-row" style="margin-top:2px">
+            <input type="checkbox" id="cfgSkipTr" ${state.skipTranscription ? "checked" : ""}>
+            <span>Pular transcrição (vídeo sem fala)</span>
+          </label>
           <label class="check-row" style="margin-top:2px">
             <input type="checkbox" id="cfgShowLogs" ${state.showLogs ? "checked" : ""}>
             <span>Abrir logs ao gerar</span>
@@ -1097,6 +1113,19 @@ function viewConfigure() {
       state.titleBackground = e.target.value;
       saveConfigurePrefs(state);
     };
+    $("#cfgCredits").onchange = (e) => {
+      state.showCredits = e.target.checked;
+      $("#cfgCreditsText").disabled = !state.showCredits;
+      saveConfigurePrefs(state);
+    };
+    $("#cfgCreditsText").oninput = (e) => {
+      state.creditsText = e.target.value;
+      saveConfigurePrefs(state);
+    };
+    $("#cfgSkipTr").onchange = (e) => {
+      state.skipTranscription = e.target.checked;
+      saveConfigurePrefs(state);
+    };
     $("#cfgShowLogs").onchange = (e) => {
       state.showLogs = e.target.checked;
       setAutoLogsEnabled(state.showLogs);
@@ -1138,6 +1167,9 @@ function viewConfigure() {
         title_position: state.titlePosition,
         title_duration: state.titleDuration,
         title_background: state.titleBackground,
+        show_credits: state.showCredits,
+        credits_text: state.creditsText,
+        skip_transcription: state.skipTranscription,
         save_as_draft: saveAsDraft,
       };
       try {
@@ -1288,6 +1320,8 @@ function renderLogsPanel(logs) {
   </div>`;
 }
 
+const CLIP_SORT = new Map();
+
 async function viewVideo(id) {
   const prevTrEl = $("#trEdit");
   const prevTrDirty =
@@ -1301,8 +1335,9 @@ async function viewVideo(id) {
       ? $("#trDetails").open
       : null;
 
+  const sortMode = CLIP_SORT.get(id) || "score";
   const [v, tr] = await Promise.all([
-    api("/videos/" + id),
+    api(`/videos/${id}?sort=${encodeURIComponent(sortMode)}`),
     api(`/videos/${id}/transcript`).catch(() => ({ segments: [], source: "none" })),
   ]);
   if (location.hash !== "#/v/" + id) return;
@@ -1363,7 +1398,10 @@ async function viewVideo(id) {
       ${
         isProcessing
           ? `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
-             <div class="mut" style="margin-top:6px">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span></div>`
+             <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
+               <div class="mut">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span></div>
+               ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
+             </div>`
           : ""
       }
 
@@ -1433,7 +1471,13 @@ async function viewVideo(id) {
       <h2 class="section-title">Cortes sugeridos (${v.clips.length})</h2>
       ${
         v.clips.length
-          ? `<button class="btn ghost sm" id="renderAll">Renderizar todos</button>`
+          ? `<div class="row" style="gap:8px">
+               ${v.clips.length > 1 ? `<select class="field" id="clipSort" style="width:auto;padding:5px 10px;font-size:12.5px">
+                 <option value="score" ${sortMode === "score" ? "selected" : ""}>Ordem: Melhor nota</option>
+                 <option value="chronological" ${sortMode === "chronological" ? "selected" : ""}>Ordem: Cronológica</option>
+               </select>` : ""}
+               <button class="btn ghost sm" id="renderAll">Renderizar todos</button>
+             </div>`
           : ""
       }
     </div>
@@ -1474,6 +1518,30 @@ async function viewVideo(id) {
         .map((l) => `${fmtLogTime(l.ts)} [${l.step || "info"}] ${l.text}`)
         .join("\n");
       copyText(txt || "Sem logs ainda.", "Logs copiados");
+    };
+  }
+
+  if ($("#skipTrBtn")) {
+    $("#skipTrBtn").onclick = async () => {
+      const btn = $("#skipTrBtn");
+      btn.disabled = true;
+      btn.textContent = "Pulando...";
+      try {
+        await api(`/videos/${id}/skip-transcription`, { method: "POST", body: {} });
+        toast("Pulando transcrição...");
+        viewVideo(id);
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = "Pular transcrição";
+      }
+    };
+  }
+
+  if ($("#clipSort")) {
+    $("#clipSort").onchange = (e) => {
+      CLIP_SORT.set(id, e.target.value === "chronological" ? "chronological" : "score");
+      viewVideo(id).catch((err) => toast(err.message));
     };
   }
 
@@ -1552,6 +1620,10 @@ async function viewVideo(id) {
             title_position: c.options?.title_position ?? v.options?.title_position ?? "top",
             title_duration: c.options?.title_duration ?? v.options?.title_duration ?? "always",
             title_background: c.options?.title_background ?? v.options?.title_background ?? "none",
+            show_credits: Boolean(c.options?.show_credits ?? v.options?.show_credits),
+            credits_text: typeof (c.options?.credits_text ?? v.options?.credits_text) === "string"
+              ? (c.options?.credits_text ?? v.options?.credits_text)
+              : "",
           };
           const updated = await api(`/clips/${c.id}`, {
             method: "PATCH",
@@ -1592,6 +1664,8 @@ function readClipOptions(el) {
     title_position: $('[data-o="title_position"]', el).value,
     title_duration: $('[data-o="title_duration"]', el).value,
     title_background: $('[data-o="title_background"]', el).value,
+    show_credits: $('[data-o="show_credits"]', el).checked,
+    credits_text: $('[data-o="credits_text"]', el).value,
   };
 }
 
@@ -1613,6 +1687,10 @@ function clipCard(c, v) {
   const defTitlePos = opts.title_position ?? v.options?.title_position ?? "top";
   const defTitleDur = opts.title_duration ?? v.options?.title_duration ?? "always";
   const defTitleBg = opts.title_background ?? v.options?.title_background ?? "none";
+  const defShowCredits = Boolean(opts.show_credits ?? v.options?.show_credits);
+  const defCreditsText = typeof (opts.credits_text ?? v.options?.credits_text) === "string"
+    ? (opts.credits_text ?? v.options?.credits_text)
+    : "";
   const defCropX = Number.isFinite(Number(opts.crop_x)) ? Number(opts.crop_x) : 0.5;
 
   return `
@@ -1692,6 +1770,13 @@ function clipCard(c, v) {
           </select>
         </div>
 
+        <div class="row" style="margin-top:10px;align-items:center">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
+            <input data-o="show_credits" type="checkbox" ${defShowCredits ? "checked" : ""}> créditos no rodapé
+          </label>
+          <input class="field grow" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="Créditos (padrão: autor)" ${!defShowCredits ? "disabled" : ""} style="max-width:260px">
+        </div>
+
         <div style="margin-top:10px">
           <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
           <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
@@ -1700,6 +1785,7 @@ function clipCard(c, v) {
         <div class="row" style="margin-top:12px">
           <button type="button" class="btn ghost sm" data-a="save">Salvar alterações</button>
           <button type="button" class="btn sm" data-a="render">Renderizar 9:16</button>
+          <button type="button" class="btn danger sm" data-a="delclip" style="margin-left:auto">Excluir corte</button>
         </div>
       </div>
 
@@ -1736,6 +1822,14 @@ function wireClip(c, v) {
       titlePosSel.disabled = !enabled;
       titleDurSel.disabled = !enabled;
       titleBgSel.disabled = !enabled;
+    };
+  }
+
+  const showCreditsChk = $('[data-o="show_credits"]', el);
+  const creditsTextInp = $('[data-o="credits_text"]', el);
+  if (showCreditsChk && creditsTextInp) {
+    showCreditsChk.onchange = () => {
+      creditsTextInp.disabled = !showCreditsChk.checked;
     };
   }
 
@@ -1906,6 +2000,21 @@ function wireClip(c, v) {
         toast(e.message);
       } finally {
         renderBtn.disabled = false;
+      }
+    };
+  }
+
+  const delClipBtn = $('[data-a="delclip"]', el);
+  if (delClipBtn) {
+    delClipBtn.onclick = async () => {
+      delClipBtn.disabled = true;
+      try {
+        await api(`/clips/${c.id}`, { method: "DELETE" });
+        toast("Corte excluído");
+        viewVideo(v.id);
+      } catch (e) {
+        toast(e.message);
+        delClipBtn.disabled = false;
       }
     };
   }
@@ -3030,15 +3139,15 @@ async function viewSettings(freshToken = null) {
         </div>
 
         <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (18)</summary>
+          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (21)</summary>
           <div style="margin-top:10px">
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span class="mut">JSON do cliente</span>
+              <span class="mut">JSON do cliente (com suporte a prévia visual MCP Apps no Claude Web)</span>
               <button class="btn ghost sm" id="copyJson">Copiar JSON</button>
             </div>
             <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
             <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
-              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
+              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">skip_transcription</code>, <code class="mono">update_transcript</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">delete_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
             </div>
           </div>
         </details>

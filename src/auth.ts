@@ -185,10 +185,15 @@ export function readPublicToken(token: string): string | null {
   return parsed?.r ?? null;
 }
 
-export function publicRenderUrl(renderId: string): string | null {
-  if (!PUBLIC_URL.startsWith("https://")) return null;
+export function publicRenderUrl(renderId: string, baseOrigin?: string): string | null {
+  const origin = PUBLIC_URL.startsWith("https://")
+    ? PUBLIC_URL
+    : baseOrigin && baseOrigin.startsWith("https://")
+      ? baseOrigin.replace(/\/+$/, "")
+      : "";
+  if (!origin) return null;
   const tok = makePublicToken(renderId);
-  return `${PUBLIC_URL}/public/render/${tok}.mp4`;
+  return `${origin}/public/render/${tok}.mp4`;
 }
 
 export function getRequestOrigin(req: {

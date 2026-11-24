@@ -11,7 +11,7 @@ import { assertSafeExternalUrl } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { selectClips, type SelectedClip } from "./select.js";
-import { hasWhisper, transcribeWithWhisper } from "./transcribe.js";
+import { hasWhisper, isTranscriptionSkippedError, transcribeWithWhisper } from "./transcribe.js";
 import {
   db,
   newId,
@@ -24,6 +24,7 @@ import {
   type JobLogEntry,
   type Transcript,
   type TranscriptSegment,
+  type TranscriptWord,
   type Video,
 } from "./store.js";
 
@@ -508,6 +509,28 @@ export function appendLog(
   }
 }
 
+const activeTranscriptions = new Map<string, { controller: AbortController; skipped: boolean }>();
+
+export function skipTranscription(videoId: string, userId: number): { skipped: boolean; status: string } {
+  const video = db.videos.get(videoId);
+  if (!video || video.user_id !== userId) throw new Error("vídeo não encontrado");
+  video.options = { ...(video.options || {}), skip_transcription: true };
+  const active = activeTranscriptions.get(videoId);
+  const job = [...db.jobs.values()]
+    .filter((j) => j.kind === "analyze" && j.payload.includes(videoId) && ["queued", "running"].includes(j.status))
+    .sort((a, b) => b.created_at - a.created_at)[0];
+  if (active) {
+    active.skipped = true;
+    active.controller.abort();
+  }
+  if (job) {
+    setJob(job, Math.max(job.progress || 50, 78), "pulando transcrição...");
+  }
+  appendLog(video, job, "transcribe", "Transcription skipped by user", "info", true);
+  saveStore();
+  return { skipped: true, status: video.status };
+}
+
 /**
  * Transcreve o áudio localmente com faster-whisper. Nunca inventa texto:
  * se falhar, devolve o motivo para ser exibido ao usuário.
@@ -518,16 +541,28 @@ async function runWhisper(
   job: Job,
   language?: string,
   video?: Video
-): Promise<{ transcript: Transcript | null; error: string | null }> {
+): Promise<{ transcript: Transcript | null; error: string | null; skipped: boolean }> {
+  if (video?.options?.skip_transcription) {
+    return { transcript: null, error: null, skipped: true };
+  }
   if (!(await hasWhisper())) {
     const msg = "faster-whisper não está instalado no servidor";
     appendLog(video, job, "transcribe", msg, "warn", true);
-    return { transcript: null, error: msg };
+    return { transcript: null, error: msg, skipped: false };
+  }
+  const controller = new AbortController();
+  const entry = { controller, skipped: false };
+  if (video?.id) {
+    const prev = activeTranscriptions.get(video.id);
+    if (prev) prev.controller.abort();
+    activeTranscriptions.set(video.id, entry);
   }
   try {
     const transcript = await transcribeWithWhisper(mediaPath, duration, {
       language,
+      signal: controller.signal,
       onStage: (stage) => {
+        if (entry.skipped) return;
         if (stage === "extracting-audio") setJob(job, 50, "extraindo o áudio");
         else setJob(job, 60, "transcrevendo o áudio (Whisper)");
       },
@@ -535,12 +570,20 @@ async function runWhisper(
         appendLog(video, job, "transcribe", msg, level || "info");
       },
     });
-    return { transcript, error: null };
+    return { transcript, error: null, skipped: false };
   } catch (err) {
+    if (entry.skipped || isTranscriptionSkippedError(err) || video?.options?.skip_transcription) {
+      appendLog(video, job, "transcribe", "Whisper transcription cancelled (skipped by user)", "info", true);
+      return { transcript: null, error: null, skipped: true };
+    }
     log.error("whisper", `falha ao transcrever ${path.basename(mediaPath)}`, err);
     const errMsg = err instanceof Error ? err.message : String(err);
     appendLog(video, job, "transcribe", `faster-whisper failed: ${errMsg}`, "warn", true);
-    return { transcript: null, error: errMsg };
+    return { transcript: null, error: errMsg, skipped: false };
+  } finally {
+    if (video?.id && activeTranscriptions.get(video.id) === entry) {
+      activeTranscriptions.delete(video.id);
+    }
   }
 }
 
@@ -563,7 +606,14 @@ async function transcribeMedia(
   captions?: { url: string; dir: string; userId?: number },
   video?: Video
 ): Promise<{ transcript: Transcript; warning: string | null }> {
+  if (video?.options?.skip_transcription) {
+    appendLog(video, job, "transcribe", "Skipping transcription as requested", "info", true);
+    return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
+  }
   const w = await runWhisper(mediaPath, duration, job, undefined, video);
+  if (w.skipped || video?.options?.skip_transcription) {
+    return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
+  }
   if (w.transcript) return { transcript: w.transcript, warning: null };
 
   const warning = `transcrição local falhou: ${w.error}`;
@@ -667,6 +717,115 @@ export function buildTranscriptFromPlainText(
     source: "manual",
     segments,
   };
+}
+
+function splitWordPunct(token: string): { lead: string; core: string; trail: string } {
+  const m = token.match(/^([^\p{L}\p{N}]*)([\p{L}\p{N}'’.-]+?)([^\p{L}\p{N}]*)$/u);
+  if (m) return { lead: m[1], core: m[2], trail: m[3] };
+  return { lead: "", core: token, trail: "" };
+}
+
+/**
+ * Aplica substituições de palavras/frases na transcrição preservando ao máximo
+ * os timestamps originais palavra a palavra gerados pelo Whisper.
+ */
+export function patchTranscriptSegments(
+  transcript: Transcript,
+  replacements: Array<{ find: string; replace: string }>
+): { transcript: Transcript; replacements_applied: number } {
+  const cloned: Transcript = {
+    language: transcript.language || "und",
+    duration: transcript.duration || 0,
+    source: transcript.source || "manual",
+    segments: (transcript.segments || []).map((seg) => ({
+      start: seg.start,
+      end: seg.end,
+      text: seg.text,
+      words: (seg.words || []).map((w) => ({ ...w })),
+    })),
+  };
+
+  let totalApplied = 0;
+
+  for (const rawRule of replacements) {
+    const findStr = String(rawRule?.find || "").trim();
+    const replaceStr = String(rawRule?.replace ?? "").trim();
+    if (!findStr) continue;
+
+    const findTokens = findStr.split(/\s+/).filter(Boolean);
+    const repTokens = replaceStr ? replaceStr.split(/\s+/).filter(Boolean) : [];
+    const findCores = findTokens.map((t) => splitWordPunct(t).core.toLowerCase() || t.toLowerCase());
+    const findExacts = findTokens.map((t) => t.toLowerCase());
+
+    for (const seg of cloned.segments) {
+      if (seg.words.length === 0) {
+        const parts = seg.text.trim().split(/\s+/).filter(Boolean);
+        const wDur = (seg.end - seg.start) / Math.max(parts.length, 1);
+        seg.words = parts.map((p, idx) => ({
+          w: p,
+          start: seg.start + idx * wDur,
+          end: seg.start + (idx + 1) * wDur,
+        }));
+      }
+
+      const words = seg.words;
+      if (words.length >= findTokens.length && findTokens.length > 0) {
+        const nextWords: TranscriptWord[] = [];
+        let i = 0;
+        let segChanged = false;
+        while (i < words.length) {
+          let matched = false;
+          if (i + findTokens.length <= words.length) {
+            matched = true;
+            for (let k = 0; k < findTokens.length; k++) {
+              const cand = words[i + k].w.trim();
+              const candCore = splitWordPunct(cand).core.toLowerCase();
+              if (cand.toLowerCase() !== findExacts[k] && candCore !== findCores[k]) {
+                matched = false;
+                break;
+              }
+            }
+          }
+
+          if (matched) {
+            const first = words[i];
+            const last = words[i + findTokens.length - 1];
+            const leadPunct = splitWordPunct(first.w.trim()).lead;
+            const trailPunct = splitWordPunct(last.w.trim()).trail;
+            const spanStart = first.start;
+            const spanEnd = Math.max(first.start + 0.04, last.end);
+
+            if (repTokens.length > 0) {
+              const step = (spanEnd - spanStart) / repTokens.length;
+              for (let r = 0; r < repTokens.length; r++) {
+                let tok = repTokens[r];
+                if (r === 0 && leadPunct && !tok.startsWith(leadPunct)) tok = `${leadPunct}${tok}`;
+                if (r === repTokens.length - 1 && trailPunct && !tok.endsWith(trailPunct)) tok = `${tok}${trailPunct}`;
+                nextWords.push({
+                  w: tok,
+                  start: spanStart + r * step,
+                  end: Math.max(spanStart + r * step + 0.02, spanStart + (r + 1) * step),
+                });
+              }
+            }
+            i += findTokens.length;
+            totalApplied++;
+            segChanged = true;
+          } else {
+            nextWords.push(words[i]);
+            i++;
+          }
+        }
+        if (segChanged) {
+          seg.words = nextWords;
+          seg.text = nextWords.map((w) => w.w).join(" ").trim();
+        }
+      }
+    }
+  }
+
+  cloned.segments = cloned.segments.filter((s) => s.text.length > 0);
+  return { transcript: cloned, replacements_applied: totalApplied };
 }
 
 async function downloadThumbnail(url: string | null, destPath: string): Promise<boolean> {
@@ -1064,6 +1223,25 @@ export async function addVideoFile(
   return { video_id: vid, job_id: jid };
 }
 
+export function resolveAnalysisEngine(
+  v: Video
+): "ai" | "gemini" | "mcp" | "heuristic" | "pending" {
+  if (v.analysis_engine && v.analysis_engine !== "pending") {
+    return v.analysis_engine;
+  }
+  if (v.status === "ready") {
+    const hasMcpClip = [...db.clips.values()].some(
+      (c) => c.video_id === v.id && /\bmcp\b/i.test(c.reason || "")
+    );
+    if (hasMcpClip) return "mcp";
+    if (v.ai_label) {
+      return /gemini/i.test(v.ai_label) ? "gemini" : "ai";
+    }
+    return "heuristic";
+  }
+  return v.analysis_engine ?? "pending";
+}
+
 async function finishAnalysis(video: Video, job: Job): Promise<void> {
   if (video.options.save_as_draft) {
     video.status = "draft";
@@ -1088,9 +1266,11 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
   });
 
   video.status = "ready";
+  video.analysis_engine = res.engine;
   video.error = null;
   job.status = "done";
   setJob(job, 100, "pronto");
+  saveStore();
   appendLog(
     video,
     job,
@@ -1300,11 +1480,18 @@ async function processTranscribeJob(videoId: string, jobId: string, language?: s
   if (!video || !job || !video.path) return;
 
   const previousStatus = video.status;
+  video.options = { ...(video.options || {}), skip_transcription: false };
   video.status = "transcribing";
   job.status = "running";
   setJob(job, 45, "extraindo o áudio");
   try {
     const w = await runWhisper(video.path, video.duration || 60, job, language, video);
+    if (w.skipped || video.options.skip_transcription) {
+      job.status = "done";
+      setJob(job, 100, "transcrição pulada");
+      appendLog(video, job, "done", "Re-transcription skipped by user", "info", true);
+      return;
+    }
     if (!w.transcript) throw new Error(w.error || "falha na transcrição");
     db.transcripts.set(videoId, w.transcript);
     video.warning = null;
@@ -1378,7 +1565,7 @@ export function saveManualClips(
     reason?: string;
   }>,
   engine: "ai" | "gemini" | "mcp" | "heuristic" = "mcp",
-  opts: { append?: boolean; aiLabel?: string | null } = {}
+  opts: { append?: boolean; aiLabel?: string | null; sort?: "score" | "chronological" } = {}
 ): Clip[] {
   const video = db.videos.get(videoId);
   if (!video) throw new Error("vídeo não encontrado");
@@ -1432,7 +1619,7 @@ export function saveManualClips(
   video.ai_label = opts.aiLabel ?? null;
   video.error = null;
   saveStore();
-  return listClips(videoId);
+  return listClips(videoId, opts.sort ?? "score");
 }
 
 export async function generateClipsForVideo(
@@ -1519,10 +1706,15 @@ export async function generateClipsForVideo(
   return { clips: saved, engine };
 }
 
-export function listClips(videoId: string): Clip[] {
-  return [...db.clips.values()]
-    .filter((c) => c.video_id === videoId)
-    .sort((a, b) => b.score - a.score);
+export function listClips(
+  videoId: string,
+  sort: "score" | "chronological" = "score"
+): Clip[] {
+  const rows = [...db.clips.values()].filter((c) => c.video_id === videoId);
+  if (sort === "chronological") {
+    return rows.sort((a, b) => a.start - b.start || a.end - b.end);
+  }
+  return rows.sort((a, b) => b.score - a.score);
 }
 
 export function sanitizeClipOptions(
@@ -1588,7 +1780,24 @@ export function sanitizeClipOptions(
   if (raw.show_title !== undefined && raw.show_title !== null) {
     out.show_title = Boolean(raw.show_title);
   }
+  if (raw.show_credits !== undefined && raw.show_credits !== null) {
+    out.show_credits = Boolean(raw.show_credits);
+  }
+  if (raw.credits_text !== undefined && raw.credits_text !== null) {
+    out.credits_text = String(raw.credits_text).trim().slice(0, 80);
+  }
   return out;
+}
+
+export function resolveClipCreditsText(video: Video, explicit?: string): string {
+  const custom = String(explicit || "").trim().slice(0, 80);
+  if (custom) return custom;
+  const author = String(video.author || "").trim();
+  const generic = ["importado por link", "arquivo local", "link externo", "external link"];
+  if (author && !generic.includes(author.toLowerCase())) {
+    return `Créditos: ${author}`.slice(0, 80);
+  }
+  return "";
 }
 
 export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
@@ -1616,6 +1825,8 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
     "title_position",
     "title_duration",
     "title_background",
+    "show_credits",
+    "credits_text",
   ]) {
     if (body[k] !== undefined && rawOptions[k] === undefined) {
       rawOptions[k] = body[k];
@@ -1709,9 +1920,30 @@ export function deleteRender(renderId: string): boolean {
   return true;
 }
 
+export function deleteClip(clipId: string): boolean {
+  const c = db.clips.get(clipId);
+  if (!c) return false;
+  for (const r of [...db.renders.values()]) {
+    if (r.clip_id === c.id) {
+      if (r.path) fs.rmSync(r.path, { force: true });
+      fs.rmSync(path.join(RENDERS_DIR, `${r.id}.ass`), { force: true });
+      db.renders.delete(r.id);
+    }
+  }
+  db.clips.delete(c.id);
+  saveStore();
+  return true;
+}
+
 export function deleteVideoProject(videoId: string): boolean {
   const v = db.videos.get(videoId);
   if (!v) return false;
+  const active = activeTranscriptions.get(v.id);
+  if (active) {
+    active.skipped = true;
+    active.controller.abort();
+    activeTranscriptions.delete(v.id);
+  }
   for (const c of listClips(v.id)) {
     for (const r of [...db.renders.values()]) {
       if (r.clip_id === c.id) {
@@ -1759,6 +1991,8 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       title_position?: "top" | "center" | "bottom";
       title_duration?: "always" | "start";
       title_background?: "none" | "dark" | "accent";
+      show_credits?: boolean;
+      credits_text?: string;
       max_seconds?: number | null;
     };
     const transcript = db.transcripts.get(clip.video_id) || {
@@ -1769,6 +2003,10 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
     };
 
     if (!video.path) throw new Error("vídeo original não disponível");
+    const showCredits = opts.show_credits ?? clip.options?.show_credits ?? video.options.show_credits ?? false;
+    const creditsText = showCredits
+      ? resolveClipCreditsText(video, opts.credits_text ?? clip.options?.credits_text ?? video.options.credits_text)
+      : "";
     const info = await renderClip({
       videoPath: video.path,
       transcript,
@@ -1786,6 +2024,8 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       titlePosition: opts.title_position ?? clip.options?.title_position ?? video.options.title_position ?? "top",
       titleDuration: opts.title_duration ?? clip.options?.title_duration ?? video.options.title_duration ?? "always",
       titleBackground: opts.title_background ?? clip.options?.title_background ?? video.options.title_background ?? "none",
+      showCredits,
+      creditsText,
       maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
     });
 

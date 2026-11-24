@@ -307,6 +307,7 @@ app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
         .sort((a, b) => b.created_at - a.created_at)[0];
       return {
         ...v,
+        analysis_engine: services.resolveAnalysisEngine(v),
         clips_count: clipsCount,
         progress: latestJob?.progress ?? null,
         message: latestJob?.message ?? null,
@@ -317,12 +318,14 @@ app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
 
 app.get("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
+  const sort = req.query.sort === "chronological" ? "chronological" : "score";
   const latestJob = [...db.jobs.values()]
     .filter((j) => j.kind === "analyze" && j.payload.includes(v.id))
     .sort((a, b) => b.created_at - a.created_at)[0];
   res.json({
     ...v,
-    clips: services.listClips(v.id),
+    analysis_engine: services.resolveAnalysisEngine(v),
+    clips: services.listClips(v.id, sort),
     progress: latestJob?.progress ?? (v.status === "ready" || v.status === "draft" ? 100 : null),
     message: latestJob?.message ?? null,
     logs: latestJob?.logs ?? v.logs ?? [],
@@ -362,8 +365,32 @@ app.post("/api/videos/:videoId/transcribe", currentUser, (req: AuthedRequest, re
   }
 });
 
+app.post("/api/videos/:videoId/skip-transcription", currentUser, (req: AuthedRequest, res) => {
+  const v = ownVideo(String(req.params.videoId), req.uid!);
+  try {
+    res.json(services.skipTranscription(v.id, req.uid!));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao pular transcrição" });
+  }
+});
+
 app.put("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
+  const replacements = Array.isArray(req.body?.replacements)
+    ? (req.body.replacements as Array<{ find: string; replace: string }>)
+    : null;
+  if (replacements && replacements.length > 0) {
+    const existing = db.transcripts.get(v.id);
+    if (!existing || existing.segments.length === 0) {
+      res.status(400).json({ detail: "transcrição vazia; não há palavras para substituir" });
+      return;
+    }
+    const patched = services.patchTranscriptSegments(existing, replacements);
+    db.transcripts.set(v.id, patched.transcript);
+    saveStore();
+    res.json(patched.transcript);
+    return;
+  }
   const text = String(req.body?.text || "");
   const tr = services.buildTranscriptFromPlainText(text, v.duration || 120);
   db.transcripts.set(v.id, tr);
@@ -408,6 +435,12 @@ app.patch("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao salvar corte" });
   }
+});
+
+app.delete("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
+  const c = ownClip(String(req.params.clipId), req.uid!);
+  services.deleteClip(c.id);
+  res.json({ ok: true });
 });
 
 app.post("/api/clips/:clipId/render", currentUser, (req: AuthedRequest, res) => {

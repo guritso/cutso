@@ -27,6 +27,9 @@ export interface AnalysisOptions {
   title_position?: "top" | "center" | "bottom";
   title_duration?: "always" | "start";
   title_background?: "none" | "dark" | "accent";
+  show_credits?: boolean;
+  credits_text?: string;
+  skip_transcription?: boolean;
   save_as_draft?: boolean;
 }
 
@@ -71,6 +74,8 @@ export interface ClipRenderOptions {
   title_position?: "top" | "center" | "bottom";
   title_duration?: "always" | "start";
   title_background?: "none" | "dark" | "accent";
+  show_credits?: boolean;
+  credits_text?: string;
 }
 
 export interface Clip {
