@@ -130,6 +130,182 @@ function authenticateMcpRequest(req: Request): McpAuthContext | null {
 const UI_PANEL_URI = "ui://cutso/panel";
 const UI_MIME_TYPE = "text/html;profile=mcp-app";
 const UI_TOOL_META = { ui: { resourceUri: UI_PANEL_URI } };
+const RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";
+
+type McpTaskStatus = "working" | "input_required" | "completed" | "failed" | "cancelled";
+
+interface McpTaskRecord {
+  taskId: string;
+  userId: number;
+  toolName: string;
+  jobId?: string;
+  videoId?: string;
+  renderId?: string;
+  reqOrigin?: string;
+  createdAt: string;
+  lastUpdatedAt: string;
+  ttl: number | null;
+  pollInterval: number;
+  cancelled: boolean;
+  directResult?: Record<string, unknown>;
+  directError?: string;
+}
+
+const mcpTasks = new Map<string, McpTaskRecord>();
+
+function pruneExpiredTasks(): void {
+  const ts = Date.now();
+  for (const [id, rec] of mcpTasks.entries()) {
+    if (rec.ttl !== null && rec.ttl > 0) {
+      const createdMs = Date.parse(rec.createdAt);
+      if (Number.isFinite(createdMs) && ts - createdMs > rec.ttl + 60_000) {
+        mcpTasks.delete(id);
+      }
+    }
+  }
+  if (mcpTasks.size > 500) {
+    const oldest = [...mcpTasks.keys()].slice(0, mcpTasks.size - 500);
+    for (const k of oldest) mcpTasks.delete(k);
+  }
+}
+
+function resolveUserTaskRecord(uid: number, taskId: string, reqOrigin?: string): McpTaskRecord {
+  pruneExpiredTasks();
+  const existing = mcpTasks.get(taskId);
+  if (existing) {
+    if (existing.userId !== uid) throw new Error("tarefa não encontrada");
+    if (reqOrigin) existing.reqOrigin = reqOrigin;
+    return existing;
+  }
+  const job = db.jobs.get(taskId);
+  if (job && job.user_id === uid) {
+    let payload: { video_id?: string; render_id?: string } = {};
+    try {
+      payload = JSON.parse(job.payload || "{}") as { video_id?: string; render_id?: string };
+    } catch {
+      // ignore
+    }
+    return {
+      taskId: job.id,
+      userId: uid,
+      toolName: job.kind === "render" ? "render_clip" : "add_video_url",
+      jobId: job.id,
+      videoId: payload.video_id,
+      renderId: payload.render_id,
+      reqOrigin,
+      createdAt: new Date(job.created_at * 1000).toISOString(),
+      lastUpdatedAt: new Date(job.updated_at * 1000).toISOString(),
+      ttl: 3_600_000,
+      pollInterval: 3000,
+      cancelled: false,
+    };
+  }
+  throw new Error("tarefa MCP não encontrada");
+}
+
+function inspectMcpTaskState(rec: McpTaskRecord): {
+  task: {
+    taskId: string;
+    status: McpTaskStatus;
+    statusMessage: string;
+    createdAt: string;
+    lastUpdatedAt: string;
+    ttl: number | null;
+    pollInterval: number;
+  };
+  progress: number;
+  estimated_remaining_seconds: number | null;
+  snapshot?: Record<string, unknown>;
+} {
+  if (rec.cancelled) {
+    return {
+      task: {
+        taskId: rec.taskId,
+        status: "cancelled",
+        statusMessage: "tarefa cancelada pelo cliente",
+        createdAt: rec.createdAt,
+        lastUpdatedAt: rec.lastUpdatedAt,
+        ttl: rec.ttl,
+        pollInterval: rec.pollInterval,
+      },
+      progress: 0,
+      estimated_remaining_seconds: 0,
+    };
+  }
+
+  if (rec.directError) {
+    return {
+      task: {
+        taskId: rec.taskId,
+        status: "failed",
+        statusMessage: rec.directError,
+        createdAt: rec.createdAt,
+        lastUpdatedAt: rec.lastUpdatedAt,
+        ttl: rec.ttl,
+        pollInterval: rec.pollInterval,
+      },
+      progress: 0,
+      estimated_remaining_seconds: 0,
+    };
+  }
+
+  if (rec.directResult && !rec.jobId) {
+    return {
+      task: {
+        taskId: rec.taskId,
+        status: "completed",
+        statusMessage: "concluído (100%)",
+        createdAt: rec.createdAt,
+        lastUpdatedAt: rec.lastUpdatedAt,
+        ttl: rec.ttl,
+        pollInterval: rec.pollInterval,
+      },
+      progress: 100,
+      estimated_remaining_seconds: 0,
+      snapshot: rec.directResult,
+    };
+  }
+
+  if (rec.jobId && db.jobs.has(rec.jobId)) {
+    const snap = services.getJobSnapshot(rec.jobId, rec.userId, rec.reqOrigin);
+    const completed = Boolean(snap.completed);
+    const failed = snap.status === "failed" || (snap.video as { status?: string } | undefined)?.status === "failed" || (snap.render as { status?: string } | undefined)?.status === "failed";
+    const status: McpTaskStatus = failed ? "failed" : completed ? "completed" : "working";
+    const progress = Number(snap.progress ?? (completed ? 100 : 10));
+    const eta = typeof snap.estimated_remaining_seconds === "number" ? snap.estimated_remaining_seconds : null;
+    const msgBase = String(snap.error || snap.message || (status === "completed" ? "concluído" : "processando"));
+    const etaSuffix = !completed && eta && eta > 0 ? ` · ~${eta}s restantes` : "";
+    rec.lastUpdatedAt = new Date((Number(snap.updated_at) || now()) * 1000).toISOString();
+    return {
+      task: {
+        taskId: rec.taskId,
+        status,
+        statusMessage: `${msgBase} (${progress}%)${etaSuffix}`,
+        createdAt: rec.createdAt,
+        lastUpdatedAt: rec.lastUpdatedAt,
+        ttl: rec.ttl,
+        pollInterval: rec.pollInterval,
+      },
+      progress,
+      estimated_remaining_seconds: eta,
+      snapshot: snap,
+    };
+  }
+
+  return {
+    task: {
+      taskId: rec.taskId,
+      status: "failed",
+      statusMessage: "tarefa expirada ou não encontrada",
+      createdAt: rec.createdAt,
+      lastUpdatedAt: rec.lastUpdatedAt,
+      ttl: rec.ttl,
+      pollInterval: rec.pollInterval,
+    },
+    progress: 0,
+    estimated_remaining_seconds: 0,
+  };
+}
 
 const MCP_TOOLS = [
   {
@@ -181,7 +357,7 @@ const MCP_TOOLS = [
   {
     name: "add_video_url",
     description:
-      "Importa um link de vídeo (YouTube ou MP4 direto) salvando como rascunho (save_as_draft=true) ou gerando cortes imediatamente.",
+      "Importa um link de vídeo (YouTube ou MP4 direto) salvando como rascunho (save_as_draft=true) ou gerando cortes imediatamente. Retorna job_id e video_id; opcionalmente passe wait_seconds (1-60) para já aguardar parte/conclusão do processamento, ou use wait_for_video / get_job_status / MCP Tasks.",
     inputSchema: {
       type: "object",
       properties: {
@@ -204,10 +380,12 @@ const MCP_TOOLS = [
         title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa de fundo horizontal (ponta a ponta) atrás do título: none, dark ou accent." },
         show_credits: { type: "boolean", description: "Exibir créditos discretos no rodapé do vídeo." },
         credits_text: { type: "string", description: "Texto customizado dos créditos (opcional; padrão usa o autor do vídeo)." },
+        wait_seconds: { type: "number", description: "Opcional (0 a 60s): se > 0, aguarda na própria chamada até concluir ou atingir esse limite (padrão: 0)." },
       },
       required: ["url"],
       additionalProperties: false,
     },
+    execution: { taskSupport: "optional" },
   },
   {
     name: "delete_video",
@@ -279,11 +457,12 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
     _meta: UI_TOOL_META,
+    execution: { taskSupport: "optional" },
   },
   {
     name: "transcribe_video",
     description:
-      "Refaz a transcrição do áudio de um vídeo já baixado usando faster-whisper (local, com tempo por palavra). Roda em segundo plano: acompanhe por list_videos (status 'transcribing') e depois leia get_video_config_and_transcript. Não altera os cortes existentes.",
+      "Refaz a transcrição do áudio de um vídeo já baixado usando faster-whisper (local, com tempo por palavra). Roda em segundo plano retornando job_id — acompanhe por wait_for_job, wait_for_video ou get_job_status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -296,6 +475,7 @@ const MCP_TOOLS = [
       required: ["video_id"],
       additionalProperties: false,
     },
+    execution: { taskSupport: "optional" },
   },
   {
     name: "skip_transcription",
@@ -400,7 +580,8 @@ const MCP_TOOLS = [
   },
   {
     name: "render_clip",
-    description: "Renderiza um corte em MP4 vertical 9:16 (1080x1920) com legendas/título/créditos queimados via FFmpeg.",
+    description:
+      "Renderiza um corte em MP4 vertical 9:16 (1080x1920) com legendas/título/créditos queimados via FFmpeg. Passe wait_seconds (ex.: 45) se quiser aguardar na própria chamada e já receber public_url quando concluir, ou acompanhe via wait_for_job / get_job_status / MCP Tasks.",
     inputSchema: {
       type: "object",
       properties: {
@@ -417,15 +598,67 @@ const MCP_TOOLS = [
         title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa horizontal de fundo do título (ponta a ponta): none, dark ou accent." },
         show_credits: { type: "boolean", description: "Exibir créditos discretos no rodapé do vídeo." },
         credits_text: { type: "string", description: "Texto dos créditos (opcional; padrão usa o autor do vídeo)." },
+        wait_seconds: { type: "number", description: "Opcional (0 a 60s): aguarda na própria chamada o render finalizar para devolver o resultado pronto (padrão: 0)." },
       },
       required: ["clip_id"],
       additionalProperties: false,
     },
+    _meta: UI_TOOL_META,
+    execution: { taskSupport: "optional" },
+  },
+  {
+    name: "get_job_status",
+    description:
+      "Consulta o status, progresso (0 a 100) e estimativa de tempo restante (estimated_remaining_seconds) de qualquer job_id (retornado por add_video_url, transcribe_video ou render_clip).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "ID do job retornado por add_video_url, transcribe_video ou render_clip." },
+      },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+    _meta: UI_TOOL_META,
+  },
+  {
+    name: "wait_for_video",
+    description:
+      "Long-poll eficiente (sem sleep): aguarda no servidor até o vídeo mudar de estado ou concluir (ready/draft/failed), ou até timeout_seconds (1 a 60s, padrão 45s). Retorna status, progress (0-100) e estimated_remaining_seconds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string", description: "ID do vídeo em processamento." },
+        timeout_seconds: { type: "number", description: "Tempo máximo de espera nesta chamada (1 a 60s, padrão 45s)." },
+        wait_until: {
+          type: "string",
+          enum: ["terminal", "stage_change"],
+          description: "'terminal' (padrão: aguarda ficar ready/draft/failed) ou 'stage_change' (retorna assim que avançar de etapa).",
+        },
+      },
+      required: ["video_id"],
+      additionalProperties: false,
+    },
+    _meta: UI_TOOL_META,
+  },
+  {
+    name: "wait_for_job",
+    description:
+      "Long-poll eficiente (sem sleep) para qualquer job_id (especialmente render_clip ou transcribe_video): aguarda no servidor até concluir (done/failed) ou atingir timeout_seconds (1 a 60s, padrão 45s). Inclui progress (0-100), ETA e public_url quando pronto.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "ID do job." },
+        timeout_seconds: { type: "number", description: "Tempo máximo de espera nesta chamada (1 a 60s, padrão 45s)." },
+      },
+      required: ["job_id"],
+      additionalProperties: false,
+    },
+    _meta: UI_TOOL_META,
   },
   {
     name: "get_render_status",
     description:
-      "Consulta o status e metadados de um render MP4. Quando concluído e o servidor está em HTTPS (CUTSO_PUBLIC_URL ou domínio HTTPS), inclui public_url assinada imediatamente (sem precisar agendar/publicar antes).",
+      "Consulta o status, progress (0 a 100), estimativa de tempo restante e metadados de um render MP4. Quando concluído e o servidor está em HTTPS, inclui public_url assinada imediatamente.",
     inputSchema: {
       type: "object",
       properties: {
@@ -522,7 +755,8 @@ async function executeMcpTool(
   uid: number,
   name: string,
   args: Record<string, unknown>,
-  reqOrigin?: string
+  reqOrigin?: string,
+  onProgressTick?: (progress: number, message: string) => void
 ): Promise<Record<string, unknown>> {
   const requireOwnedVideo = (vid: string) => {
     const v = db.videos.get(vid);
@@ -549,12 +783,14 @@ async function executeMcpTool(
         .sort((a, b) => b.created_at - a.created_at)
         .map((v) => {
           const tr = db.transcripts.get(v.id);
+          const p = services.getVideoProgressInfo(v);
           return {
             video_id: v.id,
             title: v.title,
             author: v.author,
             duration: v.duration,
             status: v.status,
+            ...p,
             ready_for_clips: v.status === "draft",
             has_real_media: v.has_real_media,
             has_transcript: (tr?.segments.length ?? 0) > 0,
@@ -579,18 +815,22 @@ async function executeMcpTool(
       const items = [...db.videos.values()]
         .filter((v) => v.user_id === uid && (!statusFilter || v.status === statusFilter))
         .sort((a, b) => b.created_at - a.created_at)
-        .map((v) => ({
-          video_id: v.id,
-          title: v.title,
-          author: v.author,
-          duration: v.duration,
-          status: v.status,
-          analysis_engine: services.resolveAnalysisEngine(v),
-          ai_label: v.ai_label ?? null,
-          clips_count: services.listClips(v.id).length,
-          options: v.options,
-          created_at: v.created_at,
-        }));
+        .map((v) => {
+          const p = services.getVideoProgressInfo(v);
+          return {
+            video_id: v.id,
+            title: v.title,
+            author: v.author,
+            duration: v.duration,
+            status: v.status,
+            ...p,
+            analysis_engine: services.resolveAnalysisEngine(v),
+            ai_label: v.ai_label ?? null,
+            clips_count: services.listClips(v.id).length,
+            options: v.options,
+            created_at: v.created_at,
+          };
+        });
       return { videos: items };
     }
 
@@ -603,6 +843,7 @@ async function executeMcpTool(
         source: "none",
         segments: [],
       };
+      const p = services.getVideoProgressInfo(v);
       return {
         video_id: v.id,
         title: v.title,
@@ -611,6 +852,7 @@ async function executeMcpTool(
         duration: v.duration,
         resolution: v.resolution,
         status: v.status,
+        ...p,
         analysis_engine: services.resolveAnalysisEngine(v),
         ai_label: v.ai_label ?? null,
         has_real_media: v.has_real_media,
@@ -670,7 +912,28 @@ async function executeMcpTool(
         credits_text: typeof args.credits_text === "string" ? args.credits_text.trim().slice(0, 80) : "",
       };
       const added = services.addVideoUrl(url, uid, opts, meta);
-      return { ...added, metadata: meta, status: "queued" };
+      const waitSeconds =
+        typeof args.wait_seconds === "number" && args.wait_seconds > 0
+          ? Math.min(60, args.wait_seconds)
+          : 0;
+      if (waitSeconds > 0) {
+        const waited = await services.waitForJob(added.job_id, uid, {
+          timeout_seconds: waitSeconds,
+          reqOrigin,
+          onProgressTick: onProgressTick
+            ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "processando"))
+            : undefined,
+        });
+        return { ...added, metadata: meta, ...waited };
+      }
+      const snap = services.getJobSnapshot(added.job_id, uid, reqOrigin);
+      return {
+        ...added,
+        metadata: meta,
+        status: "queued",
+        progress: snap.progress,
+        estimated_remaining_seconds: snap.estimated_remaining_seconds,
+      };
     }
 
     case "delete_video": {
@@ -813,7 +1076,70 @@ async function executeMcpTool(
         show_credits: args.show_credits,
         credits_text: args.credits_text,
       });
-      return started;
+      const waitSeconds =
+        typeof args.wait_seconds === "number" && args.wait_seconds > 0
+          ? Math.min(60, args.wait_seconds)
+          : 0;
+      if (waitSeconds > 0) {
+        const waited = await services.waitForJob(started.job_id, uid, {
+          timeout_seconds: waitSeconds,
+          reqOrigin,
+          onProgressTick: onProgressTick
+            ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "renderizando"))
+            : undefined,
+        });
+        const renderObj = (waited.render && typeof waited.render === "object"
+          ? waited.render
+          : {}) as Record<string, unknown>;
+        return {
+          ...started,
+          ...renderObj,
+          id: started.render_id,
+          job_status: waited.status,
+          completed: waited.completed,
+          timed_out: waited.timed_out,
+          progress: waited.progress,
+          message: waited.message,
+          elapsed_seconds: waited.elapsed_seconds,
+          estimated_remaining_seconds: waited.estimated_remaining_seconds,
+        };
+      }
+      const snap = services.getJobSnapshot(started.job_id, uid, reqOrigin);
+      return {
+        ...started,
+        progress: snap.progress,
+        estimated_remaining_seconds: snap.estimated_remaining_seconds,
+      };
+    }
+
+    case "get_job_status": {
+      const jid = String(args.job_id || "");
+      return services.getJobSnapshot(jid, uid, reqOrigin);
+    }
+
+    case "wait_for_video": {
+      const vid = String(args.video_id || "");
+      const timeoutSec = typeof args.timeout_seconds === "number" ? args.timeout_seconds : 45;
+      const waitUntil = args.wait_until === "stage_change" ? "stage_change" : "terminal";
+      return await services.waitForVideo(vid, uid, {
+        timeout_seconds: timeoutSec,
+        wait_until: waitUntil,
+        onProgressTick: onProgressTick
+          ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || snap.status || "aguardando"))
+          : undefined,
+      });
+    }
+
+    case "wait_for_job": {
+      const jid = String(args.job_id || "");
+      const timeoutSec = typeof args.timeout_seconds === "number" ? args.timeout_seconds : 45;
+      return await services.waitForJob(jid, uid, {
+        timeout_seconds: timeoutSec,
+        reqOrigin,
+        onProgressTick: onProgressTick
+          ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || snap.status || "aguardando"))
+          : undefined,
+      });
     }
 
     case "get_render_status": {
@@ -821,11 +1147,13 @@ async function executeMcpTool(
       const r = db.renders.get(rid);
       if (!r) throw new Error("render não encontrado");
       const clip = requireOwnedClip(r.clip_id);
+      const p = services.getRenderProgressInfo(r);
       return {
         id: r.id,
         clip_id: r.clip_id,
         clip_title: clip.title,
         status: r.status,
+        ...p,
         duration: r.duration,
         size: r.size,
         error: r.error,
@@ -844,6 +1172,7 @@ async function executeMcpTool(
           if (!clip || !video || video.user_id !== uid) return null;
           if (filterVid && video.id !== filterVid) return null;
           if (filterCid && clip.id !== filterCid) return null;
+          const p = services.getRenderProgressInfo(r);
           return {
             id: r.id,
             clip_id: r.clip_id,
@@ -851,6 +1180,7 @@ async function executeMcpTool(
             video_id: video.id,
             video_title: video.title,
             status: r.status,
+            ...p,
             duration: r.duration,
             size: r.size,
             error: r.error,
@@ -1168,6 +1498,15 @@ function buildMcpAppHtml(): string {
       return;
     }
 
+    function progressBarHtml(item) {
+      if (item.progress == null) return "";
+      var pct = Math.max(0, Math.min(100, Number(item.progress) || 0));
+      var eta = item.estimated_remaining_seconds > 0 ? " · ~" + item.estimated_remaining_seconds + "s" : "";
+      var msg = item.message ? esc(item.message) + " · " : "";
+      return '<div style="margin-top:6px;background:#222230;border-radius:999px;height:5px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:var(--acc)"></div></div>' +
+        '<div class="meta">' + msg + pct + "%" + eta + "</div>";
+    }
+
     if (Array.isArray(data.drafts) || Array.isArray(data.videos)) {
       var list = data.drafts || data.videos;
       var label = data.drafts ? "Rascunhos MCP" : "Vídeos do Workspace";
@@ -1175,15 +1514,26 @@ function buildMcpAppHtml(): string {
         (list.length
           ? '<div class="grid">' + list.map(function (v) {
               var st = v.status || "pending";
+              var inProg = st === "queued" || st === "downloading" || st === "transcribing" || st === "selecting";
               return '<div class="card">' +
                 '<div class="row"><div class="title">' + esc(v.title || "Sem título") + '</div>' +
                 '<span class="badge ' + badgeCls(st) + '">' + esc(st) + '</span></div>' +
                 '<div class="meta">' + esc(v.author || "") + (v.duration ? " · " + fmt(v.duration) : "") +
                 (v.analysis_engine ? " · motor: " + esc(v.analysis_engine) : "") + '</div>' +
                 '<div class="meta mono">ID: ' + esc(v.video_id) + (v.clips_count != null ? " · " + v.clips_count + " cortes" : "") + '</div>' +
+                (inProg ? progressBarHtml(v) : "") +
               "</div>";
             }).join("") + "</div>"
           : '<div class="empty">Nenhum item encontrado.</div>');
+    } else if (data.job_id && (data.kind || data.video || data.render)) {
+      var jst = data.status || "running";
+      var ent = data.render ? renderRenderCard(Object.assign({ id: data.render.render_id }, data.render)) : "";
+      var vidMeta = data.video ? '<div class="meta">Vídeo: ' + esc(data.video.title || data.video.video_id) + ' (' + esc(data.video.status) + ')</div>' : "";
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Cutso · Job ' + esc(data.job_id) + '</span><span class="badge ' + badgeCls(data.completed && jst === "done" ? "completed" : jst) + '">' + esc(jst) + '</span></div>' +
+        '<div class="card">' + progressBarHtml(data) + vidMeta + '</div>' + ent;
+    } else if (data.video_id && !data.transcript && !Array.isArray(data.clips) && data.progress != null) {
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Vídeo") + '</span><span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + '</span></div>' +
+        '<div class="card"><div class="meta mono">ID: ' + esc(data.video_id) + (data.clips_count != null ? " · " + data.clips_count + " cortes" : "") + '</div>' + progressBarHtml(data) + '</div>';
     } else if (data.transcript && data.video_id) {
       var segs = (data.transcript.segments || []).slice(0, 60);
       var clips = Array.isArray(data.existing_clips) ? data.existing_clips : [];
@@ -1315,7 +1665,7 @@ export function mountMcpRoutes(app: Express): void {
     }
     res.json({
       name: "Cutso MCP",
-      version: "0.3.0",
+      version: "0.4.0",
       endpoint: `${auth.getRequestOrigin(req)}/mcp`,
       tools: MCP_TOOLS.map((t) => t.name),
     });
@@ -1394,19 +1744,29 @@ export function mountMcpRoutes(app: Express): void {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: "2025-03-26",
+          protocolVersion: "2025-11-25",
           capabilities: {
             tools: { listChanged: false },
             resources: { listChanged: false },
+            tasks: {
+              list: {},
+              cancel: {},
+              requests: {
+                tools: {
+                  call: {},
+                },
+              },
+            },
             extensions: {
               "io.modelcontextprotocol/ui": {
                 mimeTypes: [UI_MIME_TYPE],
               },
+              "io.modelcontextprotocol/tasks": {},
             },
           },
           serverInfo: {
             name: "Cutso",
-            version: "0.3.0",
+            version: "0.4.0",
           },
         },
       });
@@ -1429,12 +1789,141 @@ export function mountMcpRoutes(app: Express): void {
       return;
     }
 
+    if (method === "tasks/get") {
+      try {
+        const taskId = String(rpc.params?.taskId || "");
+        if (!taskId) throw new Error("taskId é obrigatório");
+        const rec = resolveUserTaskRecord(authCtx.userId, taskId, auth.getRequestOrigin(req));
+        const st = inspectMcpTaskState(rec);
+        res.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            ...st.task,
+            _meta: {
+              progress: st.progress,
+              estimated_remaining_seconds: st.estimated_remaining_seconds,
+              ...(st.task.status === "completed" && st.snapshot ? { result: st.snapshot } : {}),
+            },
+          },
+        });
+      } catch (err) {
+        res.json({
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: -32602,
+            message: err instanceof Error ? err.message : "tarefa não encontrada",
+          },
+        });
+      }
+      return;
+    }
+
+    if (method === "tasks/list") {
+      pruneExpiredTasks();
+      const items = new Map<string, ReturnType<typeof inspectMcpTaskState>["task"]>();
+      for (const rec of mcpTasks.values()) {
+        if (rec.userId === authCtx.userId) {
+          items.set(rec.taskId, inspectMcpTaskState(rec).task);
+        }
+      }
+      for (const job of db.jobs.values()) {
+        if (job.user_id === authCtx.userId && !items.has(job.id)) {
+          const rec = resolveUserTaskRecord(authCtx.userId, job.id, auth.getRequestOrigin(req));
+          items.set(job.id, inspectMcpTaskState(rec).task);
+        }
+      }
+      const sorted = [...items.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 50);
+      res.json({ jsonrpc: "2.0", id, result: { tasks: sorted } });
+      return;
+    }
+
+    if (method === "tasks/cancel") {
+      try {
+        const taskId = String(rpc.params?.taskId || "");
+        if (!taskId) throw new Error("taskId é obrigatório");
+        const rec = resolveUserTaskRecord(authCtx.userId, taskId, auth.getRequestOrigin(req));
+        rec.cancelled = true;
+        rec.lastUpdatedAt = new Date().toISOString();
+        if (rec.videoId) {
+          try {
+            services.skipTranscription(rec.videoId, authCtx.userId);
+          } catch {
+            // ignore if not transcribing
+          }
+        }
+        mcpTasks.set(rec.taskId, rec);
+        const st = inspectMcpTaskState(rec);
+        res.json({ jsonrpc: "2.0", id, result: st.task });
+      } catch (err) {
+        res.json({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: err instanceof Error ? err.message : "tarefa não encontrada" },
+        });
+      }
+      return;
+    }
+
+    if (method === "tasks/result") {
+      try {
+        const taskId = String(rpc.params?.taskId || "");
+        if (!taskId) throw new Error("taskId é obrigatório");
+        const reqOrigin = auth.getRequestOrigin(req);
+        const rec = resolveUserTaskRecord(authCtx.userId, taskId, reqOrigin);
+        if (rec.jobId && db.jobs.has(rec.jobId) && !rec.cancelled) {
+          await services.waitForJob(rec.jobId, authCtx.userId, { timeout_seconds: 55, reqOrigin });
+        }
+        const st = inspectMcpTaskState(rec);
+        const payload = st.snapshot ?? {
+          taskId: rec.taskId,
+          status: st.task.status,
+          message: st.task.statusMessage,
+        };
+        const isErr = st.task.status === "failed" || st.task.status === "cancelled";
+        res.json({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: isErr ? st.task.statusMessage : JSON.stringify(payload, null, 2),
+              },
+            ],
+            ...(isErr ? {} : { structuredContent: payload }),
+            isError: isErr,
+            _meta: { [RELATED_TASK_META_KEY]: { taskId: rec.taskId } },
+          },
+        });
+      } catch (err) {
+        res.json({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: err instanceof Error ? err.message : "tarefa não encontrada" },
+        });
+      }
+      return;
+    }
+
     if (method === "tools/call") {
       const params = rpc.params || {};
       const toolName = String(params.name || "");
       const toolArgs = (params.arguments && typeof params.arguments === "object"
         ? params.arguments
         : {}) as Record<string, unknown>;
+      const taskParam =
+        params.task && typeof params.task === "object"
+          ? (params.task as { ttl?: number })
+          : null;
+      const rpcMeta = (params._meta && typeof params._meta === "object"
+        ? params._meta
+        : {}) as { progressToken?: string | number };
+      const progressToken = rpcMeta.progressToken;
+      const wantsSse =
+        progressToken !== undefined &&
+        String(req.headers.accept || "").toLowerCase().includes("text/event-stream");
 
       if (incomingSid && db.mcpSessions.has(incomingSid)) {
         const s = db.mcpSessions.get(incomingSid)!;
@@ -1443,10 +1932,100 @@ export function mountMcpRoutes(app: Express): void {
         saveStore();
       }
 
+      const reqOrigin = auth.getRequestOrigin(req);
+
+      if (taskParam) {
+        const createdIso = new Date().toISOString();
+        const ttl = typeof taskParam.ttl === "number" && taskParam.ttl > 0 ? taskParam.ttl : 3_600_000;
+        const cleanArgs = { ...toolArgs, wait_seconds: 0 };
+        try {
+          const out = await executeMcpTool(authCtx.userId, toolName, cleanArgs, reqOrigin);
+          const jobId = typeof out.job_id === "string" ? out.job_id : undefined;
+          const taskId = jobId || `task_${newId()}`;
+          const rec: McpTaskRecord = {
+            taskId,
+            userId: authCtx.userId,
+            toolName,
+            jobId,
+            videoId: typeof out.video_id === "string" ? out.video_id : undefined,
+            renderId: typeof out.render_id === "string" ? out.render_id : undefined,
+            reqOrigin,
+            createdAt: createdIso,
+            lastUpdatedAt: createdIso,
+            ttl,
+            pollInterval: 3000,
+            cancelled: false,
+            directResult: jobId ? undefined : out,
+          };
+          mcpTasks.set(taskId, rec);
+          const st = inspectMcpTaskState(rec);
+          res.json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              task: st.task,
+              _meta: { [RELATED_TASK_META_KEY]: { taskId } },
+            },
+          });
+        } catch (err) {
+          const taskId = `task_${newId()}`;
+          const msg = err instanceof Error ? err.message : "erro ao executar tarefa MCP";
+          const rec: McpTaskRecord = {
+            taskId,
+            userId: authCtx.userId,
+            toolName,
+            reqOrigin,
+            createdAt: createdIso,
+            lastUpdatedAt: createdIso,
+            ttl,
+            pollInterval: 3000,
+            cancelled: false,
+            directError: msg,
+          };
+          mcpTasks.set(taskId, rec);
+          const st = inspectMcpTaskState(rec);
+          res.json({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              task: st.task,
+              _meta: { [RELATED_TASK_META_KEY]: { taskId } },
+            },
+          });
+        }
+        return;
+      }
+
+      if (wantsSse) {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+      }
+
+      const emitProgress = wantsSse
+        ? (progress: number, message: string) => {
+            res.write(
+              `event: message\ndata: ${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "notifications/progress",
+                params: { progressToken, progress, total: 100, message },
+              })}\n\n`
+            );
+          }
+        : undefined;
+
+      const sendFinal = (payload: Record<string, unknown>) => {
+        if (wantsSse) {
+          res.write(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+          res.end();
+        } else {
+          res.json(payload);
+        }
+      };
+
       try {
-        const reqOrigin = auth.getRequestOrigin(req);
-        const out = await executeMcpTool(authCtx.userId, toolName, toolArgs, reqOrigin);
-        res.json({
+        const out = await executeMcpTool(authCtx.userId, toolName, toolArgs, reqOrigin, emitProgress);
+        sendFinal({
           jsonrpc: "2.0",
           id,
           result: {
@@ -1456,7 +2035,7 @@ export function mountMcpRoutes(app: Express): void {
           },
         });
       } catch (err) {
-        res.json({
+        sendFinal({
           jsonrpc: "2.0",
           id,
           result: {

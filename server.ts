@@ -505,7 +505,8 @@ app.get("/api/jobs/:jobId", currentUser, (req: AuthedRequest, res) => {
     res.status(404).json({ detail: "tarefa não encontrada" });
     return;
   }
-  res.json(j);
+  const snap = services.getJobSnapshot(j.id, req.uid!, auth.getRequestOrigin(req));
+  res.json({ ...j, ...snap });
 });
 
 // ---------- contas e agendamento ----------

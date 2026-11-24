@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
 import { isAiConfigured, resolveAiConfig, selectClipsWithAI } from "./ai.js";
 import { publicRenderUrl } from "./auth.js";
@@ -11,7 +12,7 @@ import { assertSafeExternalUrl } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { selectClips, type SelectedClip } from "./select.js";
-import { hasWhisper, isTranscriptionSkippedError, transcribeWithWhisper } from "./transcribe.js";
+import { hasWhisper, hasWhisperCached, isTranscriptionSkippedError, transcribeWithWhisper } from "./transcribe.js";
 import {
   db,
   newId,
@@ -29,6 +30,84 @@ import {
 } from "./store.js";
 
 const execFileAsync = promisify(execFile);
+const stateEmitter = new EventEmitter();
+stateEmitter.setMaxListeners(250);
+
+function emitKeysForJob(job: Job): string[] {
+  const keys = [`job:${job.id}`];
+  try {
+    const p = JSON.parse(job.payload || "{}") as { video_id?: string; render_id?: string };
+    if (p.video_id) keys.push(`video:${p.video_id}`);
+    if (p.render_id) keys.push(`render:${p.render_id}`);
+  } catch {
+    // ignore invalid payload
+  }
+  return keys;
+}
+
+export function emitStateChange(...keys: string[]): void {
+  for (const k of new Set(keys)) {
+    if (k) stateEmitter.emit(k);
+  }
+}
+
+export async function waitForKeyCondition<T>(
+  key: string,
+  checkFn: () => { done: boolean; value: T },
+  timeoutSeconds = 45,
+  onProgressTick?: (val: T) => void
+): Promise<{ timed_out: boolean; value: T }> {
+  const initial = checkFn();
+  if (initial.done) return { timed_out: false, value: initial.value };
+
+  const clampedSec = Math.max(0, Math.min(60, Number(timeoutSeconds) || 45));
+  if (clampedSec <= 0) return { timed_out: true, value: initial.value };
+
+  return await new Promise<{ timed_out: boolean; value: T }>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let tickTimer: ReturnType<typeof setInterval> | undefined;
+
+    const cleanup = () => {
+      stateEmitter.off(key, onChange);
+      clearTimeout(timer);
+      if (tickTimer) clearInterval(tickTimer);
+    };
+
+    const onChange = () => {
+      if (settled) return;
+      const cur = checkFn();
+      if (cur.done) {
+        settled = true;
+        cleanup();
+        resolve({ timed_out: false, value: cur.value });
+      }
+    };
+
+    stateEmitter.on(key, onChange);
+
+    if (onProgressTick) {
+      tickTimer = setInterval(() => {
+        if (settled) return;
+        const cur = checkFn();
+        onProgressTick(cur.value);
+        if (cur.done) {
+          settled = true;
+          cleanup();
+          resolve({ timed_out: false, value: cur.value });
+        }
+      }, 3000);
+    }
+
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const finalCheck = checkFn();
+      resolve({ timed_out: !finalCheck.done, value: finalCheck.value });
+    }, Math.round(clampedSec * 1000));
+  });
+}
 
 export { assertSafeExternalUrl };
 
@@ -523,6 +602,7 @@ export function skipTranscription(videoId: string, userId: number): { skipped: b
     active.skipped = true;
     active.controller.abort();
   }
+  emitStateChange(`video:${videoId}`, ...(job ? [`job:${job.id}`] : []));
   if (job) {
     setJob(job, Math.max(job.progress || 50, 78), "pulando transcrição...");
   }
@@ -588,9 +668,284 @@ async function runWhisper(
 }
 
 function setJob(job: Job, progress: number, message: string): void {
-  job.progress = progress;
+  job.progress = Math.max(0, Math.min(100, Math.round(progress)));
   job.message = message;
   job.updated_at = now();
+  emitStateChange(...emitKeysForJob(job));
+}
+
+export function estimateJobEtaSeconds(
+  job: Job | undefined,
+  mediaDurationSec: number | null | undefined,
+  entityStatus?: string
+): number | null {
+  if (
+    entityStatus === "ready" ||
+    entityStatus === "draft" ||
+    entityStatus === "completed" ||
+    entityStatus === "failed" ||
+    entityStatus === "cancelled" ||
+    job?.status === "done" ||
+    job?.status === "failed"
+  ) {
+    return 0;
+  }
+  if (!job) return null;
+
+  const p = Math.max(1, Math.min(99, Number(job.progress || 10)));
+  const elapsed = Math.max(0, now() - job.created_at);
+
+  if (job.kind === "render") {
+    const clipDur = Math.max(4, Number(mediaDurationSec || 30));
+    const baselineTotal = Math.max(6, Math.min(180, Math.round(clipDur * 0.45)));
+    if (p >= 22 && elapsed >= 2) {
+      const dynamicRem = Math.round((elapsed * (100 - p)) / Math.max(p - 10, 8));
+      const staticRem = Math.max(1, Math.round(baselineTotal * ((100 - p) / 100)));
+      return Math.max(1, Math.min(180, Math.round(dynamicRem * 0.65 + staticRem * 0.35)));
+    }
+    return Math.max(1, Math.round(baselineTotal - Math.min(elapsed, baselineTotal - 2)));
+  }
+
+  const dur = Math.max(30, Number(mediaDurationSec || 180));
+  const dlEst = Math.min(45, Math.max(8, Math.round(dur * 0.08)));
+  const trEst = hasWhisperCached() ? Math.min(360, Math.max(12, Math.round(dur * 0.25))) : 8;
+  const selEst = 6;
+  const baselineTotal = dlEst + trEst + selEst;
+
+  const progressRem = Math.max(1, Math.round(baselineTotal * ((100 - p) / 100)));
+  if (p >= 55 && elapsed >= 5) {
+    const dynRem = Math.round((elapsed * (100 - p)) / Math.max(p, 15));
+    return Math.max(1, Math.min(420, Math.round(dynRem * 0.5 + progressRem * 0.5)));
+  }
+  return Math.max(1, Math.min(420, progressRem));
+}
+
+export function findLatestVideoJob(videoId: string): Job | undefined {
+  return [...db.jobs.values()]
+    .filter((j) => j.kind === "analyze" && j.payload.includes(videoId))
+    .sort((a, b) => b.created_at - a.created_at)[0];
+}
+
+export function findRenderJob(renderId: string): Job | undefined {
+  return [...db.jobs.values()]
+    .filter((j) => j.kind === "render" && j.payload.includes(renderId))
+    .sort((a, b) => b.created_at - a.created_at)[0];
+}
+
+export function getVideoProgressInfo(v: Video): {
+  progress: number;
+  message: string | null;
+  job_id: string | null;
+  job_status: string | null;
+  elapsed_seconds: number;
+  estimated_remaining_seconds: number | null;
+} {
+  const job = findLatestVideoJob(v.id);
+  const terminal = v.status === "ready" || v.status === "draft" || v.status === "failed";
+  const progress = terminal
+    ? v.status === "failed"
+      ? (job?.progress ?? 0)
+      : 100
+    : (job?.progress ?? (v.status === "queued" ? 10 : v.status === "downloading" ? 25 : v.status === "transcribing" ? 55 : 85));
+  const message = job?.message ?? (v.status === "ready" ? "pronto" : v.status === "draft" ? "rascunho salvo para MCP" : null);
+  const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? v.created_at));
+  return {
+    progress,
+    message,
+    job_id: job?.id ?? null,
+    job_status: job?.status ?? null,
+    elapsed_seconds: elapsed,
+    estimated_remaining_seconds: estimateJobEtaSeconds(job, v.duration, v.status),
+  };
+}
+
+export function getRenderProgressInfo(r: {
+  id: string;
+  status: string;
+  duration: number | null;
+  created_at: number;
+}): {
+  progress: number;
+  message: string | null;
+  job_id: string | null;
+  job_status: string | null;
+  elapsed_seconds: number;
+  estimated_remaining_seconds: number | null;
+} {
+  const job = findRenderJob(r.id);
+  const terminal = r.status === "completed" || r.status === "failed";
+  const progress =
+    r.status === "completed"
+      ? 100
+      : r.status === "failed"
+        ? (job?.progress ?? 0)
+        : (job?.progress ?? (r.status === "processing" ? 35 : 10));
+  const message = job?.message ?? (r.status === "completed" ? "pronto" : r.status === "failed" ? "falhou" : "renderizando");
+  const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? r.created_at));
+  return {
+    progress,
+    message,
+    job_id: job?.id ?? null,
+    job_status: job?.status ?? null,
+    elapsed_seconds: elapsed,
+    estimated_remaining_seconds: estimateJobEtaSeconds(job, r.duration, r.status),
+  };
+}
+
+export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string): Record<string, unknown> {
+  const job = db.jobs.get(jobId);
+  if (!job || job.user_id !== userId) throw new Error("tarefa não encontrada");
+  let payload: { video_id?: string; render_id?: string } = {};
+  try {
+    payload = JSON.parse(job.payload || "{}") as { video_id?: string; render_id?: string };
+  } catch {
+    // ignore
+  }
+
+  let videoSummary: Record<string, unknown> | null = null;
+  let renderSummary: Record<string, unknown> | null = null;
+  let mediaDur: number | null = null;
+  let entityStatus: string | undefined;
+
+  if (payload.video_id) {
+    const v = db.videos.get(payload.video_id);
+    if (v && v.user_id === userId) {
+      mediaDur = v.duration;
+      entityStatus = v.status;
+      videoSummary = {
+        video_id: v.id,
+        title: v.title,
+        status: v.status,
+        analysis_engine: resolveAnalysisEngine(v),
+        clips_count: listClips(v.id).length,
+        has_real_media: v.has_real_media,
+        error: v.error,
+        warning: v.warning ?? null,
+      };
+    }
+  }
+
+  if (payload.render_id) {
+    const r = db.renders.get(payload.render_id);
+    if (r) {
+      const c = db.clips.get(r.clip_id);
+      mediaDur = r.duration ?? (c ? c.end - c.start : null);
+      entityStatus = r.status;
+      renderSummary = {
+        render_id: r.id,
+        clip_id: r.clip_id,
+        clip_title: c?.title ?? null,
+        status: r.status,
+        duration: r.duration,
+        size: r.size,
+        error: r.error,
+        file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
+        public_url: r.status === "completed" ? publicRenderUrl(r.id, reqOrigin) : null,
+      };
+    }
+  }
+
+  const completed =
+    job.status === "done" ||
+    job.status === "failed" ||
+    entityStatus === "ready" ||
+    entityStatus === "draft" ||
+    entityStatus === "completed" ||
+    entityStatus === "failed";
+  const elapsed = Math.max(0, (completed ? job.updated_at : now()) - job.created_at);
+
+  return {
+    job_id: job.id,
+    kind: job.kind,
+    status: job.status,
+    completed,
+    progress: completed && job.status === "done" ? 100 : job.progress,
+    message: job.message,
+    error: job.error,
+    elapsed_seconds: elapsed,
+    estimated_remaining_seconds: estimateJobEtaSeconds(job, mediaDur, entityStatus),
+    created_at: job.created_at,
+    updated_at: job.updated_at,
+    ...(videoSummary ? { video: videoSummary } : {}),
+    ...(renderSummary ? { render: renderSummary } : {}),
+  };
+}
+
+export async function waitForVideo(
+  videoId: string,
+  userId: number,
+  opts: {
+    timeout_seconds?: number;
+    wait_until?: "terminal" | "stage_change";
+    onProgressTick?: (snapshot: Record<string, unknown>) => void;
+  } = {}
+): Promise<Record<string, unknown>> {
+  const initialVideo = db.videos.get(videoId);
+  if (!initialVideo || initialVideo.user_id !== userId) throw new Error("vídeo não encontrado");
+
+  const startStatus = initialVideo.status;
+  const waitUntil = opts.wait_until === "stage_change" ? "stage_change" : "terminal";
+  const timeoutSec = Math.max(1, Math.min(60, Number(opts.timeout_seconds ?? 45) || 45));
+  const terminalStatuses = new Set(["ready", "draft", "failed"]);
+
+  const buildSnapshot = () => {
+    const v = db.videos.get(videoId);
+    if (!v) {
+      return {
+        done: true,
+        value: { video_id: videoId, status: "deleted", completed: true, progress: 0 },
+      };
+    }
+    const p = getVideoProgressInfo(v);
+    const isTerminal = terminalStatuses.has(v.status);
+    const isDone = waitUntil === "stage_change" ? v.status !== startStatus || isTerminal : isTerminal;
+    return {
+      done: isDone,
+      value: {
+        video_id: v.id,
+        title: v.title,
+        author: v.author,
+        duration: v.duration,
+        status: v.status,
+        completed: isTerminal,
+        analysis_engine: resolveAnalysisEngine(v),
+        ai_label: v.ai_label ?? null,
+        clips_count: listClips(v.id).length,
+        has_real_media: v.has_real_media,
+        error: v.error,
+        warning: v.warning ?? null,
+        ...p,
+      },
+    };
+  };
+
+  const res = await waitForKeyCondition(`video:${videoId}`, buildSnapshot, timeoutSec, opts.onProgressTick);
+  return { ...res.value, timed_out: res.timed_out };
+}
+
+export async function waitForJob(
+  jobId: string,
+  userId: number,
+  opts: {
+    timeout_seconds?: number;
+    reqOrigin?: string;
+    onProgressTick?: (snapshot: Record<string, unknown>) => void;
+  } = {}
+): Promise<Record<string, unknown>> {
+  const j = db.jobs.get(jobId);
+  if (!j || j.user_id !== userId) throw new Error("tarefa não encontrada");
+  const timeoutSec = Math.max(1, Math.min(60, Number(opts.timeout_seconds ?? 45) || 45));
+
+  const res = await waitForKeyCondition(
+    `job:${jobId}`,
+    () => {
+      const snap = getJobSnapshot(jobId, userId, opts.reqOrigin);
+      return { done: Boolean(snap.completed), value: snap };
+    },
+    timeoutSec,
+    opts.onProgressTick
+  );
+  return { ...res.value, timed_out: res.timed_out };
 }
 
 const IN_PROGRESS = ["queued", "downloading", "transcribing"];
@@ -1250,6 +1605,7 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
     job.status = "done";
     setJob(job, 100, "rascunho salvo para MCP");
     appendLog(video, job, "done", "Saved as MCP draft — ready for AI tools via MCP", "info", true);
+    emitStateChange(`video:${video.id}`, `job:${job.id}`);
     return;
   }
 
@@ -1279,6 +1635,7 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
     "info",
     true
   );
+  emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
 function failAnalysis(video: Video, job: Job, err: unknown): void {
@@ -1289,6 +1646,7 @@ function failAnalysis(video: Video, job: Job, err: unknown): void {
   job.updated_at = now();
   log.error("analyze", `vídeo ${video.id} falhou`, err);
   appendLog(video, job, "error", video.error, "error", true);
+  emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
 async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<void> {
@@ -1514,6 +1872,7 @@ async function processTranscribeJob(videoId: string, jobId: string, language?: s
   } finally {
     video.status = previousStatus; // cortes e demais dados continuam intactos
     saveStore();
+    emitStateChange(`video:${videoId}`, `job:${jobId}`);
   }
 }
 
@@ -1619,6 +1978,7 @@ export function saveManualClips(
   video.ai_label = opts.aiLabel ?? null;
   video.error = null;
   saveStore();
+  emitStateChange(`video:${videoId}`);
   return listClips(videoId, opts.sort ?? "score");
 }
 
@@ -1973,8 +2333,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
 
   r.status = "processing";
   job.status = "running";
-  job.progress = 35;
-  job.updated_at = now();
+  setJob(job, 15, "renderizando");
 
   const out = path.join(RENDERS_DIR, `${renderId}.mp4`);
   ensureDirs();
@@ -2027,6 +2386,12 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       showCredits,
       creditsText,
       maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
+      onProgress: (pct) => {
+        const mapped = 15 + Math.round(pct * 0.8);
+        if (mapped > job.progress) {
+          setJob(job, mapped, "renderizando");
+        }
+      },
     });
 
     r.status = "completed";
@@ -2039,6 +2404,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
     job.message = "pronto";
     job.updated_at = now();
     saveStore();
+    emitStateChange(`render:${renderId}`, `job:${jobId}`);
   } catch (err) {
     log.error("render", `render ${renderId} falhou`, err);
     r.status = "failed";
@@ -2047,6 +2413,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
     job.error = r.error;
     job.updated_at = now();
     saveStore();
+    emitStateChange(`render:${renderId}`, `job:${jobId}`);
   }
 }
 

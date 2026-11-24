@@ -44,6 +44,10 @@ export async function hasWhisper(): Promise<boolean> {
   return availableCache;
 }
 
+export function hasWhisperCached(): boolean {
+  return availableCache !== false;
+}
+
 export function whisperInfo(): { model: string; language: string } {
   return { model: WHISPER_MODEL, language: WHISPER_LANGUAGE };
 }

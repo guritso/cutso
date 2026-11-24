@@ -1,11 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { lastLine } from "./log.js";
 import type { Transcript, TranscriptWord } from "./store.js";
-
-const execFileAsync = promisify(execFile);
 
 const W = 1080;
 const H = 1920;
@@ -467,6 +464,7 @@ export async function renderClip(params: {
   showCredits?: boolean;
   creditsText?: string;
   maxSeconds?: number | null;
+  onProgress?: (pct: number) => void;
 }): Promise<{ duration: number; size: number }> {
   const dur = params.end - params.start;
   if (dur <= 0) throw new Error("fim precisa ser maior que o início");
@@ -521,42 +519,86 @@ export async function renderClip(params: {
       : `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-${W})*${cx}:(ih-${H})/2${subFilter},format=yuv420p[v]`;
 
   try {
-    await execFileAsync(
-      "ffmpeg",
-      [
-        "-y",
-        "-v",
-        "error",
-        "-ss",
-        params.start.toFixed(3),
-        "-t",
-        dur.toFixed(3),
-        "-i",
-        params.videoPath,
-        "-filter_complex",
-        vf,
-        "-map",
-        "[v]",
-        "-map",
-        "0:a:0?",
-        "-af",
-        "loudnorm=I=-14:TP=-1.5:LRA=11",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "21",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
-        "-movflags",
-        "+faststart",
-        params.outPath,
-      ],
-      { cwd: workDir, maxBuffer: 10 * 1024 * 1024 }
-    );
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        "ffmpeg",
+        [
+          "-y",
+          "-v",
+          "error",
+          "-nostats",
+          "-progress",
+          "pipe:1",
+          "-ss",
+          params.start.toFixed(3),
+          "-t",
+          dur.toFixed(3),
+          "-i",
+          params.videoPath,
+          "-filter_complex",
+          vf,
+          "-map",
+          "[v]",
+          "-map",
+          "0:a:0?",
+          "-af",
+          "loudnorm=I=-14:TP=-1.5:LRA=11",
+          "-c:v",
+          "libx264",
+          "-preset",
+          "veryfast",
+          "-crf",
+          "21",
+          "-c:a",
+          "aac",
+          "-b:a",
+          "160k",
+          "-movflags",
+          "+faststart",
+          params.outPath,
+        ],
+        { cwd: workDir }
+      );
+      let stderr = "";
+      let stdoutBuf = "";
+      let lastPct = -1;
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (!params.onProgress) return;
+        stdoutBuf += chunk.toString("utf-8");
+        let nl = stdoutBuf.indexOf("\n");
+        while (nl >= 0) {
+          const line = stdoutBuf.slice(0, nl).trim();
+          stdoutBuf = stdoutBuf.slice(nl + 1);
+          if (line.startsWith("out_time_us=")) {
+            const us = Number(line.slice(12));
+            if (Number.isFinite(us) && us >= 0) {
+              const pct = Math.max(0, Math.min(99, Math.round((us / 1_000_000 / Math.max(dur, 0.1)) * 100)));
+              if (pct > lastPct) {
+                lastPct = pct;
+                params.onProgress(pct);
+              }
+            }
+          } else if (line === "progress=end" && lastPct < 100) {
+            lastPct = 100;
+            params.onProgress(100);
+          }
+          nl = stdoutBuf.indexOf("\n");
+        }
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf-8");
+        if (stderr.length > 65536) stderr = stderr.slice(-32768);
+      });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        if (code === 0) resolve();
+        else {
+          const errObj = new Error(`ffmpeg exited with code ${code}`) as Error & { stderr?: string };
+          errObj.stderr = stderr;
+          reject(errObj);
+        }
+      });
+    });
   } catch (err) {
     const reason = lastLine((err as { stderr?: string }).stderr || "") || (err as Error).message.slice(0, 200);
     throw new Error(`ffmpeg falhou: ${reason}`);

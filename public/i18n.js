@@ -538,7 +538,9 @@
   "Ordem: Melhor nota": "Order: Top score",
   "Ordem: Cronológica": "Order: Chronological",
   "Configuração JSON e ferramentas MCP (21)": "JSON config and MCP tools (21)",
-  "JSON do cliente (com suporte a prévia visual MCP Apps no Claude Web)": "Client JSON (with MCP Apps inline preview support in Claude Web)"
+  "Configuração JSON e ferramentas MCP (24)": "JSON config and MCP tools (24)",
+  "JSON do cliente (com suporte a prévia visual MCP Apps no Claude Web)": "Client JSON (with MCP Apps inline preview support in Claude Web)",
+  "JSON do cliente (MCP Apps + MCP Tasks + long-poll)": "Client JSON (MCP Apps + MCP Tasks + long-poll)"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };

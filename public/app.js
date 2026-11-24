@@ -3139,15 +3139,15 @@ async function viewSettings(freshToken = null) {
         </div>
 
         <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (21)</summary>
+          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (24)</summary>
           <div style="margin-top:10px">
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span class="mut">JSON do cliente (com suporte a prévia visual MCP Apps no Claude Web)</span>
+              <span class="mut">JSON do cliente (MCP Apps + MCP Tasks + long-poll)</span>
               <button class="btn ghost sm" id="copyJson">Copiar JSON</button>
             </div>
             <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
             <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
-              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">skip_transcription</code>, <code class="mono">update_transcript</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">delete_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
+              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">skip_transcription</code>, <code class="mono">update_transcript</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">delete_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_job_status</code>, <code class="mono">wait_for_video</code>, <code class="mono">wait_for_job</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
             </div>
           </div>
         </details>
