@@ -7,15 +7,49 @@ import * as auth from "./src/auth.js";
 import { MAX_REEL_SECONDS, PORT, PUBLIC_URL, UPLOADS_DIR, ensureDirs } from "./src/config.js";
 import { describeProviders, getProvider } from "./src/providers.js";
 import * as services from "./src/services.js";
-import { db, newId, now, type Clip, type Render, type Video } from "./src/store.js";
+import { db, loadStore, newId, now, saveStore, type Clip, type Render, type Video } from "./src/store.js";
 
 ensureDirs();
+loadStore();
 services.startScheduler();
 
 const app = express();
 app.set("trust proxy", 1);
 app.use(express.json());
 app.use(cookieParser());
+
+app.use("/api", (req, res, next) => {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    next();
+    return;
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
+    next();
+    return;
+  }
+  if (req.headers["x-requested-with"]) {
+    next();
+    return;
+  }
+  const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  const origin = req.headers.origin;
+  if (origin && expectedHost) {
+    try {
+      if (new URL(origin).host === expectedHost) {
+        next();
+        return;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (!origin && !req.cookies?.[auth.COOKIE]) {
+    next();
+    return;
+  }
+  res.status(403).json({ detail: "requisição bloqueada pela verificação de origem" });
+});
 
 const upload = multer({ dest: UPLOADS_DIR });
 
@@ -150,8 +184,10 @@ app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
 
 app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
-  if (!url.startsWith("http://") && !url.startsWith("https://")) {
-    res.status(400).json({ detail: "informe um link http(s)" });
+  try {
+    services.assertSafeExternalUrl(url);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "link inválido" });
     return;
   }
   const meta = await services.probeUrlMetadata(url);
@@ -160,8 +196,10 @@ app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
 
 app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
-  if (!url.startsWith("http://") && !url.startsWith("https://")) {
-    res.status(400).json({ detail: "informe um link http(s)" });
+  try {
+    services.assertSafeExternalUrl(url);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "link inválido" });
     return;
   }
   const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
@@ -273,6 +311,7 @@ app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   }
   db.videos.delete(v.id);
   db.transcripts.delete(v.id);
+  saveStore();
   res.json({ ok: true });
 });
 
@@ -292,6 +331,7 @@ app.patch("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
   if (typeof body.hashtags === "string") c.hashtags = body.hashtags;
   c.start = start;
   c.end = end;
+  saveStore();
   res.json(c);
 });
 
@@ -396,6 +436,7 @@ app.post("/api/accounts", currentUser, (req: AuthedRequest, res) => {
     credentials: JSON.stringify(credentials || {}),
     created_at: now(),
   });
+  saveStore();
   res.json({ id: aid });
 });
 
@@ -403,6 +444,7 @@ app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) =>
   const acc = db.accounts.get(String(req.params.accountId));
   if (acc && acc.user_id === req.uid) {
     db.accounts.delete(acc.id);
+    saveStore();
   }
   res.json({ ok: true });
 });
@@ -436,6 +478,7 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     error: null,
     created_at: now(),
   });
+  saveStore();
   res.json({ id: pid, scheduled_at: when });
 });
 
@@ -450,6 +493,7 @@ app.delete("/api/posts/:postId", currentUser, (req: AuthedRequest, res) => {
   const p = db.posts.get(String(req.params.postId));
   if (p && p.user_id === req.uid && p.status === "scheduled") {
     p.status = "cancelled";
+    saveStore();
   }
   res.json({ ok: true });
 });

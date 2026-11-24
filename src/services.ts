@@ -11,6 +11,7 @@ import {
   db,
   newId,
   now,
+  saveStore,
   type AnalysisOptions,
   type Clip,
   type Transcript,
@@ -19,6 +20,54 @@ import {
 } from "./store.js";
 
 const execFileAsync = promisify(execFile);
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !h ||
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal") ||
+    h === "::1" ||
+    h === "0:0:0:0:0:0:0:1"
+  ) {
+    return true;
+  }
+  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function assertSafeExternalUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("link inválido");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("informe um link http(s)");
+  }
+  if (isPrivateOrLocalHost(parsed.hostname)) {
+    throw new Error("endereço de rede privada ou local não permitido");
+  }
+  return parsed;
+}
 
 export interface MediaProbe {
   title: string;
@@ -60,21 +109,15 @@ function extractYouTubeId(rawUrl: string): string | null {
 }
 
 export async function probeUrlMetadata(url: string): Promise<MediaProbe> {
+  const parsed = assertSafeExternalUrl(url);
   const ytId = extractYouTubeId(url);
-  let title = url;
+  let title = parsed.hostname + parsed.pathname;
   let author = "Link externo";
   let duration = 180;
   let thumbnail_url: string | null = ytId
     ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
     : null;
   let resolution: string | null = null;
-
-  try {
-    const parsed = new URL(url);
-    title = parsed.hostname + parsed.pathname;
-  } catch {
-    // keep raw url
-  }
 
   if (ytId) {
     try {
@@ -364,7 +407,8 @@ function buildStructuredTranscript(title: string, duration = 120): Transcript {
 async function downloadThumbnail(url: string | null, destPath: string): Promise<boolean> {
   if (!url) return false;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    assertSafeExternalUrl(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000), redirect: "error" });
     if (!res.ok) return false;
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length < 500) return false;
@@ -377,13 +421,14 @@ async function downloadThumbnail(url: string | null, destPath: string): Promise<
 
 async function tryDownloadDirectMedia(url: string, destPath: string): Promise<boolean> {
   try {
-    const head = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(5000) }).catch(() => null);
+    assertSafeExternalUrl(url);
+    const head = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(5000), redirect: "error" }).catch(() => null);
     const ct = head?.headers.get("content-type") || "";
     const isMediaUrl =
       ct.startsWith("video/") || /\.(mp4|mov|webm|mkv)(\?|$)/i.test(url);
     if (!isMediaUrl) return false;
 
-    const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    const res = await fetch(url, { signal: AbortSignal.timeout(30000), redirect: "error" });
     if (!res.ok) return false;
     const len = Number(res.headers.get("content-length") || 0);
     if (len > 200 * 1024 * 1024) return false;
@@ -445,6 +490,7 @@ export function addVideoUrl(
     created_at: ts,
     updated_at: ts,
   });
+  saveStore();
 
   setTimeout(() => void processAnalyzeUrlJob(vid, jid), 100);
   return { video_id: vid, job_id: jid };
@@ -500,6 +546,7 @@ export async function addVideoFile(
     created_at: ts,
     updated_at: ts,
   });
+  saveStore();
 
   setTimeout(() => void processAnalyzeFileJob(vid, jid), 100);
   return { video_id: vid, job_id: jid };
@@ -576,12 +623,14 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
     job.progress = 100;
     job.message = "pronto";
     job.updated_at = now();
+    saveStore();
   } catch (err) {
     video.status = "failed";
     video.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
     job.status = "failed";
     job.error = video.error;
     job.updated_at = now();
+    saveStore();
   }
 }
 
@@ -620,12 +669,14 @@ async function processAnalyzeFileJob(videoId: string, jobId: string): Promise<vo
     job.progress = 100;
     job.message = "pronto";
     job.updated_at = now();
+    saveStore();
   } catch (err) {
     video.status = "failed";
     video.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
     job.status = "failed";
     job.error = video.error;
     job.updated_at = now();
+    saveStore();
   }
 }
 
@@ -683,6 +734,7 @@ export function regenerateClips(
       created_at: now(),
     });
   }
+  saveStore();
   return listClips(videoId);
 }
 
@@ -736,6 +788,7 @@ export function startRender(
     created_at: ts,
     updated_at: ts,
   });
+  saveStore();
 
   setTimeout(() => void processRenderJob(rid, jid, clip), 100);
   return { render_id: rid, job_id: jid };
@@ -792,21 +845,25 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
     job.progress = 100;
     job.message = "pronto";
     job.updated_at = now();
+    saveStore();
   } catch (err) {
     r.status = "failed";
     r.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao renderizar";
     job.status = "failed";
     job.error = r.error;
     job.updated_at = now();
+    saveStore();
   }
 }
 
 export function startScheduler(): void {
   setInterval(async () => {
     const current = now();
+    let dirty = false;
     for (const post of db.posts.values()) {
       if (post.status === "scheduled" && post.scheduled_at <= current) {
         post.status = "publishing";
+        dirty = true;
         try {
           const acc = db.accounts.get(post.account_id);
           const render = db.renders.get(post.render_id);
@@ -833,5 +890,6 @@ export function startScheduler(): void {
         }
       }
     }
+    if (dirty) saveStore();
   }, 5000);
 }

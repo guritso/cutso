@@ -8,20 +8,10 @@ let CFG = {};
 let poll = null;
 let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, resolution, thumbnail_url }
 
-let TOKEN = (() => {
-  try {
-    return sessionStorage.getItem("cutso_token") || "";
-  } catch {
-    return "";
-  }
-})();
+let TOKEN = "";
 
 function setToken(t) {
   TOKEN = t || "";
-  try {
-    if (TOKEN) sessionStorage.setItem("cutso_token", TOKEN);
-    else sessionStorage.removeItem("cutso_token");
-  } catch {}
 }
 
 function fileUrl(path) {
@@ -56,7 +46,11 @@ function toast(m) {
 }
 
 async function api(path, opts = {}) {
-  const o = { credentials: "same-origin", ...opts, headers: { ...(opts.headers || {}) } };
+  const o = {
+    credentials: "same-origin",
+    ...opts,
+    headers: { "X-Requested-With": "Cutso", ...(opts.headers || {}) },
+  };
   if (TOKEN) o.headers["Authorization"] = "Bearer " + TOKEN;
   if (o.body && !(o.body instanceof FormData)) {
     o.headers["Content-Type"] = "application/json";
@@ -66,8 +60,9 @@ async function api(path, opts = {}) {
   if (r.status === 401) {
     ME = null;
     setToken("");
-    if (path !== "/me") {
-      location.hash = "#/login";
+    if (path !== "/me" && !path.startsWith("/auth/")) {
+      if (location.hash === "#/login") route();
+      else location.hash = "#/login";
       throw new Error("faça login");
     }
   }
@@ -131,7 +126,8 @@ function renderShell(activeRoute, topTitle, backHref = null) {
     } catch {}
     ME = null;
     setToken("");
-    location.hash = "#/login";
+    if (location.hash === "#/login") route();
+    else location.hash = "#/login";
   };
 
   sidebar.querySelectorAll("a").forEach((a) => {
@@ -154,7 +150,7 @@ function renderShell(activeRoute, topTitle, backHref = null) {
 // ---------- login ----------
 function viewLogin() {
   renderShell("login", "Entrar");
-  const reg = CFG.registration_open;
+  const reg = CFG.registration_open !== false;
   app.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card">
@@ -165,7 +161,7 @@ function viewLogin() {
         <h1>${reg ? "Criar conta ou entrar" : "Entrar no workspace"}</h1>
         <p class="mut" style="margin:0 0 14px">${
           reg
-            ? "O primeiro cadastro se torna o administrador deste servidor."
+            ? "Entre com seu e-mail e senha ou crie uma nova conta para acessar o studio."
             : "Entre com seu e-mail e senha cadastrados."
         }</p>
         <label class="field-label">E-mail</label>
@@ -173,25 +169,54 @@ function viewLogin() {
         <label class="field-label">Senha</label>
         <input class="field" id="pw" type="password" autocomplete="current-password" placeholder="mínimo 8 caracteres">
         <div class="row" style="margin-top:18px">
-          <button class="btn grow" id="go">Entrar</button>
-          ${reg ? '<button class="btn ghost grow" id="reg">Criar conta</button>' : ""}
+          <button class="btn grow" id="go" type="button">Entrar</button>
+          ${reg ? '<button class="btn ghost grow" id="reg" type="button">Criar conta</button>' : ""}
         </div>
-        <div class="err" id="er"></div>
+        <div class="err" id="er" role="alert"></div>
       </div>
     </div>
   `;
   const send = async (p) => {
+    const email = $("#em").value.trim();
+    const password = $("#pw").value;
     $("#er").textContent = "";
+    if (!email || !email.includes("@")) {
+      $("#er").textContent = "Informe um e-mail válido.";
+      $("#em").focus();
+      return;
+    }
+    if (password.length < 8) {
+      $("#er").textContent = "A senha precisa ter pelo menos 8 caracteres.";
+      $("#pw").focus();
+      return;
+    }
+    const goBtn = $("#go");
+    const regBtn = $("#reg");
+    const isReg = p === "/auth/register";
+    goBtn.disabled = true;
+    if (regBtn) regBtn.disabled = true;
+    goBtn.textContent = isReg ? "Entrar" : "Entrando...";
+    if (regBtn) regBtn.textContent = isReg ? "Criando conta..." : "Criar conta";
     try {
       const res = await api(p, {
         method: "POST",
-        body: { email: $("#em").value, password: $("#pw").value },
+        body: { email, password },
       });
       if (res.token) setToken(res.token);
       ME = res;
-      location.hash = "#/";
+      toast(isReg ? "Conta criada com sucesso" : "Login realizado");
+      if (location.hash === "#/") {
+        route();
+      } else {
+        location.hash = "#/";
+      }
     } catch (e) {
-      $("#er").textContent = e.message;
+      $("#er").textContent = e.message || "Não foi possível autenticar.";
+      toast(e.message || "Erro na autenticação");
+      goBtn.disabled = false;
+      if (regBtn) regBtn.disabled = false;
+      goBtn.textContent = "Entrar";
+      if (regBtn) regBtn.textContent = "Criar conta";
     }
   };
   $("#go").onclick = () => send("/auth/login");
@@ -1243,5 +1268,9 @@ fetch("/api/config")
   .then((r) => r.json())
   .then((c) => {
     CFG = c;
+    route();
+  })
+  .catch(() => {
+    CFG = { registration_open: true, max_reel_seconds: 89 };
     route();
   });

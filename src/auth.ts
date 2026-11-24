@@ -1,8 +1,6 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { DATA_DIR, PUBLIC_URL, SECRET_KEY, ensureDirs } from "./config.js";
-import { allocUserId, db, now } from "./store.js";
+import { PUBLIC_URL, SECRET_KEY } from "./config.js";
+import { allocUserId, db, now, saveStore } from "./store.js";
 
 export const COOKIE = "cutso_session";
 export const MAX_AGE = 60 * 60 * 24 * 30;
@@ -11,17 +9,7 @@ let cachedSecret = "";
 
 export function getSecret(): string {
   if (SECRET_KEY) return SECRET_KEY;
-  if (cachedSecret) return cachedSecret;
-  ensureDirs();
-  const secretFile = path.join(DATA_DIR, ".secret");
-  try {
-    if (fs.existsSync(secretFile)) {
-      cachedSecret = fs.readFileSync(secretFile, "utf-8").trim();
-      if (cachedSecret) return cachedSecret;
-    }
-    cachedSecret = crypto.randomBytes(32).toString("hex");
-    fs.writeFileSync(secretFile, cachedSecret, { mode: 0o600 });
-  } catch {
+  if (!cachedSecret) {
     cachedSecret = crypto.randomBytes(32).toString("hex");
   }
   return cachedSecret;
@@ -52,8 +40,7 @@ export function verifyPassword(pw: string, stored: string): boolean {
 }
 
 export function registrationOpen(): boolean {
-  const first = db.users.size === 0;
-  return first || process.env.CUTSO_ALLOW_REGISTRATION === "1";
+  return process.env.CUTSO_ALLOW_REGISTRATION !== "0";
 }
 
 export class AuthError extends Error {
@@ -84,6 +71,7 @@ export function register(email: string, password: string): number {
     password_hash: hashPassword(password),
     created_at: now(),
   });
+  saveStore();
   return id;
 }
 

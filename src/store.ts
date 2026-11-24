@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DATA_DIR, ensureDirs } from "./config.js";
 
 export interface User {
   id: number;
@@ -145,4 +148,79 @@ export function now(): number {
 
 export function allocUserId(): number {
   return nextUserId++;
+}
+
+interface StoreSnapshot {
+  nextUserId: number;
+  users: Array<[number, User]>;
+  videos: Array<[string, Video]>;
+  clips: Array<[string, Clip]>;
+  renders: Array<[string, Render]>;
+  accounts: Array<[string, Account]>;
+  posts: Array<[string, Post]>;
+  transcripts: Array<[string, Transcript]>;
+}
+
+function storeFilePath(): string {
+  return path.join(DATA_DIR, "store.json");
+}
+
+export function loadStore(): void {
+  ensureDirs();
+  const file = storeFilePath();
+  if (!fs.existsSync(file)) return;
+  try {
+    const raw = fs.readFileSync(file, "utf-8");
+    const data = JSON.parse(raw) as Partial<StoreSnapshot>;
+    if (typeof data.nextUserId === "number" && data.nextUserId >= 1) {
+      nextUserId = data.nextUserId;
+    }
+    if (Array.isArray(data.users)) db.users = new Map(data.users);
+    if (Array.isArray(data.videos)) {
+      db.videos = new Map(data.videos);
+      for (const v of db.videos.values()) {
+        if (!["ready", "failed"].includes(v.status)) {
+          v.status = "failed";
+          v.error = "processamento interrompido ao reiniciar o servidor";
+        }
+      }
+    }
+    if (Array.isArray(data.clips)) db.clips = new Map(data.clips);
+    if (Array.isArray(data.renders)) {
+      db.renders = new Map(data.renders);
+      for (const r of db.renders.values()) {
+        if (!["completed", "failed"].includes(r.status)) {
+          r.status = "failed";
+          r.error = "render interrompido ao reiniciar o servidor";
+        }
+      }
+    }
+    if (Array.isArray(data.accounts)) db.accounts = new Map(data.accounts);
+    if (Array.isArray(data.posts)) db.posts = new Map(data.posts);
+    if (Array.isArray(data.transcripts)) db.transcripts = new Map(data.transcripts);
+  } catch {
+    // ignore corrupt snapshot
+  }
+}
+
+export function saveStore(): void {
+  try {
+    ensureDirs();
+    const snapshot: StoreSnapshot = {
+      nextUserId,
+      users: [...db.users.entries()],
+      videos: [...db.videos.entries()],
+      clips: [...db.clips.entries()],
+      renders: [...db.renders.entries()],
+      accounts: [...db.accounts.entries()],
+      posts: [...db.posts.entries()],
+      transcripts: [...db.transcripts.entries()],
+    };
+    const file = storeFilePath();
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(snapshot), "utf-8");
+    fs.renameSync(tmp, file);
+  } catch {
+    // ignore persistence errors in read-only environments
+  }
 }
