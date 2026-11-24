@@ -19,6 +19,7 @@ import {
   saveStore,
   type AnalysisOptions,
   type Clip,
+  type ClipRenderOptions,
   type Job,
   type JobLogEntry,
   type Transcript,
@@ -1524,6 +1525,115 @@ export function listClips(videoId: string): Clip[] {
     .sort((a, b) => b.score - a.score);
 }
 
+export function sanitizeClipOptions(
+  raw: Record<string, unknown>,
+  base?: ClipRenderOptions
+): ClipRenderOptions {
+  const out: ClipRenderOptions = { ...(base || {}) };
+  if (raw.mode !== undefined && raw.mode !== null) {
+    const mode = String(raw.mode);
+    if (!["fill", "blur"].includes(mode)) {
+      throw new Error(`mode inválido: "${mode}" (use fill ou blur)`);
+    }
+    out.mode = mode as "fill" | "blur";
+  }
+  if (raw.caption_style !== undefined && raw.caption_style !== null) {
+    const cs = String(raw.caption_style);
+    if (!["yellow", "white", "violet"].includes(cs)) {
+      throw new Error(`caption_style inválido: "${cs}" (use yellow, white ou violet)`);
+    }
+    out.caption_style = cs as "yellow" | "white" | "violet";
+  }
+  if (raw.caption_size !== undefined && raw.caption_size !== null) {
+    const csz = String(raw.caption_size);
+    if (!["sm", "md", "lg", "xl"].includes(csz)) {
+      throw new Error(`caption_size inválido: "${csz}" (use sm, md, lg ou xl)`);
+    }
+    out.caption_size = csz as "sm" | "md" | "lg" | "xl";
+  }
+  if (raw.title_position !== undefined && raw.title_position !== null) {
+    const tp = String(raw.title_position);
+    if (!["top", "center", "bottom"].includes(tp)) {
+      throw new Error(`title_position inválido: "${tp}" (use top, center ou bottom)`);
+    }
+    out.title_position = tp as "top" | "center" | "bottom";
+  }
+  if (raw.title_duration !== undefined && raw.title_duration !== null) {
+    const td = String(raw.title_duration);
+    if (!["always", "start"].includes(td)) {
+      throw new Error(`title_duration inválido: "${td}" (use always ou start)`);
+    }
+    out.title_duration = td as "always" | "start";
+  }
+  if (raw.title_background !== undefined && raw.title_background !== null) {
+    const tb = String(raw.title_background);
+    if (!["none", "dark", "accent"].includes(tb)) {
+      throw new Error(`title_background inválido: "${tb}" (use none, dark ou accent)`);
+    }
+    out.title_background = tb as "none" | "dark" | "accent";
+  }
+  if (raw.crop_x !== undefined && raw.crop_x !== null) {
+    const cx = Number(raw.crop_x);
+    if (!Number.isFinite(cx) || cx < 0 || cx > 1) {
+      throw new Error("crop_x precisa estar entre 0.0 e 1.0");
+    }
+    out.crop_x = cx;
+  }
+  if (raw.captions !== undefined && raw.captions !== null) {
+    out.captions = Boolean(raw.captions);
+  }
+  if (raw.uppercase !== undefined && raw.uppercase !== null) {
+    out.uppercase = Boolean(raw.uppercase);
+  }
+  if (raw.show_title !== undefined && raw.show_title !== null) {
+    out.show_title = Boolean(raw.show_title);
+  }
+  return out;
+}
+
+export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
+  const start = body.start !== undefined ? Number(body.start) : c.start;
+  const end = body.end !== undefined ? Number(body.end) : c.end;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    throw new Error("o fim precisa ser maior que o início");
+  }
+  const clipVideo = db.videos.get(c.video_id);
+  if (start < 0 || (clipVideo?.duration && end > clipVideo.duration + 0.5)) {
+    throw new Error("os tempos precisam estar dentro da duração do vídeo");
+  }
+  const rawOptions =
+    body.options && typeof body.options === "object" && !Array.isArray(body.options)
+      ? { ...(body.options as Record<string, unknown>) }
+      : {};
+  for (const k of [
+    "mode",
+    "crop_x",
+    "captions",
+    "caption_style",
+    "caption_size",
+    "uppercase",
+    "show_title",
+    "title_position",
+    "title_duration",
+    "title_background",
+  ]) {
+    if (body[k] !== undefined && rawOptions[k] === undefined) {
+      rawOptions[k] = body[k];
+    }
+  }
+  const nextOptions =
+    Object.keys(rawOptions).length > 0 ? sanitizeClipOptions(rawOptions, c.options) : c.options;
+
+  if (typeof body.title === "string") c.title = body.title;
+  if (typeof body.description === "string") c.description = body.description;
+  if (typeof body.hashtags === "string") c.hashtags = body.hashtags;
+  c.start = start;
+  c.end = end;
+  if (nextOptions) c.options = nextOptions;
+  saveStore();
+  return c;
+}
+
 export function startRender(
   clipId: string,
   userId: number,
@@ -1539,50 +1649,7 @@ export function startRender(
       "o vídeo original não está disponível no servidor (download falhou ou arquivo removido); importe o vídeo novamente antes de renderizar"
     );
   }
-  if (options.mode !== undefined && options.mode !== null && !["fill", "blur"].includes(String(options.mode))) {
-    throw new Error(`mode inválido: "${String(options.mode)}" (use fill ou blur)`);
-  }
-  if (
-    options.caption_style !== undefined &&
-    options.caption_style !== null &&
-    !["yellow", "white", "violet"].includes(String(options.caption_style))
-  ) {
-    throw new Error(`caption_style inválido: "${String(options.caption_style)}" (use yellow, white ou violet)`);
-  }
-  if (
-    options.caption_size !== undefined &&
-    options.caption_size !== null &&
-    !["sm", "md", "lg", "xl"].includes(String(options.caption_size))
-  ) {
-    throw new Error(`caption_size inválido: "${String(options.caption_size)}" (use sm, md, lg ou xl)`);
-  }
-  if (
-    options.title_position !== undefined &&
-    options.title_position !== null &&
-    !["top", "center", "bottom"].includes(String(options.title_position))
-  ) {
-    throw new Error(`title_position inválido: "${String(options.title_position)}" (use top, center ou bottom)`);
-  }
-  if (
-    options.title_duration !== undefined &&
-    options.title_duration !== null &&
-    !["always", "start"].includes(String(options.title_duration))
-  ) {
-    throw new Error(`title_duration inválido: "${String(options.title_duration)}" (use always ou start)`);
-  }
-  if (
-    options.title_background !== undefined &&
-    options.title_background !== null &&
-    !["none", "dark", "accent"].includes(String(options.title_background))
-  ) {
-    throw new Error(`title_background inválido: "${String(options.title_background)}" (use none, dark ou accent)`);
-  }
-  if (options.crop_x !== undefined && options.crop_x !== null) {
-    const cx = Number(options.crop_x);
-    if (!Number.isFinite(cx) || cx < 0 || cx > 1) {
-      throw new Error("crop_x precisa estar entre 0.0 e 1.0");
-    }
-  }
+  const nextClipOptions = sanitizeClipOptions(options, clip.options);
   const dur = clip.end - clip.start;
   const maxSeconds =
     typeof options.max_seconds === "number" && options.max_seconds > 0
@@ -1593,6 +1660,10 @@ export function startRender(
     throw new Error(
       `o corte tem ${dur.toFixed(1)}s e o limite configurado é ${maxSeconds.toFixed(0)}s`
     );
+  }
+
+  if (Object.keys(nextClipOptions).length > 0) {
+    clip.options = nextClipOptions;
   }
 
   const rid = newId();
@@ -1704,17 +1775,17 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       start: clip.start,
       end: clip.end,
       outPath: out,
-      mode: opts.mode ?? video.options.mode ?? "fill",
-      cropX: Number(opts.crop_x ?? 0.5),
-      captions: opts.captions ?? video.options.captions ?? true,
-      captionStyle: opts.caption_style ?? video.options.caption_style ?? "yellow",
-      captionSize: opts.caption_size ?? video.options.caption_size ?? "md",
-      upper: opts.uppercase ?? video.options.uppercase ?? true,
+      mode: opts.mode ?? clip.options?.mode ?? video.options.mode ?? "fill",
+      cropX: Number(opts.crop_x ?? clip.options?.crop_x ?? 0.5),
+      captions: opts.captions ?? clip.options?.captions ?? video.options.captions ?? true,
+      captionStyle: opts.caption_style ?? clip.options?.caption_style ?? video.options.caption_style ?? "yellow",
+      captionSize: opts.caption_size ?? clip.options?.caption_size ?? video.options.caption_size ?? "md",
+      upper: opts.uppercase ?? clip.options?.uppercase ?? video.options.uppercase ?? true,
       title: clip.title,
-      showTitle: opts.show_title ?? video.options.show_title ?? false,
-      titlePosition: opts.title_position ?? video.options.title_position ?? "top",
-      titleDuration: opts.title_duration ?? video.options.title_duration ?? "always",
-      titleBackground: opts.title_background ?? video.options.title_background ?? "none",
+      showTitle: opts.show_title ?? clip.options?.show_title ?? video.options.show_title ?? false,
+      titlePosition: opts.title_position ?? clip.options?.title_position ?? video.options.title_position ?? "top",
+      titleDuration: opts.title_duration ?? clip.options?.title_duration ?? video.options.title_duration ?? "always",
+      titleBackground: opts.title_background ?? clip.options?.title_background ?? video.options.title_background ?? "none",
       maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
     });
 

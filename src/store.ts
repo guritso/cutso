@@ -60,6 +60,19 @@ export interface Video {
   created_at: number;
 }
 
+export interface ClipRenderOptions {
+  mode?: "fill" | "blur";
+  crop_x?: number;
+  captions?: boolean;
+  caption_style?: "yellow" | "white" | "violet";
+  caption_size?: "sm" | "md" | "lg" | "xl";
+  uppercase?: boolean;
+  show_title?: boolean;
+  title_position?: "top" | "center" | "bottom";
+  title_duration?: "always" | "start";
+  title_background?: "none" | "dark" | "accent";
+}
+
 export interface Clip {
   id: string;
   video_id: string;
@@ -70,6 +83,7 @@ export interface Clip {
   end: number;
   score: number;
   reason: string;
+  options?: ClipRenderOptions;
   created_at: number;
 }
 

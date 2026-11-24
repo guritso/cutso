@@ -223,6 +223,8 @@
   "caixa alta": "uppercase",
   "Posição horizontal do recorte:": "Horizontal crop position:",
   "Salvar alterações": "Save changes",
+  "Salvando...": "Saving...",
+  "Salvo ✓": "Saved ✓",
   "Renderizar 9:16": "Render 9:16",
   "Baixar MP4": "Download MP4",
   "Agendar": "Schedule",

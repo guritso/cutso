@@ -403,25 +403,11 @@ app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
 
 app.patch("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
   const c = ownClip(String(req.params.clipId), req.uid!);
-  const body = req.body || {};
-  const start = body.start !== undefined ? Number(body.start) : c.start;
-  const end = body.end !== undefined ? Number(body.end) : c.end;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-    res.status(400).json({ detail: "o fim precisa ser maior que o início" });
-    return;
+  try {
+    res.json(services.updateClip(c, (req.body || {}) as Record<string, unknown>));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao salvar corte" });
   }
-  const clipVideo = db.videos.get(c.video_id);
-  if (start < 0 || (clipVideo?.duration && end > clipVideo.duration + 0.5)) {
-    res.status(400).json({ detail: "os tempos precisam estar dentro da duração do vídeo" });
-    return;
-  }
-  if (typeof body.title === "string") c.title = body.title;
-  if (typeof body.description === "string") c.description = body.description;
-  if (typeof body.hashtags === "string") c.hashtags = body.hashtags;
-  c.start = start;
-  c.end = end;
-  saveStore();
-  res.json(c);
 });
 
 app.post("/api/clips/:clipId/render", currentUser, (req: AuthedRequest, res) => {

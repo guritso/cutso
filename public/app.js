@@ -1539,20 +1539,26 @@ async function viewVideo(id) {
       let started = 0;
       for (const c of v.clips) {
         try {
-          await api(`/clips/${c.id}/render`, {
-            method: "POST",
-            body: {
-              mode: v.options?.mode || "fill",
-              caption_style: v.options?.caption_style || "yellow",
-              caption_size: v.options?.caption_size || "md",
-              captions: v.options?.captions !== false,
-              uppercase: v.options?.uppercase !== false,
-              show_title: Boolean(v.options?.show_title),
-              title_position: v.options?.title_position || "top",
-              title_duration: v.options?.title_duration || "always",
-              title_background: v.options?.title_background || "none",
-            },
+          const cardEl = $("#c" + c.id);
+          const f = cardEl ? readClipFields(cardEl) : null;
+          const o = cardEl ? readClipOptions(cardEl) : {
+            mode: c.options?.mode ?? v.options?.mode ?? "fill",
+            crop_x: c.options?.crop_x ?? 0.5,
+            caption_style: c.options?.caption_style ?? v.options?.caption_style ?? "yellow",
+            caption_size: c.options?.caption_size ?? v.options?.caption_size ?? "md",
+            captions: (c.options?.captions ?? v.options?.captions) !== false,
+            uppercase: (c.options?.uppercase ?? v.options?.uppercase) !== false,
+            show_title: Boolean(c.options?.show_title ?? v.options?.show_title),
+            title_position: c.options?.title_position ?? v.options?.title_position ?? "top",
+            title_duration: c.options?.title_duration ?? v.options?.title_duration ?? "always",
+            title_background: c.options?.title_background ?? v.options?.title_background ?? "none",
+          };
+          const updated = await api(`/clips/${c.id}`, {
+            method: "PATCH",
+            body: f ? { ...f, options: o } : { options: o },
           });
+          Object.assign(c, updated);
+          await api(`/clips/${c.id}/render`, { method: "POST", body: o });
           CLIP_PREVIEW_TAB.set(c.id, "current");
           started++;
         } catch {}
@@ -1565,17 +1571,49 @@ async function viewVideo(id) {
   v.clips.forEach((c) => wireClip(c, v));
 }
 
+function readClipFields(el) {
+  return Object.fromEntries(
+    [...el.querySelectorAll("[data-f]")].map((i) => [
+      i.dataset.f,
+      i.type === "number" ? parseFloat(i.value) : i.value,
+    ])
+  );
+}
+
+function readClipOptions(el) {
+  return {
+    mode: $('[data-o="mode"]', el).value,
+    crop_x: parseFloat($('[data-o="crop_x"]', el).value || "0.5"),
+    caption_style: $('[data-o="caption_style"]', el).value,
+    caption_size: $('[data-o="caption_size"]', el).value,
+    captions: $('[data-o="captions"]', el).checked,
+    uppercase: $('[data-o="uppercase"]', el).checked,
+    show_title: $('[data-o="show_title"]', el).value === "1",
+    title_position: $('[data-o="title_position"]', el).value,
+    title_duration: $('[data-o="title_duration"]', el).value,
+    title_background: $('[data-o="title_background"]', el).value,
+  };
+}
+
+function formatCropLabel(cropVal) {
+  const pct = Math.round((Number.isFinite(cropVal) ? cropVal : 0.5) * 100);
+  const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
+  return `${pct}% (${side})`;
+}
+
 function clipCard(c, v) {
   const d = c.end - c.start;
-  const defMode = v.options?.mode || "fill";
-  const defStyle = v.options?.caption_style || "yellow";
-  const defSize = v.options?.caption_size || "md";
-  const defCaps = v.options?.captions !== false;
-  const defUpper = v.options?.uppercase !== false;
-  const defShowTitle = Boolean(v.options?.show_title);
-  const defTitlePos = v.options?.title_position || "top";
-  const defTitleDur = v.options?.title_duration || "always";
-  const defTitleBg = v.options?.title_background || "none";
+  const opts = c.options || {};
+  const defMode = opts.mode ?? v.options?.mode ?? "fill";
+  const defStyle = opts.caption_style ?? v.options?.caption_style ?? "yellow";
+  const defSize = opts.caption_size ?? v.options?.caption_size ?? "md";
+  const defCaps = (opts.captions ?? v.options?.captions) !== false;
+  const defUpper = (opts.uppercase ?? v.options?.uppercase) !== false;
+  const defShowTitle = Boolean(opts.show_title ?? v.options?.show_title);
+  const defTitlePos = opts.title_position ?? v.options?.title_position ?? "top";
+  const defTitleDur = opts.title_duration ?? v.options?.title_duration ?? "always";
+  const defTitleBg = opts.title_background ?? v.options?.title_background ?? "none";
+  const defCropX = Number.isFinite(Number(opts.crop_x)) ? Number(opts.crop_x) : 0.5;
 
   return `
     <div class="clip-card" id="c${c.id}">
@@ -1585,7 +1623,7 @@ function clipCard(c, v) {
           <div class="grow">
             <input class="field" data-f="title" value="${esc(c.title)}">
             <div class="meta-line" style="margin-top:6px">
-              <span class="num">${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
+              <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
               <span aria-hidden="true">·</span>
               <span>${esc(c.reason || "")}</span>
             </div>
@@ -1655,13 +1693,13 @@ function clipCard(c, v) {
         </div>
 
         <div style="margin-top:10px">
-          <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>50% (centro)</span></label>
-          <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="0.5">
+          <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
+          <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
         </div>
 
         <div class="row" style="margin-top:12px">
-          <button class="btn ghost sm" data-a="save">Salvar alterações</button>
-          <button class="btn sm" data-a="render">Renderizar 9:16</button>
+          <button type="button" class="btn ghost sm" data-a="save">Salvar alterações</button>
+          <button type="button" class="btn sm" data-a="render">Renderizar 9:16</button>
         </div>
       </div>
 
@@ -1677,21 +1715,14 @@ function clipCard(c, v) {
 
 function wireClip(c, v) {
   const el = $("#c" + c.id);
-  const fields = () =>
-    Object.fromEntries(
-      [...el.querySelectorAll("[data-f]")].map((i) => [
-        i.dataset.f,
-        i.type === "number" ? parseFloat(i.value) : i.value,
-      ])
-    );
+  const fields = () => readClipFields(el);
+  const clipOptions = () => readClipOptions(el);
 
   const cropRange = $('[data-o="crop_x"]', el);
   const cropLbl = $("[data-croplbl]", el);
   if (cropRange && cropLbl) {
     cropRange.oninput = () => {
-      const pct = Math.round(parseFloat(cropRange.value) * 100);
-      const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
-      cropLbl.textContent = `${pct}% (${side})`;
+      cropLbl.textContent = formatCropLabel(parseFloat(cropRange.value));
     };
   }
 
@@ -1819,41 +1850,65 @@ function wireClip(c, v) {
     }
   }
 
-  $('[data-a="save"]', el).onclick = async () => {
-    try {
-      await api("/clips/" + c.id, { method: "PATCH", body: fields() });
-      toast("Corte salvo");
-    } catch (e) {
-      toast(e.message);
+  const saveBtn = $('[data-a="save"]', el);
+  const renderBtn = $('[data-a="render"]', el);
+
+  const saveClipState = async (showSavedFeedback) => {
+    const updated = await api("/clips/" + c.id, {
+      method: "PATCH",
+      body: { ...fields(), options: clipOptions() },
+    });
+    Object.assign(c, updated);
+    const timesEl = $("[data-times]", el);
+    if (timesEl) {
+      timesEl.textContent = `${fmt(c.start)}–${fmt(c.end)} (${Math.round(c.end - c.start)} s)`;
+    }
+    if (showSavedFeedback && saveBtn) {
+      clearTimeout(saveBtn._savedTimer);
+      saveBtn.textContent = "Salvo ✓";
+      saveBtn._savedTimer = setTimeout(() => {
+        if (document.body.contains(saveBtn)) {
+          saveBtn.textContent = "Salvar alterações";
+        }
+      }, 2000);
     }
   };
 
-  $('[data-a="render"]', el).onclick = async () => {
-    try {
-      const f = fields();
-      await api("/clips/" + c.id, { method: "PATCH", body: f });
-      await api(`/clips/${c.id}/render`, {
-        method: "POST",
-        body: {
-          mode: $('[data-o="mode"]', el).value,
-          crop_x: parseFloat($('[data-o="crop_x"]', el).value || "0.5"),
-          caption_style: $('[data-o="caption_style"]', el).value,
-          caption_size: $('[data-o="caption_size"]', el).value,
-          captions: $('[data-o="captions"]', el).checked,
-          uppercase: $('[data-o="uppercase"]', el).checked,
-          show_title: $('[data-o="show_title"]', el).value === "1",
-          title_position: $('[data-o="title_position"]', el).value,
-          title_duration: $('[data-o="title_duration"]', el).value,
-          title_background: $('[data-o="title_background"]', el).value,
-        },
-      });
-      CLIP_PREVIEW_TAB.set(c.id, "current");
-      toast("Renderização iniciada");
-      renders();
-    } catch (e) {
-      toast(e.message);
-    }
-  };
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Salvando...";
+      try {
+        await saveClipState(true);
+        toast("Corte salvo");
+      } catch (e) {
+        saveBtn.textContent = "Salvar alterações";
+        toast(e.message);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    };
+  }
+
+  if (renderBtn) {
+    renderBtn.onclick = async () => {
+      renderBtn.disabled = true;
+      try {
+        await saveClipState(false);
+        await api(`/clips/${c.id}/render`, {
+          method: "POST",
+          body: clipOptions(),
+        });
+        CLIP_PREVIEW_TAB.set(c.id, "current");
+        toast("Renderização iniciada");
+        renders();
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        renderBtn.disabled = false;
+      }
+    };
+  }
 
   renders();
 }

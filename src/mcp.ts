@@ -289,7 +289,7 @@ const MCP_TOOLS = [
   },
   {
     name: "update_clip",
-    description: "Edita início, fim, título, descrição ou hashtags de um corte.",
+    description: "Edita início, fim, título, descrição, hashtags e configurações individuais de render/legenda/título de um corte.",
     inputSchema: {
       type: "object",
       properties: {
@@ -299,6 +299,16 @@ const MCP_TOOLS = [
         title: { type: "string" },
         description: { type: "string" },
         hashtags: { type: "string" },
+        mode: { type: "string", enum: ["fill", "blur"] },
+        crop_x: { type: "number" },
+        captions: { type: "boolean" },
+        caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
+        caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
+        uppercase: { type: "boolean" },
+        show_title: { type: "boolean" },
+        title_position: { type: "string", enum: ["top", "center", "bottom"] },
+        title_duration: { type: "string", enum: ["always", "start"] },
+        title_background: { type: "string", enum: ["none", "dark", "accent"] },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -633,22 +643,7 @@ async function executeMcpTool(
 
     case "update_clip": {
       const c = requireOwnedClip(String(args.clip_id || ""));
-      const start = args.start !== undefined ? Number(args.start) : c.start;
-      const end = args.end !== undefined ? Number(args.end) : c.end;
-      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-        throw new Error("fim precisa ser maior que o início");
-      }
-      const vid = requireOwnedVideo(c.video_id);
-      if (start < 0 || (vid.duration && end > vid.duration + 0.5)) {
-        throw new Error(`os tempos precisam estar dentro do vídeo (0 a ${Math.round(vid.duration || 0)}s)`);
-      }
-      if (typeof args.title === "string") c.title = args.title;
-      if (typeof args.description === "string") c.description = args.description;
-      if (typeof args.hashtags === "string") c.hashtags = args.hashtags;
-      c.start = start;
-      c.end = end;
-      saveStore();
-      return c;
+      return services.updateClip(c, args as Record<string, unknown>);
     }
 
     case "render_clip": {
