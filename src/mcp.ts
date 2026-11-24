@@ -180,7 +180,10 @@ const MCP_TOOLS = [
         min_len: { type: "number" },
         max_len: { type: "number" },
         max_clips: { type: "number", description: "Quantidade máxima de clipes (1 a 20)." },
-        caption_size: { type: "string", enum: ["sm", "md", "lg"] },
+        caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
+        show_title: { type: "boolean", description: "Exibir o título do clipe queimado no vídeo." },
+        title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título no vídeo." },
+        title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (vídeo todo) ou start (apenas no começo)." },
       },
       required: ["url"],
       additionalProperties: false,
@@ -295,8 +298,11 @@ const MCP_TOOLS = [
         crop_x: { type: "number", description: "Posição horizontal 0.0 (esquerda) a 1.0 (direita)." },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
-        caption_size: { type: "string", enum: ["sm", "md", "lg"], description: "Tamanho da legenda: sm, md ou lg." },
+        caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"], description: "Tamanho da legenda: sm, md, lg ou xl." },
         uppercase: { type: "boolean" },
+        show_title: { type: "boolean", description: "Exibir o título do clipe queimado no vídeo." },
+        title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título: top, center ou bottom." },
+        title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (sempre) ou start (só no começo)." },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -467,7 +473,16 @@ async function executeMcpTool(
         min_len: typeof args.min_len === "number" ? args.min_len : 30,
         max_len: typeof args.max_len === "number" ? args.max_len : 90,
         max_clips: typeof args.max_clips === "number" ? args.max_clips : 8,
-        caption_size: args.caption_size === "sm" || args.caption_size === "md" || args.caption_size === "lg" ? args.caption_size : "md",
+        caption_size:
+          args.caption_size === "sm" || args.caption_size === "md" || args.caption_size === "lg" || args.caption_size === "xl"
+            ? args.caption_size
+            : "md",
+        show_title: typeof args.show_title === "boolean" ? args.show_title : false,
+        title_position:
+          args.title_position === "top" || args.title_position === "center" || args.title_position === "bottom"
+            ? args.title_position
+            : "top",
+        title_duration: args.title_duration === "start" || args.title_duration === "always" ? args.title_duration : "always",
       };
       const added = services.addVideoUrl(url, uid, opts, meta);
       return { ...added, metadata: meta, status: "queued" };
@@ -562,6 +577,9 @@ async function executeMcpTool(
         caption_style: args.caption_style,
         caption_size: args.caption_size,
         uppercase: args.uppercase,
+        show_title: args.show_title,
+        title_position: args.title_position,
+        title_duration: args.title_duration,
       });
       return started;
     }

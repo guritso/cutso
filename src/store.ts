@@ -21,8 +21,11 @@ export interface AnalysisOptions {
   mode?: "fill" | "blur";
   captions?: boolean;
   caption_style?: "yellow" | "white" | "violet";
-  caption_size?: "sm" | "md" | "lg";
+  caption_size?: "sm" | "md" | "lg" | "xl";
   uppercase?: boolean;
+  show_title?: boolean;
+  title_position?: "top" | "center" | "bottom";
+  title_duration?: "always" | "start";
   save_as_draft?: boolean;
 }
 

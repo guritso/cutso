@@ -379,7 +379,9 @@ async function viewHome() {
   let searchQ = "";
   let sortMode = "recent";
   let statusFilter = "all";
-  let homeMaxClips = defaultMaxClips();
+  let probingUrl = false;
+  let probeTimer = null;
+  let lastFailedUrl = "";
 
   app.innerHTML = `
     <div class="hero-drop">
@@ -391,17 +393,6 @@ async function viewHome() {
           <span>Enviar arquivo</span>
           <input id="file" type="file" accept="video/*" hidden>
         </label>
-      </div>
-      <div class="hero-opts-row">
-        <span class="mut">Quantidade máxima de clipes</span>
-        <div class="row" style="gap:4px">
-          ${[3, 5, 8, 12, 15]
-            .map(
-              (n) => `<button type="button" class="tab-btn ${homeMaxClips === n ? "active" : ""}" data-hmax="${n}">${n}</button>`
-            )
-            .join("")}
-          <input class="field num" id="homeMaxClips" type="number" min="1" max="20" value="${homeMaxClips}" style="width:60px;padding:4px 8px;font-size:12.5px">
-        </div>
       </div>
       <button class="hero-cta" id="goConfig">Gerar cortes agora ›</button>
       <div class="hero-note">Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP</div>
@@ -430,36 +421,42 @@ async function viewHome() {
     <div id="list" class="projects-grid"></div>
   `;
 
-  function syncHomeMaxClips(val) {
-    homeMaxClips = Math.max(1, Math.min(20, Math.round(Number(val) || 8)));
-    setDefaultMaxClips(homeMaxClips);
-    $("#homeMaxClips").value = String(homeMaxClips);
-    app.querySelectorAll("[data-hmax]").forEach((b) => {
-      b.classList.toggle("active", Number(b.dataset.hmax) === homeMaxClips);
-    });
+  function isValidVideoUrl(raw) {
+    const u = String(raw || "").trim();
+    if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
+    try {
+      const parsed = new URL(u);
+      return Boolean(parsed.hostname && parsed.hostname.includes("."));
+    } catch {
+      return false;
+    }
   }
 
-  app.querySelectorAll("[data-hmax]").forEach((b) => {
-    b.onclick = () => syncHomeMaxClips(b.dataset.hmax);
-  });
-  $("#homeMaxClips").onchange = (e) => syncHomeMaxClips(e.target.value);
-
-  $("#goConfig").onclick = async () => {
-    const u = $("#url").value.trim();
+  async function probeAndOpenConfigure(rawUrl, explicitTrigger) {
+    const u = String(rawUrl || "").trim();
     if (!u) {
-      toast("Cole um link ou envie um arquivo de vídeo");
-      $("#url").focus();
+      if (explicitTrigger) {
+        toast("Cole um link ou envie um arquivo de vídeo");
+        $("#url")?.focus();
+      }
       return;
     }
     if (!u.startsWith("http://") && !u.startsWith("https://")) {
-      toast("Informe um link http(s) válido");
+      if (explicitTrigger) toast("Informe um link http(s) válido");
       return;
     }
+    if (!explicitTrigger && !isValidVideoUrl(u)) return;
+    if (probingUrl) return;
+
     const btn = $("#goConfig");
+    if (!btn) return;
+    probingUrl = true;
+    clearTimeout(probeTimer);
     btn.disabled = true;
     btn.textContent = "Carregando informações do vídeo...";
     try {
       const meta = await api("/videos/probe", { method: "POST", body: { url: u } });
+      lastFailedUrl = "";
       PENDING_DRAFT = {
         kind: "url",
         url: u,
@@ -469,18 +466,52 @@ async function viewHome() {
         duration_detected: Boolean(meta.duration_detected),
         resolution: meta.resolution || null,
         thumbnail_url: meta.thumbnail_url || null,
-        max_clips: homeMaxClips,
+        max_clips: defaultMaxClips(),
       };
-      location.hash = "#/configure";
+      if (location.hash === "#/" || location.hash === "") {
+        location.hash = "#/configure";
+      }
     } catch (e) {
+      lastFailedUrl = u;
       toast(e.message);
-      btn.disabled = false;
-      btn.textContent = "Gerar cortes agora ›";
+      if ($("#goConfig")) {
+        $("#goConfig").disabled = false;
+        $("#goConfig").textContent = "Gerar cortes agora ›";
+      }
+    } finally {
+      probingUrl = false;
     }
+  }
+
+  $("#goConfig").onclick = () => probeAndOpenConfigure($("#url").value, true);
+
+  $("#url").onpaste = () => {
+    clearTimeout(probeTimer);
+    setTimeout(() => {
+      const el = $("#url");
+      if (!el) return;
+      const u = el.value.trim();
+      if (isValidVideoUrl(u)) probeAndOpenConfigure(u, false);
+    }, 20);
+  };
+
+  $("#url").oninput = () => {
+    clearTimeout(probeTimer);
+    const u = $("#url").value.trim();
+    if (!isValidVideoUrl(u) || u === lastFailedUrl) return;
+    probeTimer = setTimeout(() => {
+      const el = $("#url");
+      if (el && el.value.trim() === u) {
+        probeAndOpenConfigure(u, false);
+      }
+    }, 450);
   };
 
   $("#url").onkeydown = (e) => {
-    if (e.key === "Enter") $("#goConfig").click();
+    if (e.key === "Enter") {
+      clearTimeout(probeTimer);
+      probeAndOpenConfigure($("#url").value, true);
+    }
   };
 
   $("#file").onchange = async (e) => {
@@ -496,7 +527,7 @@ async function viewHome() {
       duration_detected: meta.duration_detected,
       resolution: meta.resolution,
       thumbnail_url: null,
-      max_clips: homeMaxClips,
+      max_clips: defaultMaxClips(),
     };
     location.hash = "#/configure";
   };
@@ -636,6 +667,9 @@ function viewConfigure() {
     captionSize: "md",
     captions: true,
     uppercase: true,
+    showTitle: false,
+    titlePosition: "top",
+    titleDuration: "always",
     showLogs: autoLogsEnabled(),
   };
 
@@ -770,6 +804,7 @@ function viewConfigure() {
                   <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>Pequena (compacta)</option>
                   <option value="md" ${state.captionSize === "md" ? "selected" : ""}>Média (padrão)</option>
                   <option value="lg" ${state.captionSize === "lg" ? "selected" : ""}>Grande (impacto)</option>
+                  <option value="xl" ${state.captionSize === "xl" ? "selected" : ""}>Extra grande (máximo)</option>
                 </select>
               </div>
               <div style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px">
@@ -785,10 +820,34 @@ function viewConfigure() {
               ${STYLES.map(
                 (st) => `
                 <button type="button" class="style-card ${state.captionStyle === st.id ? "active" : ""}" data-style="${st.id}">
-                  <div class="style-preview" style="color:${st.color};font-size:${state.captionSize === "sm" ? "11.5px" : state.captionSize === "lg" ? "15px" : "13px"}">${st.preview}</div>
+                  <div class="style-preview" style="color:${st.color};font-size:${state.captionSize === "sm" ? "11.5px" : state.captionSize === "xl" ? "17px" : state.captionSize === "lg" ? "15px" : "13px"}">${st.preview}</div>
                   <div class="mut">${st.name}</div>
                 </button>`
               ).join("")}
+            </div>
+            <div class="options-3col" style="margin-top:14px">
+              <div>
+                <label class="field-label" style="margin-top:0">Título no vídeo</label>
+                <select class="field" id="cfgShowTitle">
+                  <option value="0" ${!state.showTitle ? "selected" : ""}>Sem título</option>
+                  <option value="1" ${state.showTitle ? "selected" : ""}>Com título</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" style="margin-top:0">Local do título</label>
+                <select class="field" id="cfgTitlePos" ${!state.showTitle ? "disabled" : ""}>
+                  <option value="top" ${state.titlePosition === "top" ? "selected" : ""}>Topo</option>
+                  <option value="center" ${state.titlePosition === "center" ? "selected" : ""}>Centro</option>
+                  <option value="bottom" ${state.titlePosition === "bottom" ? "selected" : ""}>Embaixo</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" style="margin-top:0">Duração do título</label>
+                <select class="field" id="cfgTitleDur" ${!state.showTitle ? "disabled" : ""}>
+                  <option value="always" ${state.titleDuration === "always" ? "selected" : ""}>Vídeo todo</option>
+                  <option value="start" ${state.titleDuration === "start" ? "selected" : ""}>Apenas no começo (4s)</option>
+                </select>
+              </div>
             </div>
           </div>
         </div>
@@ -934,6 +993,13 @@ function viewConfigure() {
     };
     $("#cfgCap").onchange = (e) => { state.captions = e.target.checked; };
     $("#cfgUp").onchange = (e) => { state.uppercase = e.target.checked; };
+    $("#cfgShowTitle").onchange = (e) => {
+      state.showTitle = e.target.value === "1";
+      $("#cfgTitlePos").disabled = !state.showTitle;
+      $("#cfgTitleDur").disabled = !state.showTitle;
+    };
+    $("#cfgTitlePos").onchange = (e) => { state.titlePosition = e.target.value; };
+    $("#cfgTitleDur").onchange = (e) => { state.titleDuration = e.target.value; };
     $("#cfgShowLogs").onchange = (e) => {
       state.showLogs = e.target.checked;
       setAutoLogsEnabled(state.showLogs);
@@ -969,6 +1035,9 @@ function viewConfigure() {
         caption_style: state.captionStyle,
         caption_size: state.captionSize,
         uppercase: state.uppercase,
+        show_title: state.showTitle,
+        title_position: state.titlePosition,
+        title_duration: state.titleDuration,
         save_as_draft: saveAsDraft,
       };
       try {
@@ -1378,6 +1447,9 @@ async function viewVideo(id) {
               caption_size: v.options?.caption_size || "md",
               captions: v.options?.captions !== false,
               uppercase: v.options?.uppercase !== false,
+              show_title: Boolean(v.options?.show_title),
+              title_position: v.options?.title_position || "top",
+              title_duration: v.options?.title_duration || "always",
             },
           });
           CLIP_PREVIEW_TAB.set(c.id, "current");
@@ -1399,6 +1471,9 @@ function clipCard(c, v) {
   const defSize = v.options?.caption_size || "md";
   const defCaps = v.options?.captions !== false;
   const defUpper = v.options?.uppercase !== false;
+  const defShowTitle = Boolean(v.options?.show_title);
+  const defTitlePos = v.options?.title_position || "top";
+  const defTitleDur = v.options?.title_duration || "always";
 
   return `
     <div class="clip-card" id="c${c.id}">
@@ -1446,6 +1521,7 @@ function clipCard(c, v) {
             <option value="sm" ${defSize === "sm" ? "selected" : ""}>Legenda Pequena</option>
             <option value="md" ${defSize === "md" ? "selected" : ""}>Legenda Média</option>
             <option value="lg" ${defSize === "lg" ? "selected" : ""}>Legenda Grande</option>
+            <option value="xl" ${defSize === "xl" ? "selected" : ""}>Legenda Extra Grande</option>
           </select>
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
             <input data-o="captions" type="checkbox" ${defCaps ? "checked" : ""}> legendas
@@ -1453,6 +1529,22 @@ function clipCard(c, v) {
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
             <input data-o="uppercase" type="checkbox" ${defUpper ? "checked" : ""}> caixa alta
           </label>
+        </div>
+
+        <div class="row" style="margin-top:10px">
+          <select class="field" data-o="show_title" style="width:auto">
+            <option value="0" ${!defShowTitle ? "selected" : ""}>Sem título no vídeo</option>
+            <option value="1" ${defShowTitle ? "selected" : ""}>Com título no vídeo</option>
+          </select>
+          <select class="field" data-o="title_position" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
+            <option value="top" ${defTitlePos === "top" ? "selected" : ""}>Título: Topo</option>
+            <option value="center" ${defTitlePos === "center" ? "selected" : ""}>Título: Centro</option>
+            <option value="bottom" ${defTitlePos === "bottom" ? "selected" : ""}>Título: Embaixo</option>
+          </select>
+          <select class="field" data-o="title_duration" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
+            <option value="always" ${defTitleDur === "always" ? "selected" : ""}>Duração: Vídeo todo</option>
+            <option value="start" ${defTitleDur === "start" ? "selected" : ""}>Duração: Só no começo</option>
+          </select>
         </div>
 
         <div style="margin-top:10px">
@@ -1493,6 +1585,17 @@ function wireClip(c, v) {
       const pct = Math.round(parseFloat(cropRange.value) * 100);
       const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
       cropLbl.textContent = `${pct}% (${side})`;
+    };
+  }
+
+  const showTitleSel = $('[data-o="show_title"]', el);
+  const titlePosSel = $('[data-o="title_position"]', el);
+  const titleDurSel = $('[data-o="title_duration"]', el);
+  if (showTitleSel && titlePosSel && titleDurSel) {
+    showTitleSel.onchange = () => {
+      const enabled = showTitleSel.value === "1";
+      titlePosSel.disabled = !enabled;
+      titleDurSel.disabled = !enabled;
     };
   }
 
@@ -1629,6 +1732,9 @@ function wireClip(c, v) {
           caption_size: $('[data-o="caption_size"]', el).value,
           captions: $('[data-o="captions"]', el).checked,
           uppercase: $('[data-o="uppercase"]', el).checked,
+          show_title: $('[data-o="show_title"]', el).value === "1",
+          title_position: $('[data-o="title_position"]', el).value,
+          title_duration: $('[data-o="title_duration"]', el).value,
         },
       });
       CLIP_PREVIEW_TAB.set(c.id, "current");

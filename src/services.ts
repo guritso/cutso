@@ -1552,9 +1552,23 @@ export function startRender(
   if (
     options.caption_size !== undefined &&
     options.caption_size !== null &&
-    !["sm", "md", "lg"].includes(String(options.caption_size))
+    !["sm", "md", "lg", "xl"].includes(String(options.caption_size))
   ) {
-    throw new Error(`caption_size inválido: "${String(options.caption_size)}" (use sm, md ou lg)`);
+    throw new Error(`caption_size inválido: "${String(options.caption_size)}" (use sm, md, lg ou xl)`);
+  }
+  if (
+    options.title_position !== undefined &&
+    options.title_position !== null &&
+    !["top", "center", "bottom"].includes(String(options.title_position))
+  ) {
+    throw new Error(`title_position inválido: "${String(options.title_position)}" (use top, center ou bottom)`);
+  }
+  if (
+    options.title_duration !== undefined &&
+    options.title_duration !== null &&
+    !["always", "start"].includes(String(options.title_duration))
+  ) {
+    throw new Error(`title_duration inválido: "${String(options.title_duration)}" (use always ou start)`);
   }
   if (options.crop_x !== undefined && options.crop_x !== null) {
     const cx = Number(options.crop_x);
@@ -1627,8 +1641,11 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       crop_x?: number;
       captions?: boolean;
       caption_style?: "yellow" | "white" | "violet";
-      caption_size?: "sm" | "md" | "lg";
+      caption_size?: "sm" | "md" | "lg" | "xl";
       uppercase?: boolean;
+      show_title?: boolean;
+      title_position?: "top" | "center" | "bottom";
+      title_duration?: "always" | "start";
       max_seconds?: number | null;
     };
     const transcript = db.transcripts.get(clip.video_id) || {
@@ -1651,6 +1668,10 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       captionStyle: opts.caption_style ?? video.options.caption_style ?? "yellow",
       captionSize: opts.caption_size ?? video.options.caption_size ?? "md",
       upper: opts.uppercase ?? video.options.uppercase ?? true,
+      title: clip.title,
+      showTitle: opts.show_title ?? video.options.show_title ?? false,
+      titlePosition: opts.title_position ?? video.options.title_position ?? "top",
+      titleDuration: opts.title_duration ?? video.options.title_duration ?? "always",
       maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
     });
 

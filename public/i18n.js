@@ -489,7 +489,26 @@
   "Prévia 9:16": "9:16 preview",
   "O processamento e o vídeo aparecerão aqui.": "Processing status and video will appear here.",
   "Gerando prévia 9:16...": "Generating 9:16 preview...",
-  "Atual": "Current"
+  "Atual": "Current",
+  "Extra grande (máximo)": "Extra large (maximum)",
+  "Legenda Extra Grande": "Extra large caption",
+  "Título no vídeo": "Video title",
+  "Sem título": "No title",
+  "Com título": "With title",
+  "Local do título": "Title position",
+  "Topo": "Top",
+  "Centro": "Center",
+  "Embaixo": "Bottom",
+  "Duração do título": "Title duration",
+  "Vídeo todo": "Full video",
+  "Apenas no começo (4s)": "Start only (4s)",
+  "Sem título no vídeo": "No title on video",
+  "Com título no vídeo": "Show title on video",
+  "Título: Topo": "Title: Top",
+  "Título: Centro": "Title: Center",
+  "Título: Embaixo": "Title: Bottom",
+  "Duração: Vídeo todo": "Duration: Full video",
+  "Duração: Só no começo": "Duration: Start only"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };
@@ -562,6 +581,9 @@
     }],
     [/^mode inválido: (.+)$/, function (m) { return "invalid mode: " + m[1]; }],
     [/^caption_style inválido: (.+)$/, function (m) { return "invalid caption_style: " + m[1]; }],
+    [/^caption_size inválido: (.+)$/, function (m) { return "invalid caption_size: " + m[1]; }],
+    [/^title_position inválido: (.+)$/, function (m) { return "invalid title_position: " + m[1]; }],
+    [/^title_duration inválido: (.+)$/, function (m) { return "invalid title_duration: " + m[1]; }],
     [/^idioma inválido: (.+)$/, function (m) { return "invalid language: " + m[1]; }],
     [/^transcrição local falhou: (.+?)( — usando legendas do YouTube)?$/, function (m) {
       return "local transcription failed: " + sub(m[1]) + (m[2] ? " — using YouTube captions" : "");
