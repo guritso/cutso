@@ -2,45 +2,64 @@
 
 Turns long-form videos into vertical 9:16 short clips with burned-in captions, **no watermark**, and scheduling/publishing to YouTube Shorts, Instagram Reels, Facebook Reels, TikTok, or external webhooks.
 
+The web interface is available in **Português (Brasil)** and **English** — use the language switch (PT | EN) at the top of any page. The choice is remembered in your browser.
+
 ## Features
 
-- **Real Video Processing**: Uses `ffmpeg` (with `libass` captions) to crop/blur into 1080x1920 MP4 clips capped cleanly for Reels/Shorts.
-- **YouTube & Link Support**: Uses `yt-dlp` (with per-user `cookies.txt` uploaded via Web UI or `CUTSO_COOKIES`) plus HTTP/oEmbed fallbacks.
-- **Gemini AI + Local Fallback**: When `GEMINI_API_KEY` is configured on the server, Cutso transcribes audio (`gemini-3.5-transcribe`) and selects viral hooks (`gemini-4-hydrogen`); otherwise it falls back to caption/audio heuristics.
-- **Built-in MCP Server (`/mcp`)**: Streamable HTTP Model Context Protocol server with token management and active session tracking/disconnect from **Settings** in the web app. Supports a **Draft -> MCP** workflow where Claude or another MCP client inspects saved drafts, transcripts, and settings, writes clips (`save_ai_clips` / `generate_clips_with_ai`), renders MP4s, and schedules posts.
+- **Real video processing**: `ffmpeg` (with `libass` captions) crops/blurs into 1080x1920 MP4 clips capped for Reels/Shorts. Rendering requires the original video file; if the download failed, the video is marked as failed with the reason instead of producing a fake render.
+- **Local transcription (no AI API)**: audio is transcribed on the server by [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (model `small`, CPU, int8). It produces text with **per-word timestamps**, which drive the word-by-word captions. The language is detected automatically (or forced with `CUTSO_WHISPER_LANGUAGE`).
+  - A VAD (silence) filter is applied first. With loud music the filter can erase every word, so when that happens the transcription is repeated without the filter.
+  - The transcript always comes from the audio. YouTube captions are only a last-resort fallback when Whisper is not installed or fails (the video then shows a warning).
+  - Whisper can misspell proper names and technical terms; you can edit the transcript in the video page.
+- **Clip selection**: a local heuristic engine (English + Portuguese) picks hooks from the transcript. If `GEMINI_API_KEY` is set, Gemini is used **only to choose and title the clips** (never to transcribe); if Gemini fails, Cutso falls back to the heuristic engine.
+- **YouTube & link support**: `yt-dlp` (with per-user `cookies.txt` uploaded in the web UI or `CUTSO_COOKIES`) plus HTTP/oEmbed fallbacks. Failures are logged and shown to the user.
+- **Built-in MCP server (`/mcp`)**: Streamable HTTP Model Context Protocol server with token management and session tracking in **Settings**. Supports a **Draft → MCP** workflow where Claude or another MCP client inspects drafts and transcripts, writes clips, renders MP4s and schedules posts.
 
-## Local Development
+## Local development
 
-Requirements: Node.js 20+, `ffmpeg` (with `libass`), and optionally `yt-dlp` + `python3` for downloading external video URLs.
+Requirements: Node.js 20+, `ffmpeg` (with `libass`), `python3` with `faster-whisper`, and `yt-dlp` for external URLs.
 
 ```bash
+pip install faster-whisper yt-dlp     # preferably inside a virtualenv
 npm install
 cp .env.example .env
 npm run dev
 ```
 
-The server listens on `http://localhost:3000` (and `/mcp` on the same port).
+The server listens on `http://localhost:3000` (and `/mcp` on the same port). The first transcription downloads the Whisper model into `$CUTSO_DATA/models`.
+
+Rough speed on CPU with the `small` model: a few times faster than real time on a modern multi-core machine, slower on small VPSs. Use `CUTSO_WHISPER_MODEL=base` (faster) or `medium` (more accurate) to trade speed for quality. Only one transcription runs at a time.
 
 ## Deploy with Docker / Dokploy
 
-1. Point your Dokploy Compose or Docker app to this repository (`Dockerfile` / `docker-compose.yml`).
-2. Expose port `3000` in Dokploy's domain settings.
-3. Mount persistent storage at `/data` (already configured in `docker-compose.yml` via `cutso-data:/data`).
-4. Set environment variables in Dokploy:
-   - `CUTSO_DATA=/data`
+1. Point Dokploy Compose (or a Docker app) to this repository (`Dockerfile` / `docker-compose.yml`).
+2. Expose port `3000` in the domain settings.
+3. Persistent storage at `/data` is already configured in `docker-compose.yml` (`cutso-data:/data`).
+4. Set environment variables:
    - `CUTSO_PUBLIC_URL=https://your-domain.com`
    - `CUTSO_SECRET_KEY=<random-64-char-secret>`
-   - `GEMINI_API_KEY=<optional-gemini-key>`
-   - `CUTSO_ALLOW_REGISTRATION=1` (switch to `0` after registering your account)
+   - `GEMINI_API_KEY=<optional>` (clip selection only)
+   - `CUTSO_ALLOW_REGISTRATION=1` (switch to `0` after creating your account)
 
-## MCP Tools
+The image installs `ffmpeg`, `yt-dlp` and `faster-whisper`, and bundles the Whisper model (build arg `WHISPER_MODEL`, default `small`). The build needs internet access to download it. Plan for roughly 2 GB of RAM while transcribing. `yt-dlp` breaks when YouTube changes; rebuild the image regularly to get a fresh version.
 
-Connect any Streamable HTTP MCP client to `https://your-domain.com/mcp` with `Authorization: Bearer <token>` (tokens are created in **Settings** in the web app or via `CUTSO_MCP_TOKEN`).
+Server logs (`docker logs`) show download, transcription, render and scheduler errors with their reason.
 
-Available tools:
-- `list_drafts`, `get_video_config_and_transcript`, `save_ai_clips`, `generate_clips_with_ai`
-- `add_video`, `list_videos`, `list_clips`, `update_clip`, `render_clip`, `get_render`
-- `list_accounts`, `schedule_post`
+## MCP tools
+
+Connect any Streamable HTTP MCP client to `https://your-domain.com/mcp` with `Authorization: Bearer <token>` (tokens are created in **Settings** or via `CUTSO_MCP_TOKEN`).
+
+| Tool | Purpose |
+|---|---|
+| `add_video_url` | Import a link (as a draft or to generate clips right away) |
+| `list_drafts`, `list_videos` | List drafts / all videos (with processing status) |
+| `get_video_config_and_transcript` | Settings, transcript (with source and language) and warnings |
+| `transcribe_video` | Re-run the local Whisper transcription of a downloaded video |
+| `generate_clips_with_ai` | Generate clips (Gemini if configured, otherwise heuristic) |
+| `save_ai_clips` | Save clips chosen by the client (replaces existing clips unless `append=true`) |
+| `list_clips`, `update_clip` | Read / edit clips |
+| `render_clip`, `get_render_status` | Render a 9:16 MP4 and poll its status |
+| `list_accounts`, `schedule_post` | Connected accounts and publishing |
 
 ## License
 

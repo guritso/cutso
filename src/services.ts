@@ -2,13 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isGeminiConfigured, selectClipsWithGemini, transcribeAudioWithGemini } from "./ai.js";
+import { isGeminiConfigured, selectClipsWithGemini } from "./ai.js";
 import { publicRenderUrl } from "./auth.js";
 import { MAX_REEL_SECONDS, RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
+import { lastLine, log } from "./log.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { selectClips, type SelectedClip } from "./select.js";
+import { hasWhisper, transcribeWithWhisper } from "./transcribe.js";
 import {
   db,
   newId,
@@ -16,6 +18,7 @@ import {
   saveStore,
   type AnalysisOptions,
   type Clip,
+  type Job,
   type Transcript,
   type TranscriptSegment,
   type Video,
@@ -220,6 +223,7 @@ async function hasYtDlp(): Promise<boolean> {
     ytDlpAvailableCache = true;
   } catch {
     ytDlpAvailableCache = false;
+    log.error("yt-dlp", "yt-dlp não encontrado no PATH: downloads de links (YouTube etc.) vão falhar");
   }
   return ytDlpAvailableCache;
 }
@@ -264,7 +268,8 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
       resolution: info.height ? `${info.height}p` : null,
       thumbnail_url: info.thumbnail || null,
     };
-  } catch {
+  } catch (err) {
+    log.warn("yt-dlp", "falha ao ler metadados", lastLine((err as { stderr?: string }).stderr || "") || err);
     return null;
   }
 }
@@ -429,12 +434,13 @@ async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Tra
     }
     if (!segments.length) return null;
     return {
-      language: track.languageCode || "pt",
+      language: track.languageCode || "und",
       duration: duration || segments[segments.length - 1].end,
       source: "youtube",
       segments,
     };
-  } catch {
+  } catch (err) {
+    log.warn("captions", "falha ao ler legendas do YouTube", err);
     return null;
   }
 }
@@ -490,84 +496,64 @@ async function extractThumbnail(videoPath: string, thumbPath: string, duration: 
   }
 }
 
-async function detectSpeechRanges(
-  videoPath: string,
-  duration: number
-): Promise<Array<{ start: number; end: number }>> {
+/**
+ * Transcreve o áudio localmente com faster-whisper. Nunca inventa texto:
+ * se falhar, devolve o motivo para ser exibido ao usuário.
+ */
+async function runWhisper(
+  mediaPath: string,
+  duration: number,
+  job: Job,
+  language?: string
+): Promise<{ transcript: Transcript | null; error: string | null }> {
+  if (!(await hasWhisper())) {
+    return { transcript: null, error: "faster-whisper não está instalado no servidor" };
+  }
   try {
-    const { stderr } = await execFileAsync(
-      "ffmpeg",
-      [
-        "-v",
-        "info",
-        "-i",
-        videoPath,
-        "-af",
-        "silencedetect=noise=-32dB:d=0.45",
-        "-f",
-        "null",
-        "-",
-      ],
-      { maxBuffer: 5 * 1024 * 1024 }
-    );
-    const silences: Array<{ start: number; end: number }> = [];
-    let curStart: number | null = null;
-    for (const line of stderr.split("\n")) {
-      const mStart = line.match(/silence_start:\s*([\d.]+)/);
-      if (mStart) curStart = Number(mStart[1]);
-      const mEnd = line.match(/silence_end:\s*([\d.]+)/);
-      if (mEnd) {
-        const end = Number(mEnd[1]);
-        silences.push({ start: curStart ?? Math.max(0, end - 0.5), end });
-        curStart = null;
-      }
-    }
-
-    const speechRanges: Array<{ start: number; end: number }> = [];
-    let cursor = 0;
-    for (const s of silences) {
-      if (s.start - cursor >= 1.0) {
-        speechRanges.push({ start: cursor, end: s.start });
-      }
-      cursor = Math.max(cursor, s.end);
-    }
-    if (duration - cursor >= 1.0) {
-      speechRanges.push({ start: cursor, end: duration });
-    }
-    return speechRanges;
-  } catch {
-    return [];
+    const transcript = await transcribeWithWhisper(mediaPath, duration, {
+      language,
+      onStage: (stage) => {
+        if (stage === "extracting-audio") setJob(job, 50, "extraindo o áudio");
+        else setJob(job, 60, "transcrevendo o áudio (Whisper)");
+      },
+    });
+    return { transcript, error: null };
+  } catch (err) {
+    log.error("whisper", `falha ao transcrever ${path.basename(mediaPath)}`, err);
+    return { transcript: null, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-async function detectAudioSpeechTranscript(
-  videoPath: string,
-  duration: number
-): Promise<Transcript> {
-  const speechRanges = await detectSpeechRanges(videoPath, duration);
+function setJob(job: Job, progress: number, message: string): void {
+  job.progress = progress;
+  job.message = message;
+  job.updated_at = now();
+}
 
-  if (isGeminiConfigured()) {
-    const geminiTr = await transcribeAudioWithGemini(videoPath, duration, speechRanges);
-    if (geminiTr && geminiTr.segments.length > 0) {
-      return geminiTr;
-    }
+const IN_PROGRESS = ["queued", "downloading", "transcribing"];
+
+/**
+ * Transcrição sempre vem do áudio (Whisper). As legendas do YouTube só entram
+ * como último recurso quando o Whisper não está instalado ou falhou.
+ */
+async function transcribeMedia(
+  mediaPath: string,
+  duration: number,
+  job: Job,
+  captions?: { url: string; dir: string; userId?: number }
+): Promise<{ transcript: Transcript; warning: string | null }> {
+  const w = await runWhisper(mediaPath, duration, job);
+  if (w.transcript) return { transcript: w.transcript, warning: null };
+
+  const warning = `transcrição local falhou: ${w.error}`;
+  if (captions) {
+    setJob(job, 70, "buscando legendas do YouTube");
+    const yt =
+      (await fetchYouTubeTranscript(captions.url, captions.userId)) ||
+      (await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId));
+    if (yt) return { transcript: yt, warning: `${warning} — usando legendas do YouTube` };
   }
-
-  if (speechRanges.length >= 1) {
-    const segments: TranscriptSegment[] = speechRanges.map((r, idx) => {
-      const dur = Math.max(0.5, r.end - r.start);
-      const text = `Bloco de áudio ${idx + 1} (${Math.round(dur)}s)`;
-      return {
-        start: Math.round(r.start * 100) / 100,
-        end: Math.round(r.end * 100) / 100,
-        text,
-        words: [],
-      };
-    });
-    return { language: "pt", duration, source: "audio", segments };
-  }
-
-  return { language: "pt", duration, source: "none", segments: [] };
+  return { transcript: { language: "und", duration, source: "none", segments: [] }, warning };
 }
 
 export function buildTranscriptFromPlainText(
@@ -576,7 +562,7 @@ export function buildTranscriptFromPlainText(
 ): Transcript {
   const cleaned = text.replace(/\r\n/g, "\n").trim();
   const safeDur = Math.max(10, duration || 60);
-  if (!cleaned) return { language: "pt", duration: safeDur, source: "none", segments: [] };
+  if (!cleaned) return { language: "und", duration: safeDur, source: "none", segments: [] };
 
   const lines = cleaned
     .split("\n")
@@ -643,7 +629,7 @@ export function buildTranscriptFromPlainText(
   }
 
   return {
-    language: "pt",
+    language: "und",
     duration: Math.max(safeDur, segments[segments.length - 1]?.end ?? safeDur),
     source: "manual",
     segments,
@@ -764,7 +750,7 @@ function parseSubtitleFileToTranscript(
     const base = path.basename(filePath);
     const langMatch = base.match(/\.([a-zA-Z-]+)\.(srv1|vtt)$/);
     return {
-      language: langMatch?.[1] || "pt",
+      language: langMatch?.[1] || "und",
       duration: Math.max(fallbackDuration || 0, segments[segments.length - 1].end),
       source: "youtube",
       segments,
@@ -814,7 +800,8 @@ async function downloadSubsWithYtDlp(
       if (tr && tr.segments.length > 0) return tr;
     }
     return null;
-  } catch {
+  } catch (err) {
+    log.warn("captions", "yt-dlp não conseguiu baixar legendas", lastLine((err as { stderr?: string }).stderr || "") || err);
     return null;
   }
 }
@@ -823,8 +810,10 @@ async function downloadMediaWithYtDlp(
   url: string,
   destPath: string,
   userId?: number
-): Promise<boolean> {
-  if (!(await hasYtDlp())) return false;
+): Promise<{ ok: boolean; error?: string }> {
+  if (!(await hasYtDlp())) {
+    return { ok: false, error: "yt-dlp não está instalado no servidor" };
+  }
   try {
     assertSafeExternalUrl(url);
     await execFileAsync(
@@ -843,9 +832,13 @@ async function downloadMediaWithYtDlp(
       ],
       { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }
     );
-    return fs.existsSync(destPath) && fs.statSync(destPath).size > 1024;
-  } catch {
-    return false;
+    if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) return { ok: true };
+    return { ok: false, error: "o yt-dlp terminou mas não gerou o arquivo (talvez acima de 250 MB)" };
+  } catch (err) {
+    const stderr = (err as { stderr?: string }).stderr || "";
+    const reason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
+    log.warn("download", `yt-dlp falhou para ${url}`, reason);
+    return { ok: false, error: reason };
   }
 }
 
@@ -895,7 +888,7 @@ export function addVideoUrl(
     user_id: userId,
     status: "queued",
     progress: 10,
-    message: options.save_as_draft ? "preparando rascunho para MCP" : "obtendo metadados e legendas",
+    message: "preparando o download",
     error: null,
     created_at: ts,
     updated_at: ts,
@@ -952,7 +945,7 @@ export async function addVideoFile(
     user_id: userId,
     status: "queued",
     progress: 20,
-    message: options.save_as_draft ? "preparando rascunho para MCP" : "analisando áudio do vídeo",
+    message: "preparando a transcrição",
     error: null,
     created_at: ts,
     updated_at: ts,
@@ -961,6 +954,38 @@ export async function addVideoFile(
 
   setTimeout(() => void processAnalyzeFileJob(vid, jid), 50);
   return { video_id: vid, job_id: jid };
+}
+
+async function finishAnalysis(video: Video, job: Job): Promise<void> {
+  if (video.options.save_as_draft) {
+    video.status = "draft";
+    video.analysis_engine = "pending";
+    video.error = null;
+    job.status = "done";
+    setJob(job, 100, "rascunho salvo para MCP");
+    saveStore();
+    return;
+  }
+
+  video.status = "selecting";
+  setJob(job, 85, isGeminiConfigured() ? "escolhendo cortes com Gemini AI" : "selecionando melhores trechos");
+  await generateClipsForVideo(video.id, video.options);
+
+  video.status = "ready";
+  video.error = null;
+  job.status = "done";
+  setJob(job, 100, "pronto");
+  saveStore();
+}
+
+function failAnalysis(video: Video, job: Job, err: unknown): void {
+  video.status = "failed";
+  video.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
+  job.status = "failed";
+  job.error = video.error;
+  job.updated_at = now();
+  log.error("analyze", `vídeo ${video.id} falhou`, err);
+  saveStore();
 }
 
 async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<void> {
@@ -974,9 +999,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
 
     video.status = "downloading";
     job.status = "running";
-    job.progress = 25;
-    job.message = "buscando informações e legendas";
-    job.updated_at = now();
+    setJob(job, 25, "baixando o vídeo");
 
     const url = video.source_url || "";
     const meta = await probeUrlMetadata(url, video.user_id);
@@ -993,91 +1016,41 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
       video.thumbnail_path = thumbPath;
     }
 
+    // Sem o arquivo de vídeo não há o que cortar nem renderizar: falha explícita.
     const directPath = path.join(vDir, "source.mp4");
-    const hasDownloadedMedia =
-      (await tryDownloadDirectMedia(url, directPath)) ||
-      (await downloadMediaWithYtDlp(url, directPath, video.user_id));
-
-    if (hasDownloadedMedia) {
-      const localInfo = await probeLocalMedia(directPath);
-      video.path = directPath;
-      video.has_real_media = true;
-      video.duration = localInfo.duration;
-      video.resolution = localInfo.resolution;
-      if (await extractThumbnail(directPath, thumbPath, localInfo.duration)) {
-        video.thumbnail_path = thumbPath;
-      }
-      video.status = "transcribing";
-      job.progress = 60;
-      job.message = isGeminiConfigured()
-        ? "transcrevendo áudio com Gemini"
-        : "extraindo legendas e trechos de fala";
-
-      let transcript: Transcript | null = null;
-      if (isGeminiConfigured()) {
-        const audioTr = await detectAudioSpeechTranscript(directPath, localInfo.duration);
-        if (audioTr.source === "gemini" && audioTr.segments.length > 0) {
-          transcript = audioTr;
-        }
-      }
-      if (!transcript) {
-        transcript =
-          (await fetchYouTubeTranscript(url, video.user_id)) ||
-          (await downloadSubsWithYtDlp(url, vDir, localInfo.duration, video.user_id));
-      }
-      if (!transcript) {
-        transcript = await detectAudioSpeechTranscript(directPath, localInfo.duration);
-      }
-      db.transcripts.set(videoId, transcript);
-    } else {
-      video.status = "transcribing";
-      job.progress = 60;
-      job.message = "extraindo legendas do link";
-      const ytTranscript =
-        (await fetchYouTubeTranscript(url, video.user_id)) ||
-        (await downloadSubsWithYtDlp(url, vDir, video.duration || 180, video.user_id));
-      const transcript: Transcript = ytTranscript || {
-        language: "pt",
-        duration: video.duration || 180,
-        source: "none",
-        segments: [],
-      };
-      db.transcripts.set(videoId, transcript);
+    let downloaded = await tryDownloadDirectMedia(url, directPath);
+    let downloadError: string | undefined;
+    if (!downloaded) {
+      const dl = await downloadMediaWithYtDlp(url, directPath, video.user_id);
+      downloaded = dl.ok;
+      downloadError = dl.error;
+    }
+    if (!downloaded) {
+      throw new Error(`não foi possível baixar o vídeo: ${downloadError || "erro desconhecido"}`);
     }
 
-    if (video.options.save_as_draft) {
-      video.status = "draft";
-      video.analysis_engine = "pending";
-      video.error = null;
-      job.status = "done";
-      job.progress = 100;
-      job.message = "rascunho salvo para MCP";
-      job.updated_at = now();
-      saveStore();
-      return;
+    const localInfo = await probeLocalMedia(directPath);
+    video.path = directPath;
+    video.has_real_media = true;
+    video.duration = localInfo.duration;
+    video.resolution = localInfo.resolution;
+    if (await extractThumbnail(directPath, thumbPath, localInfo.duration)) {
+      video.thumbnail_path = thumbPath;
     }
 
-    video.status = "selecting";
-    job.progress = 85;
-    job.message = isGeminiConfigured() ? "gerando cortes com Gemini AI" : "selecionando melhores trechos";
-    job.updated_at = now();
+    video.status = "transcribing";
+    setJob(job, 50, "extraindo o áudio");
+    const { transcript, warning } = await transcribeMedia(directPath, localInfo.duration, job, {
+      url,
+      dir: vDir,
+      userId: video.user_id,
+    });
+    db.transcripts.set(videoId, transcript);
+    video.warning = warning;
 
-    await generateClipsForVideo(videoId, video.options);
-
-    video.status = "ready";
-    video.error = null;
-    job.status = "done";
-    job.progress = 100;
-    job.message = "pronto";
-    job.updated_at = now();
-    saveStore();
+    await finishAnalysis(video, job);
   } catch (err) {
-    video.status = "failed";
-    video.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
-    job.status = "failed";
-    job.error = video.error;
-    job.updated_at = now();
-    saveStore();
+    failAnalysis(video, job, err);
   }
 }
 
@@ -1089,50 +1062,88 @@ async function processAnalyzeFileJob(videoId: string, jobId: string): Promise<vo
   try {
     video.status = "transcribing";
     job.status = "running";
-    job.progress = 45;
-    job.message = isGeminiConfigured()
-      ? "transcrevendo áudio com Gemini"
-      : "analisando ritmo e pausas no áudio";
-    job.updated_at = now();
+    setJob(job, 45, "extraindo o áudio");
 
-    const transcript: Transcript = video.path
-      ? await detectAudioSpeechTranscript(video.path, video.duration || 60)
-      : { language: "pt", duration: video.duration || 60, source: "none", segments: [] };
-
-    db.transcripts.set(videoId, transcript);
-
-    if (video.options.save_as_draft) {
-      video.status = "draft";
-      video.analysis_engine = "pending";
-      video.error = null;
-      job.status = "done";
-      job.progress = 100;
-      job.message = "rascunho salvo para MCP";
-      job.updated_at = now();
-      saveStore();
-      return;
+    if (!video.path || !fs.existsSync(video.path)) {
+      throw new Error("arquivo de vídeo não encontrado no servidor");
     }
+    const { transcript, warning } = await transcribeMedia(video.path, video.duration || 60, job);
+    db.transcripts.set(videoId, transcript);
+    video.warning = warning;
 
-    video.status = "selecting";
-    job.progress = 85;
-    job.message = isGeminiConfigured() ? "gerando cortes com Gemini AI" : "selecionando melhores cortes";
-    job.updated_at = now();
-
-    await generateClipsForVideo(videoId, video.options);
-
-    video.status = "ready";
-    video.error = null;
-    job.status = "done";
-    job.progress = 100;
-    job.message = "pronto";
-    job.updated_at = now();
-    saveStore();
+    await finishAnalysis(video, job);
   } catch (err) {
-    video.status = "failed";
-    video.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
+    failAnalysis(video, job, err);
+  }
+}
+
+/** Idioma aceito pelo Whisper: "auto" ou um código tipo pt, en, es (pt-BR vira pt). */
+function normalizeLanguage(raw?: string): string | undefined {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (!v || v === "auto") return undefined;
+  if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(v)) {
+    throw new Error(`idioma inválido: "${raw}" (use auto, pt, en, es...)`);
+  }
+  return v.split("-")[0];
+}
+
+/** Refaz a transcrição de um vídeo já baixado (útil para corrigir dados antigos). */
+export function startTranscription(
+  videoId: string,
+  userId: number,
+  opts: { language?: string } = {}
+): { job_id: string } {
+  const video = db.videos.get(videoId);
+  if (!video || video.user_id !== userId) throw new Error("vídeo não encontrado");
+  if (!video.path || !fs.existsSync(video.path)) {
+    throw new Error("o arquivo de vídeo não está disponível no servidor; importe o vídeo novamente");
+  }
+  if ([...IN_PROGRESS, "selecting"].includes(video.status)) {
+    throw new Error(`o vídeo ainda está sendo processado (status: ${video.status})`);
+  }
+  const language = normalizeLanguage(opts.language);
+
+  const jid = newId();
+  const ts = now();
+  db.jobs.set(jid, {
+    id: jid,
+    kind: "analyze",
+    payload: JSON.stringify({ video_id: videoId }),
+    user_id: userId,
+    status: "queued",
+    progress: 10,
+    message: "preparando a transcrição",
+    error: null,
+    created_at: ts,
+    updated_at: ts,
+  });
+  setTimeout(() => void processTranscribeJob(videoId, jid, language), 50);
+  return { job_id: jid };
+}
+
+async function processTranscribeJob(videoId: string, jobId: string, language?: string): Promise<void> {
+  const video = db.videos.get(videoId);
+  const job = db.jobs.get(jobId);
+  if (!video || !job || !video.path) return;
+
+  const previousStatus = video.status;
+  video.status = "transcribing";
+  job.status = "running";
+  setJob(job, 45, "extraindo o áudio");
+  try {
+    const w = await runWhisper(video.path, video.duration || 60, job, language);
+    if (!w.transcript) throw new Error(w.error || "falha na transcrição");
+    db.transcripts.set(videoId, w.transcript);
+    video.warning = null;
+    job.status = "done";
+    setJob(job, 100, "pronto");
+  } catch (err) {
+    video.warning = `transcrição local falhou: ${err instanceof Error ? err.message : String(err)}`;
     job.status = "failed";
-    job.error = video.error;
+    job.error = video.warning;
     job.updated_at = now();
+  } finally {
+    video.status = previousStatus; // cortes e demais dados continuam intactos
     saveStore();
   }
 }
@@ -1184,32 +1195,36 @@ export function saveManualClips(
     score?: number;
     reason?: string;
   }>,
-  engine: "gemini" | "mcp" | "heuristic" = "mcp"
+  engine: "gemini" | "mcp" | "heuristic" = "mcp",
+  opts: { append?: boolean } = {}
 ): Clip[] {
   const video = db.videos.get(videoId);
   if (!video) throw new Error("vídeo não encontrado");
+  if (IN_PROGRESS.includes(video.status)) {
+    throw new Error(`o vídeo ainda está sendo processado (status: ${video.status}); aguarde terminar`);
+  }
   if (!Array.isArray(clipsInput) || clipsInput.length === 0) {
     throw new Error("envie ao menos um corte válido");
   }
 
-  for (const [cid, c] of db.clips.entries()) {
-    if (c.video_id === videoId) db.clips.delete(cid);
-  }
-
+  // 1) Valida e monta TUDO antes de alterar qualquer dado: uma entrada inválida
+  //    não pode apagar os cortes que já existiam.
   const maxDur = Math.max(video.duration || 0, 1);
-  for (const item of clipsInput) {
+  const prepared: Clip[] = [];
+  clipsInput.forEach((item, idx) => {
     const start = Math.max(0, Number(item.start));
     const end = Math.min(maxDur, Number(item.end));
     if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 2) {
-      throw new Error("cada corte precisa ter start < end com pelo menos 2 segundos");
+      throw new Error(
+        `cada corte precisa ter start < end com pelo menos 2 segundos (corte ${idx + 1}, duração do vídeo: ${Math.round(maxDur)}s)`
+      );
     }
     const tags = Array.isArray(item.hashtags)
       ? item.hashtags.map((t) => (String(t).startsWith("#") ? String(t) : `#${t}`)).join(" ")
       : String(item.hashtags || "#cutso #shorts");
 
-    const cid = newId();
-    db.clips.set(cid, {
-      id: cid,
+    prepared.push({
+      id: newId(),
       video_id: videoId,
       title: String(item.title || "Corte selecionado").slice(0, 100),
       description: String(item.description || "").slice(0, 300),
@@ -1220,7 +1235,15 @@ export function saveManualClips(
       reason: String(item.reason || `gerado via ${engine}`).slice(0, 200),
       created_at: now(),
     });
+  });
+
+  // 2) Só agora grava. Por padrão substitui os cortes do vídeo; com append mantém os atuais.
+  if (!opts.append) {
+    for (const [cid, c] of db.clips.entries()) {
+      if (c.video_id === videoId) db.clips.delete(cid);
+    }
   }
+  for (const clip of prepared) db.clips.set(clip.id, clip);
 
   video.status = "ready";
   video.analysis_engine = engine;
@@ -1236,6 +1259,9 @@ export async function generateClipsForVideo(
 ): Promise<{ clips: Clip[]; engine: "gemini" | "heuristic" }> {
   const video = db.videos.get(videoId);
   if (!video) throw new Error("vídeo não encontrado");
+  if (IN_PROGRESS.includes(video.status)) {
+    throw new Error(`o vídeo ainda está sendo processado (status: ${video.status}); aguarde terminar`);
+  }
 
   const opts: AnalysisOptions = {
     ...video.options,
@@ -1245,7 +1271,7 @@ export async function generateClipsForVideo(
   video.options = opts;
 
   const tr: Transcript = db.transcripts.get(videoId) || {
-    language: "pt",
+    language: "und",
     duration: video.duration || 120,
     source: "none",
     segments: [],
@@ -1254,16 +1280,19 @@ export async function generateClipsForVideo(
   let found: SelectedClip[] = [];
   let engine: "gemini" | "heuristic" = "heuristic";
 
-  const canUseGemini =
-    forceEngine !== "heuristic" &&
-    isGeminiConfigured() &&
-    tr.segments.length > 0 &&
-    tr.source !== "audio";
+  if (forceEngine !== "heuristic" && isGeminiConfigured() && tr.segments.length > 0) {
+    try {
+      found = await selectClipsWithGemini(tr, video, opts);
+      engine = "gemini";
+    } catch (err) {
+      // Falha de rede/quota/JSON do Gemini não pode impedir a geração: usa a heurística.
+      log.warn("gemini", "seleção de cortes falhou; usando heurística local", err);
+      found = [];
+    }
+  }
 
-  if (canUseGemini) {
-    found = await selectClipsWithGemini(tr, video, opts);
-    engine = "gemini";
-  } else {
+  if (engine !== "gemini" || found.length === 0) {
+    engine = "heuristic";
     if (tr.segments.length > 0) {
       found = selectClips(tr, {
         min_len: opts.min_len ?? 20,
@@ -1278,7 +1307,6 @@ export async function generateClipsForVideo(
     if (found.length === 0) {
       found = buildTimeWindowCuts(video.duration || tr.duration || 120, opts);
     }
-    engine = "heuristic";
   }
 
   const saved = saveManualClips(videoId, found, engine);
@@ -1298,6 +1326,30 @@ export function startRender(
 ): { render_id: string; job_id: string } {
   const clip = db.clips.get(clipId);
   if (!clip) throw new Error("corte não existe");
+
+  // Sem o vídeo original não existe render de verdade (antes gerava imagem estática silenciosa).
+  const source = db.videos.get(clip.video_id);
+  if (!source || !source.has_real_media || !source.path || !fs.existsSync(source.path)) {
+    throw new Error(
+      "o vídeo original não está disponível no servidor (download falhou ou arquivo removido); importe o vídeo novamente antes de renderizar"
+    );
+  }
+  if (options.mode !== undefined && options.mode !== null && !["fill", "blur"].includes(String(options.mode))) {
+    throw new Error(`mode inválido: "${String(options.mode)}" (use fill ou blur)`);
+  }
+  if (
+    options.caption_style !== undefined &&
+    options.caption_style !== null &&
+    !["yellow", "white", "violet"].includes(String(options.caption_style))
+  ) {
+    throw new Error(`caption_style inválido: "${String(options.caption_style)}" (use yellow, white ou violet)`);
+  }
+  if (options.crop_x !== undefined && options.crop_x !== null) {
+    const cx = Number(options.crop_x);
+    if (!Number.isFinite(cx) || cx < 0 || cx > 1) {
+      throw new Error("crop_x precisa estar entre 0.0 e 1.0");
+    }
+  }
   const dur = clip.end - clip.start;
   const maxSeconds =
     options.max_seconds === null ? null : Number(options.max_seconds ?? MAX_REEL_SECONDS);
@@ -1365,15 +1417,15 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       max_seconds?: number | null;
     };
     const transcript = db.transcripts.get(clip.video_id) || {
-      language: "pt",
+      language: "und",
       duration: video.duration || 60,
       source: "none",
       segments: [],
     };
 
+    if (!video.path) throw new Error("vídeo original não disponível");
     const info = await renderClip({
       videoPath: video.path,
-      thumbnailPath: video.thumbnail_path,
       transcript,
       start: clip.start,
       end: clip.end,
@@ -1397,6 +1449,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
     job.updated_at = now();
     saveStore();
   } catch (err) {
+    log.error("render", `render ${renderId} falhou`, err);
     r.status = "failed";
     r.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao renderizar";
     job.status = "failed";
@@ -1435,6 +1488,7 @@ export function startScheduler(): void {
           post.result = JSON.stringify(res);
           post.error = null;
         } catch (err) {
+          log.error("scheduler", `post ${post.id} falhou`, err);
           post.status = "failed";
           post.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao publicar";
         }

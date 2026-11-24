@@ -131,7 +131,7 @@ const MCP_TOOLS = [
   {
     name: "list_drafts",
     description:
-      "Lista todos os vídeos salvos como rascunho (status='draft') aguardando seleção de clipes via IA/MCP, incluindo suas configurações de duração, foco e estilo.",
+      "Lista os vídeos salvos como rascunho (save_as_draft). Inclui os que ainda estão sendo baixados/transcritos (campo status; só use ready_for_clips=true para gerar ou salvar cortes), com configurações de duração, foco e estilo.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -140,11 +140,15 @@ const MCP_TOOLS = [
   },
   {
     name: "list_videos",
-    description: "Lista os vídeos do workspace (opcionalmente filtrando por status: draft, ready, failed).",
+    description:
+      "Lista os vídeos do workspace (opcionalmente filtrando por status: queued, downloading, transcribing, selecting, draft, ready, failed).",
     inputSchema: {
       type: "object",
       properties: {
-        status: { type: "string", description: "Filtro opcional de status (draft, ready, failed)." },
+        status: {
+          type: "string",
+          description: "Filtro opcional de status (queued, downloading, transcribing, selecting, draft, ready, failed).",
+        },
       },
       additionalProperties: false,
     },
@@ -152,7 +156,7 @@ const MCP_TOOLS = [
   {
     name: "get_video_config_and_transcript",
     description:
-      "Obtém metadados do vídeo, todas as configurações escolhidas pelo usuário (trim_start, trim_end, focus, custom_prompt, min_len, max_len, mode, caption_style) e a transcrição completa com timestamps.",
+      "Obtém metadados do vídeo, todas as configurações escolhidas pelo usuário (trim_start, trim_end, focus, custom_prompt, min_len, max_len, mode, caption_style) e a transcrição completa com timestamps. A transcrição vem do áudio (faster-whisper local); transcript.source indica a origem (whisper, youtube, manual ou none) e warning explica falhas.",
     inputSchema: {
       type: "object",
       properties: {
@@ -183,11 +187,15 @@ const MCP_TOOLS = [
   {
     name: "save_ai_clips",
     description:
-      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'.",
+      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'. ATENÇÃO: por padrão SUBSTITUI todos os cortes existentes do vídeo; use append=true para manter os atuais. Se qualquer corte for inválido nada é alterado.",
     inputSchema: {
       type: "object",
       properties: {
         video_id: { type: "string", description: "ID do vídeo/rascunho." },
+        append: {
+          type: "boolean",
+          description: "Se true, adiciona aos cortes existentes em vez de substituí-los (padrão: false).",
+        },
         clips: {
           type: "array",
           minItems: 1,
@@ -213,7 +221,7 @@ const MCP_TOOLS = [
   {
     name: "generate_clips_with_ai",
     description:
-      "Dispara a geração automática de cortes para um vídeo/rascunho usando a API Gemini configurada no servidor (GEMINI_API_KEY) ou o motor heurístico caso a chave não esteja definida.",
+      "Dispara a geração automática de cortes para um vídeo/rascunho a partir da transcrição existente, usando a API Gemini (GEMINI_API_KEY) para escolher os trechos ou, se a chave não existir ou falhar, o motor heurístico local. A transcrição em si é feita localmente pelo Whisper, não pelo Gemini. Substitui os cortes atuais.",
     inputSchema: {
       type: "object",
       properties: {
@@ -223,6 +231,23 @@ const MCP_TOOLS = [
         min_len: { type: "number" },
         max_len: { type: "number" },
         max_clips: { type: "number" },
+      },
+      required: ["video_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "transcribe_video",
+    description:
+      "Refaz a transcrição do áudio de um vídeo já baixado usando faster-whisper (local, com tempo por palavra). Roda em segundo plano: acompanhe por list_videos (status 'transcribing') e depois leia get_video_config_and_transcript. Não altera os cortes existentes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string", description: "ID do vídeo ou rascunho." },
+        language: {
+          type: "string",
+          description: "Idioma do áudio: 'auto' (padrão, detecta sozinho) ou um código como pt, en, es.",
+        },
       },
       required: ["video_id"],
       additionalProperties: false,
@@ -332,19 +357,32 @@ async function executeMcpTool(
 
   switch (name) {
     case "list_drafts": {
+      // Inclui rascunhos ainda em processamento, para não "sumirem" logo após add_video_url.
+      const pending = ["queued", "downloading", "transcribing"];
       const drafts = [...db.videos.values()]
-        .filter((v) => v.user_id === uid && v.status === "draft")
+        .filter(
+          (v) =>
+            v.user_id === uid &&
+            (v.status === "draft" || (v.options?.save_as_draft === true && pending.includes(v.status)))
+        )
         .sort((a, b) => b.created_at - a.created_at)
-        .map((v) => ({
-          video_id: v.id,
-          title: v.title,
-          author: v.author,
-          duration: v.duration,
-          has_real_media: v.has_real_media,
-          has_transcript: (db.transcripts.get(v.id)?.segments.length ?? 0) > 0,
-          options: v.options,
-          created_at: v.created_at,
-        }));
+        .map((v) => {
+          const tr = db.transcripts.get(v.id);
+          return {
+            video_id: v.id,
+            title: v.title,
+            author: v.author,
+            duration: v.duration,
+            status: v.status,
+            ready_for_clips: v.status === "draft",
+            has_real_media: v.has_real_media,
+            has_transcript: (tr?.segments.length ?? 0) > 0,
+            transcript_source: tr?.source ?? "none",
+            warning: v.warning ?? null,
+            options: v.options,
+            created_at: v.created_at,
+          };
+        });
       return {
         count: drafts.length,
         gemini_api_configured: isGeminiConfigured(),
@@ -374,7 +412,7 @@ async function executeMcpTool(
     case "get_video_config_and_transcript": {
       const v = requireOwnedVideo(String(args.video_id || ""));
       const tr = db.transcripts.get(v.id) || {
-        language: "pt",
+        language: "und",
         duration: v.duration || 0,
         source: "none",
         segments: [],
@@ -388,6 +426,8 @@ async function executeMcpTool(
         resolution: v.resolution,
         status: v.status,
         has_real_media: v.has_real_media,
+        error: v.error,
+        warning: v.warning ?? null,
         options: v.options,
         gemini_api_configured: isGeminiConfigured(),
         transcript: {
@@ -416,7 +456,7 @@ async function executeMcpTool(
         max_len: typeof args.max_len === "number" ? args.max_len : 89,
       };
       const added = services.addVideoUrl(url, uid, opts, meta);
-      return { ...added, metadata: meta, status: opts.save_as_draft ? "queued->draft" : "queued" };
+      return { ...added, metadata: meta, status: "queued" };
     }
 
     case "save_ai_clips": {
@@ -433,7 +473,8 @@ async function executeMcpTool(
           score?: number;
           reason?: string;
         }>,
-        "mcp"
+        "mcp",
+        { append: args.append === true }
       );
       return {
         ok: true,
@@ -464,6 +505,14 @@ async function executeMcpTool(
       };
     }
 
+    case "transcribe_video": {
+      const v = requireOwnedVideo(String(args.video_id || ""));
+      const started = services.startTranscription(v.id, uid, {
+        language: typeof args.language === "string" ? args.language : undefined,
+      });
+      return { ok: true, video_id: v.id, job_id: started.job_id, status: "transcribing" };
+    }
+
     case "list_clips": {
       const v = requireOwnedVideo(String(args.video_id || ""));
       return { video_id: v.id, clips: services.listClips(v.id) };
@@ -475,6 +524,10 @@ async function executeMcpTool(
       const end = args.end !== undefined ? Number(args.end) : c.end;
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
         throw new Error("fim precisa ser maior que o início");
+      }
+      const vid = requireOwnedVideo(c.video_id);
+      if (start < 0 || (vid.duration && end > vid.duration + 0.5)) {
+        throw new Error(`os tempos precisam estar dentro do vídeo (0 a ${Math.round(vid.duration || 0)}s)`);
       }
       if (typeof args.title === "string") c.title = args.title;
       if (typeof args.description === "string") c.description = args.description;
@@ -535,6 +588,9 @@ async function executeMcpTool(
       if (r.status !== "completed") throw new Error("renderize o corte antes de agendar");
       const acc = db.accounts.get(String(args.account_id || ""));
       if (!acc || acc.user_id !== uid) throw new Error("conta não encontrada");
+      if (args.scheduled_at !== undefined && !Number.isFinite(Number(args.scheduled_at))) {
+        throw new Error("scheduled_at precisa ser um timestamp Unix em segundos");
+      }
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
       const pid = newId();
       db.posts.set(pid, {

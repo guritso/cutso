@@ -1,37 +1,41 @@
-FROM node:22-slim
+# Cutso — Node (servidor) + ffmpeg + yt-dlp + faster-whisper (transcrição local em CPU)
+FROM node:22-bookworm-slim
 
-# Install ffmpeg (with libass for subtitle burn-in), fonts, curl, CA certs, and python3 (for yt-dlp)
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates curl python3 \
- && curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp \
- && chmod a+rx /usr/local/bin/yt-dlp \
- && yt-dlp --version \
- && rm -rf /var/lib/apt/lists/*
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ffmpeg \
+      python3 python3-pip python3-venv \
+      fonts-dejavu-core \
+      ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python isolado: faster-whisper (transcrição) e yt-dlp (download de links).
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
+ && /opt/venv/bin/pip install --no-cache-dir faster-whisper yt-dlp
+ENV PATH="/opt/venv/bin:${PATH}"
+
+# O modelo vai dentro da imagem: a primeira transcrição não precisa baixar nada.
+ARG WHISPER_MODEL=small
+ENV CUTSO_WHISPER_MODEL=${WHISPER_MODEL} \
+    CUTSO_WHISPER_DIR=/opt/whisper-models
+RUN python3 -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL}', device='cpu', compute_type='int8', download_root='/opt/whisper-models')"
 
 WORKDIR /app
-
-# Install Node.js dependencies
-COPY package*.json ./
+COPY package.json bun.lock* ./
 RUN npm install --no-audit --no-fund
 
-# Copy application source
-COPY tsconfig.json server.ts ./
-COPY src ./src
-COPY public ./public
-
-# Type-check during image build
+COPY . .
 RUN npm run build
 
-# Default runtime paths (non-secret; configure secrets via Dokploy / .env)
-ENV CUTSO_DATA=/data \
-    PORT=3000 \
-    NODE_ENV=production
-
+ENV NODE_ENV=production \
+    CUTSO_DATA=/data \
+    PORT=3000
 VOLUME /data
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000/api/config').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:3000/api/config || exit 1
 
-# Single process: Express serves the web UI, REST API, render/scheduler workers, and /mcp
-CMD ["npm", "run", "start"]
+CMD ["node_modules/.bin/tsx", "server.ts"]

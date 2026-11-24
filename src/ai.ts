@@ -1,14 +1,20 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { GoogleGenAI, Type } from "@google/genai";
 import { MAX_REEL_SECONDS } from "./config.js";
 import type { SelectedClip } from "./select.js";
-import type { AnalysisOptions, Transcript, TranscriptSegment } from "./store.js";
+import type { AnalysisOptions, Transcript } from "./store.js";
 
-const execFileAsync = promisify(execFile);
+// A transcrição é feita localmente (faster-whisper, ver transcribe.ts).
+// O Gemini é usado SOMENTE para escolher e titular os cortes a partir do texto.
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
+
+function languageName(code: string | undefined): string {
+  if (!code || code === "und") return "o mesmo idioma da transcrição";
+  try {
+    return new Intl.DisplayNames(["pt-BR"], { type: "language" }).of(code) || code;
+  } catch {
+    return code;
+  }
+}
 
 const FOCUS_LABELS: Record<string, string> = {
   viral: "ganchos curtos, perguntas diretas, frases de impacto e alta retenção",
@@ -34,131 +40,6 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
-}
-
-function splitSentences(text: string): string[] {
-  const cleaned = text.replace(/\s+/g, " ").trim();
-  if (!cleaned) return [];
-  const raw = cleaned.match(/[^.!?…]+[.!?…]?/g) ?? [cleaned];
-  const out: string[] = [];
-  for (const s of raw) {
-    const t = s.trim();
-    if (!t) continue;
-    if (out.length > 0 && t.split(/\s+/).length < 3) {
-      out[out.length - 1] = `${out[out.length - 1]} ${t}`;
-    } else {
-      out.push(t);
-    }
-  }
-  return out;
-}
-
-export async function transcribeAudioWithGemini(
-  videoPath: string,
-  duration: number,
-  speechRanges: Array<{ start: number; end: number }>
-): Promise<Transcript | null> {
-  const ai = getGeminiClient();
-  if (!ai) return null;
-
-  const tmpAudio = path.join(os.tmpdir(), `cutso-tr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp3`);
-  try {
-    // Cap extracted audio sample at 20 minutes to keep inline payload compact
-    const analyzeDur = Math.min(Math.max(duration, 1), 1200);
-    await execFileAsync("ffmpeg", [
-      "-y",
-      "-v",
-      "error",
-      "-t",
-      analyzeDur.toFixed(2),
-      "-i",
-      videoPath,
-      "-vn",
-      "-ac",
-      "1",
-      "-ar",
-      "16000",
-      "-b:a",
-      "24k",
-      tmpAudio,
-    ]);
-    if (!fs.existsSync(tmpAudio)) return null;
-    const stat = fs.statSync(tmpAudio);
-    if (stat.size < 200 || stat.size > 18 * 1024 * 1024) return null;
-
-    const base64Audio = fs.readFileSync(tmpAudio).toString("base64");
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-transcribe",
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: "audio/mp3",
-              data: base64Audio,
-            },
-          },
-          { text: "Transcribe this audio accurately with punctuation." },
-        ],
-      },
-    });
-
-    const rawText = (response.text ?? "").trim();
-    if (!rawText) return null;
-
-    const sentences = splitSentences(rawText);
-    if (sentences.length === 0) return null;
-
-    const activeRanges =
-      speechRanges.length > 0
-        ? speechRanges
-        : [{ start: 0, end: Math.max(duration, 5) }];
-    const totalSpeechDur = activeRanges.reduce((acc, r) => acc + Math.max(0.2, r.end - r.start), 0);
-    const totalChars = sentences.reduce((acc, s) => acc + s.length, 0) || 1;
-
-    // Helper to map [0..totalSpeechDur] offset onto active speech windows
-    const mapSpeechTime = (offset: number): number => {
-      let rem = Math.max(0, Math.min(offset, totalSpeechDur));
-      for (const r of activeRanges) {
-        const len = Math.max(0.2, r.end - r.start);
-        if (rem <= len) return r.start + rem;
-        rem -= len;
-      }
-      return activeRanges[activeRanges.length - 1].end;
-    };
-
-    const segments: TranscriptSegment[] = [];
-    let charCursor = 0;
-    for (const s of sentences) {
-      const startOff = (charCursor / totalChars) * totalSpeechDur;
-      charCursor += s.length;
-      const endOff = (charCursor / totalChars) * totalSpeechDur;
-      const start = Math.round(mapSpeechTime(startOff) * 100) / 100;
-      const end = Math.max(start + 0.4, Math.round(mapSpeechTime(endOff) * 100) / 100);
-      const wordsArr = s.split(/\s+/).filter(Boolean);
-      const wDur = (end - start) / Math.max(wordsArr.length, 1);
-      segments.push({
-        start,
-        end,
-        text: s,
-        words: wordsArr.map((w, idx) => ({
-          w,
-          start: start + idx * wDur,
-          end: start + (idx + 1) * wDur,
-        })),
-      });
-    }
-
-    return {
-      language: "pt",
-      duration: Math.max(duration, segments[segments.length - 1]?.end ?? duration),
-      source: "gemini",
-      segments,
-    };
-  } catch {
-    return null;
-  } finally {
-    fs.rmSync(tmpAudio, { force: true });
-  }
 }
 
 export async function selectClipsWithGemini(
@@ -204,7 +85,7 @@ export async function selectClipsWithGemini(
     `- Os cortes não podem se sobrepor significativamente entre si.`,
     `- Foco editorial: ${focusDesc}.`,
     customPrompt ? `- Instrução personalizada do usuário: ${customPrompt}` : "",
-    `- Escreva título, descrição e motivo em português do Brasil (pt-BR), com gancho forte e título curto (até 70 caracteres).`,
+    `- Escreva título, descrição e motivo no idioma da transcrição (${languageName(transcript.language)}), com gancho forte e título curto (até 70 caracteres).`,
     `- Inclua de 3 a 5 hashtags relevantes no campo hashtags.`,
     `- Atribua uma nota (score) realista de 1.0 a 10.0.`,
     ``,
@@ -215,7 +96,7 @@ export async function selectClipsWithGemini(
     .join("\n");
 
   const response = await ai.models.generateContent({
-    model: "gemini-4-hydrogen",
+    model: GEMINI_MODEL,
     contents: prompt,
     config: {
       systemInstruction:
@@ -229,8 +110,8 @@ export async function selectClipsWithGemini(
             start: { type: Type.NUMBER, description: "Início do corte em segundos." },
             end: { type: Type.NUMBER, description: "Fim do corte em segundos." },
             score: { type: Type.NUMBER, description: "Nota de potencial viral de 0 a 10." },
-            title: { type: Type.STRING, description: "Título curto e atrativo em pt-BR." },
-            description: { type: Type.STRING, description: "Legenda pronta para publicação em pt-BR." },
+            title: { type: Type.STRING, description: "Título curto e atrativo no idioma da transcrição." },
+            description: { type: Type.STRING, description: "Legenda pronta para publicação no idioma da transcrição." },
             hashtags: {
               type: Type.ARRAY,
               items: { type: Type.STRING },

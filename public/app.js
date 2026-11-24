@@ -1,3 +1,21 @@
+// i18n.js é carregado antes; se faltar, o site continua funcionando em português.
+const I18N = window.CutsoI18n || { tr: (x) => x, locale: () => "pt-BR" };
+const STATUS_LABELS = {
+  queued: "Na fila",
+  downloading: "Baixando",
+  transcribing: "Transcrevendo",
+  selecting: "Selecionando cortes",
+  processing: "Processando",
+  ready: "Pronto",
+  failed: "Falhou",
+  draft: "Rascunho MCP",
+  completed: "Concluído",
+  scheduled: "Agendado",
+  publishing: "Publicando",
+  published: "Publicado",
+};
+const statusText = (st) => STATUS_LABELS[st] || st || "";
+
 const $ = (s, r = document) => r.querySelector(s);
 const app = $("#app");
 const sidebar = $("#sidebar");
@@ -39,7 +57,7 @@ const fmt = (s) => {
 
 function fmtDate(ts) {
   if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleString("pt-BR");
+  return new Date(ts * 1000).toLocaleString(I18N.locale());
 }
 
 function toast(m) {
@@ -432,7 +450,7 @@ async function viewHome() {
               ? "Rascunho MCP"
               : v.status === "failed"
                 ? "Falhou"
-                : v.message || v.status;
+                : v.message || statusText(v.status);
         return `
           <a class="project-card" href="#/v/${v.id}">
             <div class="thumb-wrap">
@@ -688,6 +706,10 @@ function viewConfigure() {
             <strong class="num" id="sumMin">${analyzedMin} min</strong>
           </div>
           <div class="summary-kv">
+            <span class="mut">Transcrição</span>
+            <strong>${CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "Indisponível (instale faster-whisper)"}</strong>
+          </div>
+          <div class="summary-kv">
             <span class="mut">Motor na web</span>
             <strong>${CFG.gemini_configured ? "Gemini AI ativo" : "Rascunho MCP / Heurística"}</strong>
           </div>
@@ -882,7 +904,7 @@ async function viewVideo(id) {
             ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
             <span aria-hidden="true">·</span>
             <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "warn"}">${
-              isDraft ? "Rascunho MCP" : esc(v.status)
+              esc(statusText(v.status))
             }</span>
             ${v.status === "ready" ? `<span aria-hidden="true">·</span><span>${esc(engineLabel)}</span>` : ""}
           </div>
@@ -910,17 +932,18 @@ async function viewVideo(id) {
       ${
         !v.has_real_media && v.status === "ready"
           ? `<div class="mut" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
-               Link externo analisado (metadados e legendas). O render gera um MP4 9:16 com a capa e legendas; para recortar o vídeo original quadro a quadro, envie o arquivo MP4/MOV.
+               O arquivo de vídeo original não está disponível no servidor, então os cortes não podem ser renderizados. Importe o vídeo novamente (link ou arquivo MP4/MOV).
              </div>`
           : ""
       }
       ${isProcessing ? `<div class="bar" style="margin-top:12px"><i style="width:60%"></i></div><div class="mut" style="margin-top:6px">Analisando vídeo e preparando transcrição...</div>` : ""}
       ${v.status === "failed" ? `<div class="err">${esc(v.error)}</div>` : ""}
+      ${v.warning ? `<div class="mut" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">Aviso: <span>${esc(v.warning)}</span></div>` : ""}
     </div>
 
     <details class="card" style="margin-bottom:18px" ${tr.segments?.length ? "" : "open"}>
       <summary style="cursor:pointer;font-weight:600">
-        Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(tr.source || "nenhuma")})
+        Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(tr.source && tr.source !== "none" ? tr.source : "nenhuma")}${tr.language && tr.language !== "und" ? ` · idioma: ${esc(tr.language)}` : ""})
       </summary>
       <div style="margin-top:12px">
         ${
@@ -931,12 +954,12 @@ async function viewVideo(id) {
                   .map(
                     (s) => `<div class="transcript-row">
                       <span class="mono mut">${fmt(s.start)}</span>
-                      <span>${esc(s.text)}</span>
+                      <span data-no-i18n>${esc(s.text)}</span>
                     </div>`
                   )
                   .join("")}
                </div>`
-            : `<div class="mut" style="margin-bottom:8px">Nenhuma legenda automática foi encontrada neste vídeo. Você pode colar uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salvar.</div>`
+            : `<div class="mut" style="margin-bottom:8px">Este vídeo ainda não tem transcrição. Use "Transcrever novamente (Whisper)" ou cole uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salve.</div>`
         }
         <label class="field-label">Editar ou colar transcrição</label>
         <textarea class="field" id="trEdit" rows="3" placeholder="[00:05] Frase inicial do vídeo...">${esc(
@@ -944,6 +967,7 @@ async function viewVideo(id) {
         )}</textarea>
         <div class="row" style="margin-top:8px">
           <button class="btn ghost sm" id="saveTr">Salvar transcrição</button>
+          <button class="btn ghost sm" id="reTr" ${v.has_real_media && !isProcessing ? "" : "disabled"}>Transcrever novamente (Whisper)</button>
         </div>
       </div>
     </details>
@@ -990,6 +1014,19 @@ async function viewVideo(id) {
       toast(e.message);
       btn.disabled = false;
       btn.textContent = isDraft ? "Gerar agora na web" : "Reanalisar";
+    }
+  };
+
+  $("#reTr").onclick = async () => {
+    const btn = $("#reTr");
+    btn.disabled = true;
+    try {
+      await api(`/videos/${id}/transcribe`, { method: "POST", body: {} });
+      toast("Transcrição iniciada");
+      viewVideo(id);
+    } catch (e) {
+      toast(e.message);
+      btn.disabled = false;
     }
   };
 
@@ -1148,7 +1185,7 @@ function wireClip(c, v, maxReel) {
           (r) => `
           <div style="border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg-elev)">
             <div class="row" style="justify-content:space-between;margin-bottom:8px">
-              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}">${esc(r.status)}</span>
+              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}">${esc(statusText(r.status))}</span>
               ${
                 r.status === "completed"
                   ? `<span class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>`
@@ -1243,7 +1280,7 @@ async function viewExports() {
           <div>
             <div class="project-title">${esc(r.clip_title || "Corte")}</div>
             <div class="meta-line" style="margin-top:4px">
-              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}">${esc(r.status)}</span>
+              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}">${esc(statusText(r.status))}</span>
               ${r.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(r.duration)}</span>` : ""}
               ${r.size ? `<span aria-hidden="true">·</span><span class="num">${(r.size / 1e6).toFixed(1)} MB</span>` : ""}
             </div>
@@ -1398,7 +1435,7 @@ async function viewAccounts() {
           ${
             p.id === "postiz" || p.id === "webhook"
               ? `<label class="field-label">Rede</label>
-               <select class="field" id="nw">${p.networks.map((n) => `<option>${esc(n)}</option>`).join("")}</select>`
+               <select class="field" id="nw">${p.networks.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select>`
               : ""
           }
           <div class="err" id="er"></div>
@@ -1454,9 +1491,9 @@ async function viewPosts() {
                 <div class="meta-line" style="margin-top:4px">
                   <span>${esc(p.provider)}</span>
                   <span aria-hidden="true">·</span>
-                  <span class="num">${new Date(p.scheduled_at * 1000).toLocaleString("pt-BR")}</span>
+                  <span class="num">${new Date(p.scheduled_at * 1000).toLocaleString(I18N.locale())}</span>
                   <span aria-hidden="true">·</span>
-                  <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(p.status)}</span>
+                  <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(statusText(p.status))}</span>
                 </div>
                 ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
                 ${p.result ? `<div class="mut" style="margin-top:4px">${esc(JSON.parse(p.result).url || JSON.parse(p.result).note || "")}</div>` : ""}
@@ -1494,7 +1531,7 @@ async function viewSettings(freshToken = null) {
         cutso: {
           url: mcpUrl,
           headers: {
-            Authorization: `Bearer ${freshToken?.token || "SEU_TOKEN_MCP_AQUI"}`,
+            Authorization: `Bearer ${freshToken?.token || I18N.tr("SEU_TOKEN_MCP_AQUI")}`,
           },
         },
       },
@@ -1587,9 +1624,9 @@ async function viewSettings(freshToken = null) {
         <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
 
         <details style="margin-top:14px">
-          <summary style="cursor:pointer;font-weight:600">Ferramentas disponíveis no MCP (12)</summary>
+          <summary style="cursor:pointer;font-weight:600">Ferramentas disponíveis no MCP (13)</summary>
           <div class="mut" style="margin-top:8px;line-height:1.8">
-            <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>.
+            <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>.
           </div>
         </details>
       </div>
@@ -1618,12 +1655,19 @@ async function viewSettings(freshToken = null) {
       </div>
 
       <div class="card">
-        <h2 style="margin-bottom:6px">Motor de IA integrado (Gemini)</h2>
+        <h2 style="margin-bottom:6px">Transcrição e seleção de cortes</h2>
+        <p class="mut" style="margin:0 0 8px">
+          Transcrição do áudio: <strong>${
+            CFG.whisper_available
+              ? `Whisper local ativo (modelo ${esc(CFG.whisper_model || "small")}) — sem API externa.`
+              : "faster-whisper não está instalado no servidor — instale-o (veja o README) para transcrever o áudio."
+          }</strong>
+        </p>
         <p class="mut" style="margin:0">
-          Estado no servidor: <strong>${
+          Seleção de cortes: <strong>${
             mcp.gemini_configured
-              ? "Ativo — geração de cortes e transcrição de áudio via Gemini prontas na web e no MCP."
-              : "Chave não configurada no servidor — defina GEMINI_API_KEY em Settings > Secrets (ou no .env local), ou envie os vídeos como rascunho para sua IA gerar via MCP."
+              ? "Gemini AI ativo (usado só para escolher e titular os cortes)."
+              : "Heurística local — defina GEMINI_API_KEY no servidor para usar o Gemini, ou envie os vídeos como rascunho para sua IA gerar via MCP."
           }</strong>
         </p>
       </div>

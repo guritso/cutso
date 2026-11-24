@@ -3,6 +3,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { MAX_REEL_SECONDS } from "./config.js";
+import { lastLine } from "./log.js";
 import type { Transcript, TranscriptWord } from "./store.js";
 
 const execFileAsync = promisify(execFile);
@@ -114,8 +115,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 }
 
 export async function renderClip(params: {
-  videoPath: string | null;
-  thumbnailPath: string | null;
+  videoPath: string;
   transcript: Transcript;
   start: number;
   end: number;
@@ -159,12 +159,17 @@ export async function renderClip(params: {
   const cx = Math.min(Math.max(params.cropX ?? 0.5, 0.0), 1.0);
   const mode = params.mode ?? "fill";
 
-  if (params.videoPath && fs.existsSync(params.videoPath)) {
-    const vf =
-      mode === "blur"
-        ? `[0:v]split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=${W}:${H}:flags=bilinear[bg];[b]scale=${W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${subFilter},format=yuv420p[v]`
-        : `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-${W})*${cx}:(ih-${H})/2${subFilter},format=yuv420p[v]`;
+  // Nunca gera "render de mentira": sem o vídeo original, falha com erro claro.
+  if (!params.videoPath || !fs.existsSync(params.videoPath)) {
+    throw new Error("vídeo original não disponível no servidor; importe o vídeo novamente");
+  }
 
+  const vf =
+    mode === "blur"
+      ? `[0:v]split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=${W}:${H}:flags=bilinear[bg];[b]scale=${W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${subFilter},format=yuv420p[v]`
+      : `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-${W})*${cx}:(ih-${H})/2${subFilter},format=yuv420p[v]`;
+
+  try {
     await execFileAsync(
       "ffmpeg",
       [
@@ -201,85 +206,9 @@ export async function renderClip(params: {
       ],
       { cwd: workDir, maxBuffer: 10 * 1024 * 1024 }
     );
-  } else if (params.thumbnailPath && fs.existsSync(params.thumbnailPath)) {
-    const vf =
-      `[0:v]split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=${W}:${H}:flags=bilinear[bg];` +
-      `[b]scale=${W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${subFilter},format=yuv420p[v]`;
-
-    await execFileAsync(
-      "ffmpeg",
-      [
-        "-y",
-        "-v",
-        "error",
-        "-loop",
-        "1",
-        "-i",
-        params.thumbnailPath,
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=channel_layout=stereo:sample_rate=44100",
-        "-t",
-        Math.min(dur, 30).toFixed(3),
-        "-filter_complex",
-        vf,
-        "-map",
-        "[v]",
-        "-map",
-        "1:a",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-tune",
-        "stillimage",
-        "-crf",
-        "24",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "96k",
-        "-shortest",
-        "-movflags",
-        "+faststart",
-        params.outPath,
-      ],
-      { cwd: workDir, maxBuffer: 10 * 1024 * 1024 }
-    );
-  } else {
-    const vf = `color=c=#111118:s=${W}x${H}:d=${Math.min(dur, 15).toFixed(2)}${subFilter ? subFilter.slice(1) ? `,${subFilter.slice(1)}` : "" : ""},format=yuv420p`;
-    await execFileAsync(
-      "ffmpeg",
-      [
-        "-y",
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        `color=c=#111118:s=${W}x${H}:r=24`,
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=channel_layout=stereo:sample_rate=44100",
-        "-t",
-        Math.min(dur, 15).toFixed(3),
-        "-vf",
-        `${useCaptions ? `ass=${assName},` : ""}format=yuv420p`,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-c:a",
-        "aac",
-        "-shortest",
-        "-movflags",
-        "+faststart",
-        params.outPath,
-      ],
-      { cwd: workDir, maxBuffer: 10 * 1024 * 1024 }
-    );
+  } catch (err) {
+    const reason = lastLine((err as { stderr?: string }).stderr || "") || (err as Error).message.slice(0, 200);
+    throw new Error(`ffmpeg falhou: ${reason}`);
   }
 
   const stat = fs.statSync(params.outPath);

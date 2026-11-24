@@ -5,7 +5,7 @@ import cookieParser from "cookie-parser";
 import multer from "multer";
 import * as auth from "./src/auth.js";
 import { isGeminiConfigured } from "./src/ai.js";
-import { MAX_REEL_SECONDS, PORT, PUBLIC_URL, UPLOADS_DIR, ensureDirs } from "./src/config.js";
+import { MAX_REEL_SECONDS, PORT, PUBLIC_URL, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
 import {
   createMcpToken,
@@ -23,6 +23,7 @@ import {
 } from "./src/oauth.js";
 import { describeProviders, getProvider } from "./src/providers.js";
 import * as services from "./src/services.js";
+import { hasWhisper, whisperInfo } from "./src/transcribe.js";
 import { db, loadStore, newId, now, saveStore, type Clip, type Render, type Video } from "./src/store.js";
 
 ensureDirs();
@@ -147,11 +148,13 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
 
 // ---------- auth ----------
 
-app.get("/api/config", (_req, res) => {
+app.get("/api/config", async (_req, res) => {
   res.json({
     registration_open: auth.registrationOpen(),
     max_reel_seconds: MAX_REEL_SECONDS,
     gemini_configured: isGeminiConfigured(),
+    whisper_available: await hasWhisper(),
+    whisper_model: whisperInfo().model,
   });
 });
 
@@ -296,7 +299,17 @@ app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) =>
 
 app.get("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
-  res.json(db.transcripts.get(v.id) || { language: "pt", duration: v.duration || 0, source: "none", segments: [] });
+  res.json(db.transcripts.get(v.id) || { language: "und", duration: v.duration || 0, source: "none", segments: [] });
+});
+
+app.post("/api/videos/:videoId/transcribe", currentUser, (req: AuthedRequest, res) => {
+  const v = ownVideo(String(req.params.videoId), req.uid!);
+  try {
+    const language = typeof req.body?.language === "string" ? req.body.language : undefined;
+    res.json(services.startTranscription(v.id, req.uid!, { language }));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao transcrever" });
+  }
 });
 
 app.put("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
@@ -343,6 +356,12 @@ app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   }
   db.videos.delete(v.id);
   db.transcripts.delete(v.id);
+  // Remove também o vídeo baixado, a miniatura e as legendas do disco.
+  const videosRoot = path.resolve(VIDEOS_DIR);
+  const videoDir = path.resolve(videosRoot, v.id);
+  if (videoDir.startsWith(videosRoot + path.sep)) {
+    fs.rmSync(videoDir, { recursive: true, force: true });
+  }
   saveStore();
   res.json({ ok: true });
 });
@@ -354,8 +373,13 @@ app.patch("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
   const body = req.body || {};
   const start = body.start !== undefined ? Number(body.start) : c.start;
   const end = body.end !== undefined ? Number(body.end) : c.end;
-  if (end <= start) {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     res.status(400).json({ detail: "o fim precisa ser maior que o início" });
+    return;
+  }
+  const clipVideo = db.videos.get(c.video_id);
+  if (start < 0 || (clipVideo?.duration && end > clipVideo.duration + 0.5)) {
+    res.status(400).json({ detail: "os tempos precisam estar dentro da duração do vídeo" });
     return;
   }
   if (typeof body.title === "string") c.title = body.title;

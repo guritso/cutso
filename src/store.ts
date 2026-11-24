@@ -41,6 +41,8 @@ export interface Video {
   status: string;
   analysis_engine?: "gemini" | "mcp" | "heuristic" | "pending";
   error: string | null;
+  /** Aviso não fatal (ex.: transcrição falhou mas o vídeo foi baixado). */
+  warning?: string | null;
   created_at: number;
 }
 
@@ -124,7 +126,14 @@ export interface TranscriptSegment {
 export interface Transcript {
   language: string;
   duration: number;
-  source?: "youtube" | "gemini" | "audio" | "manual" | "none";
+  /**
+   * whisper = transcrição local do áudio (faster-whisper) com tempo por palavra.
+   * youtube = legenda do YouTube (só usada se o Whisper não estiver disponível).
+   * manual  = texto colado pelo usuário.
+   * none    = sem transcrição.
+   * "audio" e "gemini" existem só em dados antigos.
+   */
+  source?: "whisper" | "youtube" | "manual" | "none" | "gemini" | "audio";
   segments: TranscriptSegment[];
 }
 
@@ -261,7 +270,19 @@ export function loadStore(): void {
     }
     if (Array.isArray(data.accounts)) db.accounts = new Map(data.accounts);
     if (Array.isArray(data.posts)) db.posts = new Map(data.posts);
-    if (Array.isArray(data.transcripts)) db.transcripts = new Map(data.transcripts);
+    if (Array.isArray(data.transcripts)) {
+      db.transcripts = new Map(data.transcripts);
+      // Versões antigas gravavam "Bloco de áudio N (Xs)" como se fosse fala real.
+      for (const [vid, tr] of db.transcripts.entries()) {
+        const fake =
+          tr.source === "audio" &&
+          tr.segments.length > 0 &&
+          tr.segments.every((s) => /^Bloco de áudio \d+/.test(s.text));
+        if (fake) {
+          db.transcripts.set(vid, { language: "und", duration: tr.duration, source: "none", segments: [] });
+        }
+      }
+    }
     if (Array.isArray(data.mcpTokens)) db.mcpTokens = new Map(data.mcpTokens);
     if (Array.isArray(data.mcpSessions)) db.mcpSessions = new Map(data.mcpSessions);
     if (Array.isArray(data.userCookies)) db.userCookies = new Map(data.userCookies);
