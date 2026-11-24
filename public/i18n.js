@@ -508,7 +508,11 @@
   "Título: Centro": "Title: Center",
   "Título: Embaixo": "Title: Bottom",
   "Duração: Vídeo todo": "Duration: Full video",
-  "Duração: Só no começo": "Duration: Start only"
+  "Duração: Só no começo": "Duration: Start only",
+  "Vídeo renderizado excluído": "Rendered video deleted",
+  "Post removido": "Post removed",
+  "Remover falhos": "Remove failed",
+  "Posts falhos removidos": "Failed posts removed"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };

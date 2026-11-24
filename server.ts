@@ -11,7 +11,7 @@ import {
   saveUserAiConfig,
   testUserAiConfig,
 } from "./src/ai.js";
-import { PORT, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
+import { PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
 import {
   createMcpToken,
@@ -491,6 +491,16 @@ app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) =>
   res.type("video/mp4").sendFile(path.resolve(r.path));
 });
 
+app.delete("/api/renders/:renderId", currentUser, (req: AuthedRequest, res) => {
+  const r = ownRender(String(req.params.renderId), req.uid!);
+  if (r.path) fs.rmSync(r.path, { force: true });
+  const assPath = path.join(RENDERS_DIR, `${r.id}.ass`);
+  fs.rmSync(assPath, { force: true });
+  db.renders.delete(r.id);
+  saveStore();
+  res.json({ ok: true });
+});
+
 app.get("/api/jobs/:jobId", currentUser, (req: AuthedRequest, res) => {
   const j = db.jobs.get(String(req.params.jobId));
   if (!j || j.user_id !== req.uid) {
@@ -660,9 +670,14 @@ app.get("/api/posts", currentUser, (req: AuthedRequest, res) => {
 
 app.delete("/api/posts/:postId", currentUser, (req: AuthedRequest, res) => {
   const p = db.posts.get(String(req.params.postId));
-  if (p && p.user_id === req.uid && p.status === "scheduled") {
-    p.status = "cancelled";
-    saveStore();
+  if (p && p.user_id === req.uid) {
+    if (p.status === "scheduled" && req.query.remove !== "true") {
+      p.status = "cancelled";
+      saveStore();
+    } else if (p.status === "failed" || p.status === "cancelled" || req.query.remove === "true") {
+      db.posts.delete(p.id);
+      saveStore();
+    }
   }
   res.json({ ok: true });
 });

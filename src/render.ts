@@ -265,7 +265,12 @@ export function buildAss(
   }
 
   if (options.showTitle && options.titleText?.trim()) {
-    const titleLines = wrapTitleLines(options.titleText, 24, 3);
+    const titleSize = Math.round(
+      size >= 88 ? 64 : size >= 74 ? 56 : size <= 54 ? 42 : 48
+    );
+    const titleMaxChars = titleSize >= 60 ? 18 : titleSize >= 54 ? 21 : 24;
+    const rawTitle = upper ? options.titleText.toUpperCase() : options.titleText;
+    const titleLines = wrapTitleLines(rawTitle, titleMaxChars, 3);
     if (titleLines.length > 0) {
       const pos = options.titlePosition ?? "top";
       const durMode = options.titleDuration ?? "always";
@@ -283,6 +288,10 @@ export function buildAss(
     }
   }
 
+  const titleFontSize = Math.round(
+    size >= 88 ? 64 : size >= 74 ? 56 : size <= 54 ? 42 : 48
+  );
+
   // WrapStyle: 2 desativa quebra automática surpresa no libass — usa apenas nossos \N determinísticos
   const header = `[Script Info]
 ScriptType: v4.00+
@@ -294,7 +303,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,${font},${size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,80,80,${marginV},1
-Style: Title,${font},48,&H00FFFFFF,&H00FFFFFF,&H26000000,&H26000000,-1,0,0,0,100,100,0,0,3,16,0,8,72,72,180,1
+Style: Title,${font},${titleFontSize},${highlight},${highlight},&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,8,72,72,180,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

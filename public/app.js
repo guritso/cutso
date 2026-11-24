@@ -50,6 +50,41 @@ function setDefaultMaxClips(val) {
   } catch {}
 }
 
+function loadConfigurePrefs() {
+  try {
+    const raw = localStorage.getItem("cutso_configure_prefs");
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    return p && typeof p === "object" ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveConfigurePrefs(st) {
+  try {
+    localStorage.setItem(
+      "cutso_configure_prefs",
+      JSON.stringify({
+        focus: st.focus,
+        customPrompt: st.customPrompt,
+        durPreset: st.durPreset,
+        minLen: st.minLen,
+        maxLen: st.maxLen,
+        maxClips: st.maxClips,
+        mode: st.mode,
+        captionStyle: st.captionStyle,
+        captionSize: st.captionSize,
+        captions: st.captions,
+        uppercase: st.uppercase,
+        showTitle: st.showTitle,
+        titlePosition: st.titlePosition,
+        titleDuration: st.titleDuration,
+      })
+    );
+  } catch {}
+}
+
 function suppressNonLoginAutofill(root = document) {
   if (!root || !root.querySelectorAll) return;
   root.querySelectorAll("input, textarea").forEach((el) => {
@@ -652,24 +687,45 @@ function viewConfigure() {
   renderShell("home", "Gerar clipes", "#/");
 
   const initialDur = Math.max(5, Math.round(d.duration || 180));
+  const savedPrefs = loadConfigurePrefs();
+  const hasSavedDur = Boolean(savedPrefs?.durPreset);
   const state = {
     totalDur: initialDur,
     trimStart: 0,
     trimEnd: initialDur,
-    focus: "viral",
-    customPrompt: "",
-    durPreset: initialDur < 30 ? "15-30" : "30-90",
-    minLen: initialDur < 30 ? 10 : 30,
-    maxLen: initialDur < 30 ? Math.max(15, initialDur) : 90,
-    maxClips: Math.max(1, Math.min(20, Number(d.max_clips || defaultMaxClips()))),
-    mode: "fill",
-    captionStyle: "yellow",
-    captionSize: "md",
-    captions: true,
-    uppercase: true,
-    showTitle: false,
-    titlePosition: "top",
-    titleDuration: "always",
+    focus: typeof savedPrefs?.focus === "string" ? savedPrefs.focus : "viral",
+    customPrompt: typeof savedPrefs?.customPrompt === "string" ? savedPrefs.customPrompt : "",
+    durPreset: hasSavedDur ? savedPrefs.durPreset : initialDur < 30 ? "15-30" : "30-90",
+    minLen: hasSavedDur && Number.isFinite(Number(savedPrefs.minLen))
+      ? Math.max(5, Number(savedPrefs.minLen))
+      : initialDur < 30
+        ? 10
+        : 30,
+    maxLen: hasSavedDur && Number.isFinite(Number(savedPrefs.maxLen))
+      ? Math.max(10, Number(savedPrefs.maxLen))
+      : initialDur < 30
+        ? Math.max(15, initialDur)
+        : 90,
+    maxClips: Math.max(
+      1,
+      Math.min(20, Number(savedPrefs?.maxClips || d.max_clips || defaultMaxClips()))
+    ),
+    mode: savedPrefs?.mode === "blur" ? "blur" : "fill",
+    captionStyle: ["yellow", "white", "violet"].includes(savedPrefs?.captionStyle)
+      ? savedPrefs.captionStyle
+      : "yellow",
+    captionSize: ["sm", "md", "lg", "xl"].includes(savedPrefs?.captionSize)
+      ? savedPrefs.captionSize
+      : "md",
+    captions: typeof savedPrefs?.captions === "boolean" ? savedPrefs.captions : true,
+    uppercase: typeof savedPrefs?.uppercase === "boolean" ? savedPrefs.uppercase : true,
+    showTitle: typeof savedPrefs?.showTitle === "boolean" ? savedPrefs.showTitle : false,
+    titlePosition: ["top", "center", "bottom"].includes(savedPrefs?.titlePosition)
+      ? savedPrefs.titlePosition
+      : "top",
+    titleDuration: ["always", "start"].includes(savedPrefs?.titleDuration)
+      ? savedPrefs.titleDuration
+      : "always",
     showLogs: autoLogsEnabled(),
   };
 
@@ -938,12 +994,14 @@ function viewConfigure() {
     app.querySelectorAll("[data-focus]").forEach((b) => {
       b.onclick = () => {
         state.focus = b.dataset.focus;
+        saveConfigurePrefs(state);
         render();
       };
     });
     if ($("#customPrompt")) {
       $("#customPrompt").oninput = (e) => {
         state.customPrompt = e.target.value;
+        saveConfigurePrefs(state);
       };
     }
 
@@ -955,17 +1013,20 @@ function viewConfigure() {
           state.minLen = p.min;
           state.maxLen = p.max;
         }
+        saveConfigurePrefs(state);
         render();
       };
     });
     if ($("#cMin")) {
       $("#cMin").oninput = (e) => {
         state.minLen = Math.max(5, Number(e.target.value) || 20);
+        saveConfigurePrefs(state);
         $("#estText").textContent = estClipsText();
         $("#sumEst").textContent = estClipsText();
       };
       $("#cMax").oninput = (e) => {
         state.maxLen = Math.max(state.minLen + 5, Number(e.target.value) || 75);
+        saveConfigurePrefs(state);
         $("#estText").textContent = estClipsText();
         $("#sumEst").textContent = estClipsText();
       };
@@ -975,6 +1036,7 @@ function viewConfigure() {
       b.onclick = () => {
         state.maxClips = Math.max(1, Math.min(20, Number(b.dataset.maxc) || 8));
         setDefaultMaxClips(state.maxClips);
+        saveConfigurePrefs(state);
         render();
       };
     });
@@ -982,24 +1044,42 @@ function viewConfigure() {
       $("#cfgMaxClips").onchange = (e) => {
         state.maxClips = Math.max(1, Math.min(20, Math.round(Number(e.target.value) || 8)));
         setDefaultMaxClips(state.maxClips);
+        saveConfigurePrefs(state);
         render();
       };
     }
 
-    $("#cfgMode").onchange = (e) => { state.mode = e.target.value; };
+    $("#cfgMode").onchange = (e) => {
+      state.mode = e.target.value;
+      saveConfigurePrefs(state);
+    };
     $("#cfgCapSize").onchange = (e) => {
       state.captionSize = e.target.value;
+      saveConfigurePrefs(state);
       render();
     };
-    $("#cfgCap").onchange = (e) => { state.captions = e.target.checked; };
-    $("#cfgUp").onchange = (e) => { state.uppercase = e.target.checked; };
+    $("#cfgCap").onchange = (e) => {
+      state.captions = e.target.checked;
+      saveConfigurePrefs(state);
+    };
+    $("#cfgUp").onchange = (e) => {
+      state.uppercase = e.target.checked;
+      saveConfigurePrefs(state);
+    };
     $("#cfgShowTitle").onchange = (e) => {
       state.showTitle = e.target.value === "1";
       $("#cfgTitlePos").disabled = !state.showTitle;
       $("#cfgTitleDur").disabled = !state.showTitle;
+      saveConfigurePrefs(state);
     };
-    $("#cfgTitlePos").onchange = (e) => { state.titlePosition = e.target.value; };
-    $("#cfgTitleDur").onchange = (e) => { state.titleDuration = e.target.value; };
+    $("#cfgTitlePos").onchange = (e) => {
+      state.titlePosition = e.target.value;
+      saveConfigurePrefs(state);
+    };
+    $("#cfgTitleDur").onchange = (e) => {
+      state.titleDuration = e.target.value;
+      saveConfigurePrefs(state);
+    };
     $("#cfgShowLogs").onchange = (e) => {
       state.showLogs = e.target.checked;
       setAutoLogsEnabled(state.showLogs);
@@ -1007,11 +1087,13 @@ function viewConfigure() {
     app.querySelectorAll("[data-style]").forEach((b) => {
       b.onclick = () => {
         state.captionStyle = b.dataset.style;
+        saveConfigurePrefs(state);
         render();
       };
     });
 
     const submit = async (saveAsDraft) => {
+      saveConfigurePrefs(state);
       const startBtn = $("#startBtn");
       const draftBtn = $("#draftBtn");
       startBtn.disabled = true;
@@ -1784,16 +1866,37 @@ async function viewExports() {
                  <div class="row">
                    <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar</a>
                    <a class="btn ghost sm" href="#/v/${r.video_id}">Abrir</a>
+                   <button type="button" class="btn danger sm" data-del-render="${r.id}">Excluir</button>
                  </div>`
-              : r.error
-                ? `<div class="err">${esc(r.error)}</div>`
-                : `<div class="bar"><i style="width:55%"></i></div>`
+              : `${
+                  r.error
+                    ? `<div class="err">${esc(r.error)}</div>`
+                    : `<div class="bar"><i style="width:55%"></i></div>`
+                }
+                 <div class="row">
+                   <a class="btn ghost sm grow" href="#/v/${r.video_id}">Abrir</a>
+                   <button type="button" class="btn danger sm" data-del-render="${r.id}">Excluir</button>
+                 </div>`
           }
         </div>`
         )
         .join("")}
     </div>
   `;
+
+  app.querySelectorAll("[data-del-render]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api("/renders/" + b.dataset.delRender, { method: "DELETE" });
+        toast("Vídeo renderizado excluído");
+        viewExports();
+      } catch (err) {
+        toast(err.message);
+        b.disabled = false;
+      }
+    };
+  });
 }
 
 // ---------- agendar ----------
@@ -2400,7 +2503,13 @@ async function viewPosts() {
                       </div>
                       ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
                     </div>
-                    ${p.status === "scheduled" ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>` : ""}
+                    ${
+                      p.status === "scheduled"
+                        ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>`
+                        : p.status === "failed" || p.status === "cancelled"
+                          ? `<button class="btn danger sm" data-rm="${p.id}">Remover</button>`
+                          : ""
+                    }
                   </div>`
                   )
                   .join("")}
@@ -2458,9 +2567,16 @@ async function viewPosts() {
     </div>
   `;
 
+  const failedPosts = ps.filter((x) => x.status === "failed" || x.status === "cancelled");
   const renderListBody = () =>
     ps.length
-      ? `<div class="clips-list">${ps
+      ? `${
+          failedPosts.length
+            ? `<div class="row" style="justify-content:flex-end;margin-bottom:10px">
+                 <button type="button" class="btn danger sm" id="clearFailedPosts">Remover falhos</button>
+               </div>`
+            : ""
+        }<div class="clips-list">${ps
           .map(
             (p) => `
         <div class="card">
@@ -2477,7 +2593,13 @@ async function viewPosts() {
               ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
               ${p.result ? `<div class="mut" style="margin-top:4px">${esc(JSON.parse(p.result).url || JSON.parse(p.result).note || "")}</div>` : ""}
             </div>
-            ${p.status === "scheduled" ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>` : ""}
+            ${
+              p.status === "scheduled"
+                ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>`
+                : p.status === "failed" || p.status === "cancelled"
+                  ? `<button class="btn danger sm" data-rm="${p.id}">Remover</button>`
+                  : ""
+            }
           </div>
         </div>`
           )
@@ -2569,6 +2691,36 @@ async function viewPosts() {
       viewPosts();
     };
   });
+
+  app.querySelectorAll("[data-rm]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api("/posts/" + b.dataset.rm + "?remove=true", { method: "DELETE" });
+        toast("Post removido");
+        viewPosts();
+      } catch (err) {
+        toast(err.message);
+        b.disabled = false;
+      }
+    };
+  });
+
+  if ($("#clearFailedPosts")) {
+    $("#clearFailedPosts").onclick = async () => {
+      $("#clearFailedPosts").disabled = true;
+      try {
+        await Promise.all(
+          failedPosts.map((p) => api("/posts/" + p.id + "?remove=true", { method: "DELETE" }))
+        );
+        toast("Posts falhos removidos");
+        viewPosts();
+      } catch (err) {
+        toast(err.message);
+        $("#clearFailedPosts").disabled = false;
+      }
+    };
+  }
 }
 
 // ---------- configurações (compacta: Cookies + IA + MCP + Motores) ----------

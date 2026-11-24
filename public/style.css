@@ -827,8 +827,10 @@ input[type="range"] {
 
 .render-preview-box video {
   width: 100%;
+  max-width: 300px;
+  margin: 0 auto;
   aspect-ratio: 9 / 16;
-  max-height: 440px;
+  max-height: 540px;
   background: #050507;
   border-radius: 10px;
   border: 1px solid var(--line);
@@ -892,8 +894,11 @@ input[type="range"] {
   gap: 8px;
 }
 
-.render-history-item video {
-  max-height: 260px;
+.render-history-list .render-history-item video {
+  width: 180px;
+  max-width: 100%;
+  aspect-ratio: 9 / 16;
+  max-height: 320px;
 }
 
 /* Auth Screen */
