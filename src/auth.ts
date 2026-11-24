@@ -125,12 +125,40 @@ function verifySignedPayload<T>(
   }
 }
 
+function hashSessionToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
 export function makeToken(userId: number): string {
-  return signPayload({ u: userId, iat: now() }, "cutso-session");
+  const token = `cs_${crypto.randomBytes(32).toString("base64url")}`;
+  const token_hash = hashSessionToken(token);
+  const ts = now();
+  // Prune expired sessions occasionally while keeping active ones
+  for (const [k, s] of db.sessions.entries()) {
+    if (s.expires_at <= ts) db.sessions.delete(k);
+  }
+  db.sessions.set(token_hash, {
+    token_hash,
+    user_id: userId,
+    expires_at: ts + MAX_AGE,
+    created_at: ts,
+  });
+  saveStore();
+  return token;
 }
 
 export function readToken(token: string | undefined): number | null {
   if (!token) return null;
+  if (token.startsWith("cs_")) {
+    const rec = db.sessions.get(hashSessionToken(token));
+    if (!rec) return null;
+    if (rec.expires_at <= now()) {
+      db.sessions.delete(rec.token_hash);
+      saveStore();
+      return null;
+    }
+    return db.users.has(rec.user_id) ? rec.user_id : null;
+  }
   const parsed = verifySignedPayload<{ u: number }>(
     token,
     "cutso-session",
@@ -138,6 +166,14 @@ export function readToken(token: string | undefined): number | null {
   );
   if (!parsed || typeof parsed.u !== "number") return null;
   return db.users.has(parsed.u) ? parsed.u : null;
+}
+
+export function revokeToken(token: string | undefined): void {
+  if (!token || !token.startsWith("cs_")) return;
+  const key = hashSessionToken(token);
+  if (db.sessions.delete(key)) {
+    saveStore();
+  }
 }
 
 export function makePublicToken(renderId: string): string {

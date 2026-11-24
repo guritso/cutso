@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { MAX_REEL_SECONDS } from "./config.js";
 import { lastLine } from "./log.js";
 import type { Transcript, TranscriptWord } from "./store.js";
 
@@ -153,10 +152,9 @@ export async function renderClip(params: {
 }): Promise<{ duration: number; size: number }> {
   const dur = params.end - params.start;
   if (dur <= 0) throw new Error("fim precisa ser maior que o início");
-  const maxSeconds = params.maxSeconds ?? MAX_REEL_SECONDS;
-  if (maxSeconds && dur > maxSeconds) {
+  if (params.maxSeconds && params.maxSeconds > 0 && dur > params.maxSeconds) {
     throw new Error(
-      `o corte tem ${dur.toFixed(1)}s e o limite é ${maxSeconds.toFixed(0)}s (Reels do Instagram/Facebook)`
+      `o corte tem ${dur.toFixed(1)}s e o limite configurado é ${params.maxSeconds.toFixed(0)}s`
     );
   }
 

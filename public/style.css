@@ -348,6 +348,19 @@ h2 {
   color: var(--mut);
 }
 
+.hero-opts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  flex-wrap: wrap;
+}
+
 /* Controls & Buttons */
 .btn {
   display: inline-flex;
@@ -415,6 +428,10 @@ input.field, select.field, textarea.field {
 
 input.field:focus, select.field:focus, textarea.field:focus {
   border-color: var(--acc);
+}
+
+.secret-input {
+  -webkit-text-security: disc;
 }
 
 label.field-label {
@@ -774,13 +791,9 @@ input[type="range"] {
   border-radius: 12px;
   padding: 16px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
+  grid-template-columns: minmax(0, 1fr) 280px;
   gap: 20px;
   align-items: start;
-}
-
-.clip-card.no-render {
-  grid-template-columns: minmax(0, 1fr);
 }
 
 .score-box {
@@ -809,6 +822,7 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .render-preview-box video {
@@ -818,6 +832,68 @@ input[type="range"] {
   background: #050507;
   border-radius: 10px;
   border: 1px solid var(--line);
+  display: block;
+}
+
+.render-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+}
+
+.render-tabs .seg-tab {
+  padding: 5px 8px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.render-slot-frame {
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  max-height: 440px;
+  border-radius: 10px;
+  border: 1px dashed var(--line-strong);
+  background: var(--bg-elev);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  text-align: center;
+}
+
+.render-slot-frame.active {
+  border-style: solid;
+  border-color: var(--line);
+}
+
+.render-slot-frame.failed {
+  border-style: solid;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.render-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 480px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.render-history-item {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--bg-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.render-history-item video {
+  max-height: 260px;
 }
 
 /* Auth Screen */

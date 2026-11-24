@@ -465,7 +465,7 @@ async function executeMcpTool(
         focus: typeof args.focus === "string" ? args.focus : "viral",
         custom_prompt: typeof args.custom_prompt === "string" ? args.custom_prompt : "",
         min_len: typeof args.min_len === "number" ? args.min_len : 30,
-        max_len: typeof args.max_len === "number" ? args.max_len : 89,
+        max_len: typeof args.max_len === "number" ? args.max_len : 90,
         max_clips: typeof args.max_clips === "number" ? args.max_clips : 8,
         caption_size: args.caption_size === "sm" || args.caption_size === "md" || args.caption_size === "lg" ? args.caption_size : "md",
       };

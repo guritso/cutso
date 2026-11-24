@@ -4,7 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isAiConfigured, resolveAiConfig, selectClipsWithAI } from "./ai.js";
 import { publicRenderUrl } from "./auth.js";
-import { MAX_REEL_SECONDS, RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
+import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
 import { lastLine, log } from "./log.js";
 import { assertSafeExternalUrl } from "./net.js";
@@ -1341,7 +1341,7 @@ function buildTimeWindowCuts(
   const span = Math.max(5, endCap - start);
   const minLen = Math.max(5, Number(opts.min_len ?? 20));
   const rawMax = Number(opts.max_len ?? 60);
-  const targetLen = Math.max(minLen, Math.min(rawMax, MAX_REEL_SECONDS, span));
+  const targetLen = Math.max(minLen, Math.min(rawMax, span));
   const maxClips = Math.min(20, Math.max(1, Number(opts.max_clips ?? 8)));
 
   const out: SelectedClip[] = [];
@@ -1564,11 +1564,13 @@ export function startRender(
   }
   const dur = clip.end - clip.start;
   const maxSeconds =
-    options.max_seconds === null ? null : Number(options.max_seconds ?? MAX_REEL_SECONDS);
+    typeof options.max_seconds === "number" && options.max_seconds > 0
+      ? Number(options.max_seconds)
+      : null;
   if (dur <= 0) throw new Error("fim precisa ser maior que o início");
   if (maxSeconds && dur > maxSeconds) {
     throw new Error(
-      `o corte tem ${dur.toFixed(1)}s e o limite é ${maxSeconds.toFixed(0)}s (Reels do Instagram/Facebook)`
+      `o corte tem ${dur.toFixed(1)}s e o limite configurado é ${maxSeconds.toFixed(0)}s`
     );
   }
 
@@ -1649,7 +1651,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       captionStyle: opts.caption_style ?? video.options.caption_style ?? "yellow",
       captionSize: opts.caption_size ?? video.options.caption_size ?? "md",
       upper: opts.uppercase ?? video.options.uppercase ?? true,
-      maxSeconds: opts.max_seconds === null ? null : (opts.max_seconds ?? MAX_REEL_SECONDS),
+      maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
     });
 
     r.status = "completed";

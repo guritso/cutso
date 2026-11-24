@@ -1,5 +1,4 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { MAX_REEL_SECONDS } from "./config.js";
 import { assertSafeExternalUrl } from "./net.js";
 import type { SelectedClip } from "./select.js";
 import { db, now, saveStore, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
@@ -355,8 +354,7 @@ export async function selectClipsWithAI(
       ? Math.min(totalDur, opts.trim_end)
       : totalDur;
   const minLen = Math.max(5, Number(opts.min_len ?? 20));
-  const rawMax = Number(opts.max_len ?? 75);
-  const maxLen = rawMax <= MAX_REEL_SECONDS ? Math.min(rawMax, MAX_REEL_SECONDS) : rawMax;
+  const maxLen = Math.max(minLen + 5, Number(opts.max_len ?? 75));
   const maxClips = Math.min(20, Math.max(1, Number(opts.max_clips ?? 8)));
   const focusDesc = FOCUS_LABELS[opts.focus || "viral"] || FOCUS_LABELS.viral;
   const customPrompt = (opts.custom_prompt || "").trim();

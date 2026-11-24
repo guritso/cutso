@@ -483,7 +483,13 @@
   "Chave de API do Postso inválida ou sem permissão": "Invalid Postso API key or missing permission",
   "Nenhuma rede conectada encontrada neste workspace do Postso": "No connected networks found in this Postso workspace",
   "sincronização disponível apenas para Postso / Postiz": "sync is only available for Postso / Postiz",
-  "falha ao sincronizar canais do Postso": "failed to sync Postso channels"
+  "falha ao sincronizar canais do Postso": "failed to sync Postso channels",
+  "Renderizar todos": "Render all",
+  "Não foi possível iniciar as renderizações": "Could not start renders",
+  "Prévia 9:16": "9:16 preview",
+  "O processamento e o vídeo aparecerão aqui.": "Processing status and video will appear here.",
+  "Gerando prévia 9:16...": "Generating 9:16 preview...",
+  "Atual": "Current"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };
@@ -547,6 +553,12 @@
     }],
     [/^o corte tem ([\d.]+)s e o limite é (\d+)s \(Reels do Instagram\/Facebook\)$/, function (m) {
       return "the clip is " + m[1] + "s long and the limit is " + m[2] + "s (Instagram/Facebook Reels)";
+    }],
+    [/^o corte tem ([\d.]+)s e o limite configurado é (\d+)s$/, function (m) {
+      return "the clip is " + m[1] + "s long and the configured limit is " + m[2] + "s";
+    }],
+    [/^Versões anteriores \((\d+)\)$/, function (m) {
+      return "Previous versions (" + m[1] + ")";
     }],
     [/^mode inválido: (.+)$/, function (m) { return "invalid mode: " + m[1]; }],
     [/^caption_style inválido: (.+)$/, function (m) { return "invalid caption_style: " + m[1]; }],

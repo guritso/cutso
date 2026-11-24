@@ -25,9 +25,6 @@ export const WHISPER_TIMEOUT = Number(process.env.CUTSO_WHISPER_TIMEOUT || 0);
 export const PYTHON_BIN = process.env.CUTSO_PYTHON || "python3";
 export const COOKIES_FILE = process.env.CUTSO_COOKIES || "";
 
-// Reels do Instagram/Facebook aceitam no máximo 90 s.
-export const MAX_REEL_SECONDS = 89.0;
-
 export const SECRET_KEY = process.env.CUTSO_SECRET_KEY || "";
 export const PORT = 3000;
 export const PUBLIC_URL = (

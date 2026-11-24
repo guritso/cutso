@@ -220,6 +220,13 @@ export interface UserAiConfig {
   updated_at: number;
 }
 
+export interface SessionRecord {
+  token_hash: string;
+  user_id: number;
+  expires_at: number;
+  created_at: number;
+}
+
 let nextUserId = 1;
 
 export const db = {
@@ -235,6 +242,7 @@ export const db = {
   mcpSessions: new Map<string, McpSession>(),
   userCookies: new Map<number, UserCookieMeta>(),
   userAiConfigs: new Map<number, UserAiConfig>(),
+  sessions: new Map<string, SessionRecord>(),
   oauthClients: new Map<string, OAuthClient>(),
   oauthRefreshTokens: new Map<string, OAuthRefreshToken>(),
 };
@@ -264,6 +272,7 @@ interface StoreSnapshot {
   mcpSessions: Array<[string, McpSession]>;
   userCookies: Array<[number, UserCookieMeta]>;
   userAiConfigs: Array<[number, UserAiConfig]>;
+  sessions: Array<[string, SessionRecord]>;
   oauthClients: Array<[string, OAuthClient]>;
   oauthRefreshTokens: Array<[string, OAuthRefreshToken]>;
 }
@@ -321,6 +330,12 @@ export function loadStore(): void {
     if (Array.isArray(data.mcpSessions)) db.mcpSessions = new Map(data.mcpSessions);
     if (Array.isArray(data.userCookies)) db.userCookies = new Map(data.userCookies);
     if (Array.isArray(data.userAiConfigs)) db.userAiConfigs = new Map(data.userAiConfigs);
+    if (Array.isArray(data.sessions)) {
+      const ts = now();
+      db.sessions = new Map(
+        data.sessions.filter(([, s]) => s && typeof s.expires_at === "number" && s.expires_at > ts)
+      );
+    }
     if (Array.isArray(data.oauthClients)) db.oauthClients = new Map(data.oauthClients);
     if (Array.isArray(data.oauthRefreshTokens)) db.oauthRefreshTokens = new Map(data.oauthRefreshTokens);
   } catch {
@@ -344,6 +359,7 @@ export function saveStore(): void {
       mcpSessions: [...db.mcpSessions.entries()],
       userCookies: [...db.userCookies.entries()],
       userAiConfigs: [...db.userAiConfigs.entries()],
+      sessions: [...db.sessions.entries()],
       oauthClients: [...db.oauthClients.entries()],
       oauthRefreshTokens: [...db.oauthRefreshTokens.entries()],
     };

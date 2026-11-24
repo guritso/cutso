@@ -11,7 +11,7 @@ import {
   saveUserAiConfig,
   testUserAiConfig,
 } from "./src/ai.js";
-import { MAX_REEL_SECONDS, PORT, PUBLIC_URL, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
+import { PORT, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
 import {
   createMcpToken,
@@ -132,24 +132,49 @@ function ownRender(renderId: string, uid: number): Render {
 }
 
 function isHttpsRequest(req: Request): boolean {
+  const xfProto = String(req.headers["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
   return (
     req.secure ||
-    req.headers["x-forwarded-proto"] === "https" ||
+    xfProto === "https" ||
     String(req.headers.origin || "").startsWith("https://") ||
-    String(req.headers.referer || "").startsWith("https://") ||
-    PUBLIC_URL.startsWith("https")
+    String(req.headers.referer || "").startsWith("https://")
   );
 }
 
-function setSessionCookie(req: Request, res: Response, token: string): void {
+function isEmbeddedRequest(req: Request): boolean {
+  if (req.body && typeof req.body === "object" && (req.body as { in_iframe?: unknown }).in_iframe === true) {
+    return true;
+  }
+  if (req.headers["x-cutso-embed"] === "1") return true;
+  if (req.headers["sec-fetch-site"] === "cross-site") return true;
+  return false;
+}
+
+function sessionCookieOptions(req: Request): express.CookieOptions {
   const isHttps = isHttpsRequest(req);
-  res.cookie(auth.COOKIE, token, {
+  const isEmbed = isEmbeddedRequest(req);
+  if (isHttps && isEmbed) {
+    return {
+      maxAge: auth.MAX_AGE * 1000,
+      httpOnly: true,
+      sameSite: "none",
+      secure: true,
+      partitioned: true,
+    } as express.CookieOptions;
+  }
+  return {
     maxAge: auth.MAX_AGE * 1000,
     httpOnly: true,
-    sameSite: isHttps ? "none" : "lax",
+    sameSite: "lax",
     secure: isHttps,
-    ...(isHttps ? { partitioned: true } : {}),
-  } as express.CookieOptions);
+  };
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  res.cookie(auth.COOKIE, token, sessionCookieOptions(req));
 }
 
 // ---------- auth ----------
@@ -165,7 +190,7 @@ app.get("/api/config", async (req, res) => {
   const aiInfo = getUserAiPublicInfo(uid ?? undefined);
   res.json({
     registration_open: auth.registrationOpen(),
-    max_reel_seconds: MAX_REEL_SECONDS,
+    max_reel_seconds: null,
     gemini_configured: aiInfo.configured,
     ai: aiInfo,
     whisper_available: await hasWhisper(),
@@ -201,13 +226,17 @@ app.post("/api/auth/login", (req, res) => {
 });
 
 app.post("/api/auth/logout", (req, res) => {
-  const isHttps = isHttpsRequest(req);
-  res.clearCookie(auth.COOKIE, {
-    httpOnly: true,
-    sameSite: isHttps ? "none" : "lax",
-    secure: isHttps,
-    ...(isHttps ? { partitioned: true } : {}),
-  } as express.CookieOptions);
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : undefined;
+  const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
+  auth.revokeToken(bearerToken || cookieToken);
+
+  const opts = sessionCookieOptions(req);
+  delete opts.maxAge;
+  res.clearCookie(auth.COOKIE, opts);
   res.json({ ok: true });
 });
 

@@ -24,8 +24,44 @@ const topbar = $("#topbar");
 let ME = null;
 let CFG = {};
 let poll = null;
-let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, duration_detected, resolution, thumbnail_url }
+let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, duration_detected, resolution, thumbnail_url, max_clips? }
 const OPEN_LOGS = new Set();
+const CLIP_PREVIEW_TAB = new Map(); // clipId -> "current" | "history"
+const IN_IFRAME = (() => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
+function defaultMaxClips() {
+  try {
+    const n = Number(localStorage.getItem("cutso_max_clips"));
+    if (Number.isFinite(n) && n >= 1 && n <= 20) return Math.round(n);
+  } catch {}
+  return 8;
+}
+
+function setDefaultMaxClips(val) {
+  try {
+    const n = Math.max(1, Math.min(20, Math.round(Number(val) || 8)));
+    localStorage.setItem("cutso_max_clips", String(n));
+  } catch {}
+}
+
+function suppressNonLoginAutofill(root = document) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll("input, textarea").forEach((el) => {
+    if (el.closest("#loginForm")) return;
+    if (["file", "checkbox", "radio", "range", "hidden"].includes(el.type)) return;
+    if (el.getAttribute("autocomplete") !== "off") el.setAttribute("autocomplete", "off");
+    if (!el.hasAttribute("data-lpignore")) el.setAttribute("data-lpignore", "true");
+    if (!el.hasAttribute("data-1p-ignore")) el.setAttribute("data-1p-ignore", "true");
+    if (!el.hasAttribute("data-bwignore")) el.setAttribute("data-bwignore", "true");
+    if (!el.hasAttribute("data-form-type")) el.setAttribute("data-form-type", "other");
+  });
+}
 
 function autoLogsEnabled() {
   try {
@@ -104,7 +140,11 @@ async function api(path, opts = {}) {
   const o = {
     credentials: "same-origin",
     ...opts,
-    headers: { "X-Requested-With": "Cutso", ...(opts.headers || {}) },
+    headers: {
+      "X-Requested-With": "Cutso",
+      "X-Cutso-Embed": IN_IFRAME ? "1" : "0",
+      ...(opts.headers || {}),
+    },
   };
   if (TOKEN) o.headers["Authorization"] = "Bearer " + TOKEN;
   if (o.body && !(o.body instanceof FormData)) {
@@ -242,21 +282,23 @@ function viewLogin() {
                </div>`
             : ""
         }
-        <h1>${reg ? "Criar conta ou entrar" : "Entrar no workspace"}</h1>
-        <p class="mut" style="margin:0 0 14px">${
-          reg
-            ? "Entre com seu e-mail e senha ou crie uma nova conta para acessar o studio."
-            : "Entre com seu e-mail e senha cadastrados."
-        }</p>
-        <label class="field-label">E-mail</label>
-        <input class="field" id="em" type="email" autocomplete="username" placeholder="voce@exemplo.com">
-        <label class="field-label">Senha</label>
-        <input class="field" id="pw" type="password" autocomplete="current-password" placeholder="mínimo 8 caracteres">
-        <div class="row" style="margin-top:18px">
-          <button class="btn grow" id="go" type="button">Entrar</button>
-          ${reg ? '<button class="btn ghost grow" id="reg" type="button">Criar conta</button>' : ""}
-        </div>
-        <div class="err" id="er" role="alert"></div>
+        <form id="loginForm" autocomplete="on">
+          <h1>${reg ? "Criar conta ou entrar" : "Entrar no workspace"}</h1>
+          <p class="mut" style="margin:0 0 14px">${
+            reg
+              ? "Entre com seu e-mail e senha ou crie uma nova conta para acessar o studio."
+              : "Entre com seu e-mail e senha cadastrados."
+          }</p>
+          <label class="field-label">E-mail</label>
+          <input class="field" id="em" name="email" type="email" autocomplete="username" placeholder="voce@exemplo.com">
+          <label class="field-label">Senha</label>
+          <input class="field" id="pw" name="password" type="password" autocomplete="current-password" placeholder="mínimo 8 caracteres">
+          <div class="row" style="margin-top:18px">
+            <button class="btn grow" id="go" type="submit">Entrar</button>
+            ${reg ? '<button class="btn ghost grow" id="reg" type="button">Criar conta</button>' : ""}
+          </div>
+          <div class="err" id="er" role="alert"></div>
+        </form>
       </div>
     </div>
   `;
@@ -284,7 +326,7 @@ function viewLogin() {
     try {
       const res = await api(p, {
         method: "POST",
-        body: { email, password },
+        body: { email, password, in_iframe: IN_IFRAME },
       });
       if (res.token) setToken(res.token);
       ME = res;
@@ -304,11 +346,11 @@ function viewLogin() {
       if (regBtn) regBtn.textContent = "Criar conta";
     }
   };
-  $("#go").onclick = () => send("/auth/login");
-  if (reg) $("#reg").onclick = () => send("/auth/register");
-  $("#pw").onkeydown = (e) => {
-    if (e.key === "Enter") send("/auth/login");
+  $("#loginForm").onsubmit = (e) => {
+    e.preventDefault();
+    send("/auth/login");
   };
+  if (reg) $("#reg").onclick = () => send("/auth/register");
 }
 
 // ---------- home: Cortar vídeo ----------
@@ -337,17 +379,29 @@ async function viewHome() {
   let searchQ = "";
   let sortMode = "recent";
   let statusFilter = "all";
+  let homeMaxClips = defaultMaxClips();
 
   app.innerHTML = `
     <div class="hero-drop">
       <div class="hero-input-bar">
         <span style="color:var(--mut);display:inline-flex">${ICONS.link}</span>
-        <input id="url" type="url" placeholder="Cole o link do YouTube ou vídeo MP4 aqui...">
+        <input id="url" type="url" autocomplete="off" placeholder="Cole o link do YouTube ou vídeo MP4 aqui...">
         <label class="btn ghost sm" style="margin:0;cursor:pointer">
           ${ICONS.upload}
           <span>Enviar arquivo</span>
           <input id="file" type="file" accept="video/*" hidden>
         </label>
+      </div>
+      <div class="hero-opts-row">
+        <span class="mut">Quantidade máxima de clipes</span>
+        <div class="row" style="gap:4px">
+          ${[3, 5, 8, 12, 15]
+            .map(
+              (n) => `<button type="button" class="tab-btn ${homeMaxClips === n ? "active" : ""}" data-hmax="${n}">${n}</button>`
+            )
+            .join("")}
+          <input class="field num" id="homeMaxClips" type="number" min="1" max="20" value="${homeMaxClips}" style="width:60px;padding:4px 8px;font-size:12.5px">
+        </div>
       </div>
       <button class="hero-cta" id="goConfig">Gerar cortes agora ›</button>
       <div class="hero-note">Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP</div>
@@ -364,7 +418,7 @@ async function viewHome() {
         </div>
       </div>
       <div class="toolbar-group">
-        <input class="search-input" id="search" type="search" placeholder="Buscar vídeos...">
+        <input class="search-input" id="search" type="search" autocomplete="off" placeholder="Buscar vídeos...">
         <select class="field" id="sort" style="width:auto;padding:7px 10px">
           <option value="recent">Mais recente</option>
           <option value="clips">Mais cortes</option>
@@ -375,6 +429,20 @@ async function viewHome() {
     </div>
     <div id="list" class="projects-grid"></div>
   `;
+
+  function syncHomeMaxClips(val) {
+    homeMaxClips = Math.max(1, Math.min(20, Math.round(Number(val) || 8)));
+    setDefaultMaxClips(homeMaxClips);
+    $("#homeMaxClips").value = String(homeMaxClips);
+    app.querySelectorAll("[data-hmax]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.hmax) === homeMaxClips);
+    });
+  }
+
+  app.querySelectorAll("[data-hmax]").forEach((b) => {
+    b.onclick = () => syncHomeMaxClips(b.dataset.hmax);
+  });
+  $("#homeMaxClips").onchange = (e) => syncHomeMaxClips(e.target.value);
 
   $("#goConfig").onclick = async () => {
     const u = $("#url").value.trim();
@@ -401,6 +469,7 @@ async function viewHome() {
         duration_detected: Boolean(meta.duration_detected),
         resolution: meta.resolution || null,
         thumbnail_url: meta.thumbnail_url || null,
+        max_clips: homeMaxClips,
       };
       location.hash = "#/configure";
     } catch (e) {
@@ -427,6 +496,7 @@ async function viewHome() {
       duration_detected: meta.duration_detected,
       resolution: meta.resolution,
       thumbnail_url: null,
+      max_clips: homeMaxClips,
     };
     location.hash = "#/configure";
   };
@@ -559,8 +629,8 @@ function viewConfigure() {
     customPrompt: "",
     durPreset: initialDur < 30 ? "15-30" : "30-90",
     minLen: initialDur < 30 ? 10 : 30,
-    maxLen: initialDur < 30 ? Math.max(15, initialDur) : 89,
-    maxClips: 8,
+    maxLen: initialDur < 30 ? Math.max(15, initialDur) : 90,
+    maxClips: Math.max(1, Math.min(20, Number(d.max_clips || defaultMaxClips()))),
     mode: "fill",
     captionStyle: "yellow",
     captionSize: "md",
@@ -580,7 +650,7 @@ function viewConfigure() {
 
   const DUR_PRESETS = [
     { id: "15-30", label: "15 a 30 s", min: 15, max: 30 },
-    { id: "30-90", label: "30 a 90 s", min: 30, max: 89 },
+    { id: "30-90", label: "30 a 90 s", min: 30, max: 90 },
     { id: "60-120", label: "1 a 2 min", min: 60, max: 120 },
     { id: "120-300", label: "2 a 5 min", min: 120, max: 300 },
     { id: "custom", label: "Personalizar", min: 20, max: 75 },
@@ -664,8 +734,8 @@ function viewConfigure() {
             ${
               state.durPreset === "custom"
                 ? `<div class="times-grid" style="margin-top:12px">
-                    <div><label class="field-label" style="margin-top:0">Mínimo (s)</label><input class="field" id="cMin" type="number" min="5" max="300" value="${state.minLen}"></div>
-                    <div><label class="field-label" style="margin-top:0">Máximo (s)</label><input class="field" id="cMax" type="number" min="10" max="300" value="${state.maxLen}"></div>
+                    <div><label class="field-label" style="margin-top:0">Mínimo (s)</label><input class="field" id="cMin" type="number" min="5" max="1800" value="${state.minLen}"></div>
+                    <div><label class="field-label" style="margin-top:0">Máximo (s)</label><input class="field" id="cMax" type="number" min="10" max="1800" value="${state.maxLen}"></div>
                   </div>`
                 : ""
             }
@@ -680,11 +750,6 @@ function viewConfigure() {
                 <input class="field num" id="cfgMaxClips" type="number" min="1" max="20" value="${state.maxClips}" style="width:68px;padding:5px 8px">
               </div>
             </div>
-            ${
-              state.maxLen > 89
-                ? `<div class="mut" style="margin-top:8px">Nota: cortes acima de 89 s excedem o limite do Instagram/Facebook Reels (use a opção de liberar limite ao renderizar).</div>`
-                : ""
-            }
           </div>
 
           <div class="config-block" style="border-bottom:0">
@@ -850,12 +915,14 @@ function viewConfigure() {
     app.querySelectorAll("[data-maxc]").forEach((b) => {
       b.onclick = () => {
         state.maxClips = Math.max(1, Math.min(20, Number(b.dataset.maxc) || 8));
+        setDefaultMaxClips(state.maxClips);
         render();
       };
     });
     if ($("#cfgMaxClips")) {
       $("#cfgMaxClips").onchange = (e) => {
         state.maxClips = Math.max(1, Math.min(20, Math.round(Number(e.target.value) || 8)));
+        setDefaultMaxClips(state.maxClips);
         render();
       };
     }
@@ -1077,7 +1144,6 @@ async function viewVideo(id) {
   const logs = Array.isArray(v.logs) ? v.logs : [];
   const logsOpen = OPEN_LOGS.has(id);
   const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
-  const maxReel = CFG.max_reel_seconds || 89;
   const engineLabel =
     v.ai_label
       ? v.ai_label
@@ -1139,7 +1205,7 @@ async function viewVideo(id) {
           ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
                <div style="font-weight:600;margin-bottom:4px">Rascunho pronto para sua IA via MCP</div>
                <div class="mut">
-                 ID do vídeo: <code class="mono">${esc(v.id)}</code> · Foco: <strong>${esc(v.options?.focus || "viral")}</strong> · Duração alvo: <span class="num">${esc(v.options?.min_len || 30)}–${esc(v.options?.max_len || 89)}s</span>
+                 ID do vídeo: <code class="mono">${esc(v.id)}</code> · Foco: <strong>${esc(v.options?.focus || "viral")}</strong> · Duração alvo: <span class="num">${esc(v.options?.min_len || 30)}–${esc(v.options?.max_len || 90)}s</span>
                </div>
                <div class="mut" style="margin-top:6px">
                  No seu cliente MCP, peça para a IA chamar <code class="mono">list_drafts</code>, ler <code class="mono">get_video_config_and_transcript</code> e enviar os cortes com <code class="mono">save_ai_clips</code> (ou usar <code class="mono">generate_clips_with_ai</code>).
@@ -1198,13 +1264,13 @@ async function viewVideo(id) {
       <h2 class="section-title">Cortes sugeridos (${v.clips.length})</h2>
       ${
         v.clips.length
-          ? `<button class="btn ghost sm" id="renderAll">Renderizar todos (até ${maxReel}s)</button>`
+          ? `<button class="btn ghost sm" id="renderAll">Renderizar todos</button>`
           : ""
       }
     </div>
     <div id="clips" class="clips-list">
       ${
-        v.clips.map((c) => clipCard(c, v, maxReel)).join("") ||
+        v.clips.map((c) => clipCard(c, v)).join("") ||
         `<div class="empty-state">${
           isProcessing
             ? "Aguardando análise concluir..."
@@ -1303,32 +1369,30 @@ async function viewVideo(id) {
     $("#renderAll").onclick = async () => {
       let started = 0;
       for (const c of v.clips) {
-        if (c.end - c.start <= maxReel) {
-          try {
-            await api(`/clips/${c.id}/render`, {
-              method: "POST",
-              body: {
-                mode: v.options?.mode || "fill",
-                caption_style: v.options?.caption_style || "yellow",
-                caption_size: v.options?.caption_size || "md",
-                captions: v.options?.captions !== false,
-                uppercase: v.options?.uppercase !== false,
-                max_seconds: maxReel,
-              },
-            });
-            started++;
-          } catch {}
-        }
+        try {
+          await api(`/clips/${c.id}/render`, {
+            method: "POST",
+            body: {
+              mode: v.options?.mode || "fill",
+              caption_style: v.options?.caption_style || "yellow",
+              caption_size: v.options?.caption_size || "md",
+              captions: v.options?.captions !== false,
+              uppercase: v.options?.uppercase !== false,
+            },
+          });
+          CLIP_PREVIEW_TAB.set(c.id, "current");
+          started++;
+        } catch {}
       }
-      toast(started ? `${started} renderizações iniciadas` : "Nenhum corte dentro do limite de Reels");
+      toast(started ? `${started} renderizações iniciadas` : "Não foi possível iniciar as renderizações");
       viewVideo(id);
     };
   }
 
-  v.clips.forEach((c) => wireClip(c, v, maxReel));
+  v.clips.forEach((c) => wireClip(c, v));
 }
 
-function clipCard(c, v, maxReel) {
+function clipCard(c, v) {
   const d = c.end - c.start;
   const defMode = v.options?.mode || "fill";
   const defStyle = v.options?.caption_style || "yellow";
@@ -1337,7 +1401,7 @@ function clipCard(c, v, maxReel) {
   const defUpper = v.options?.uppercase !== false;
 
   return `
-    <div class="clip-card no-render" id="c${c.id}">
+    <div class="clip-card" id="c${c.id}">
       <div>
         <div class="row" style="align-items:flex-start;margin-bottom:12px">
           <span class="score-box">${c.score ?? "-"}</span>
@@ -1345,7 +1409,6 @@ function clipCard(c, v, maxReel) {
             <input class="field" data-f="title" value="${esc(c.title)}">
             <div class="meta-line" style="margin-top:6px">
               <span class="num">${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
-              ${d > maxReel ? `<span class="status-text bad">passa de ${maxReel} s (Reels)</span>` : ""}
               <span aria-hidden="true">·</span>
               <span>${esc(c.reason || "")}</span>
             </div>
@@ -1403,12 +1466,17 @@ function clipCard(c, v, maxReel) {
         </div>
       </div>
 
-      <div class="render-preview-box" data-r></div>
+      <div class="render-preview-box" data-r>
+        <div class="render-slot-frame">
+          <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
+          <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
+        </div>
+      </div>
     </div>
   `;
 }
 
-function wireClip(c, v, maxReel) {
+function wireClip(c, v) {
   const el = $("#c" + c.id);
   const fields = () =>
     Object.fromEntries(
@@ -1428,40 +1496,102 @@ function wireClip(c, v, maxReel) {
     };
   }
 
+  function renderActiveCard(r) {
+    if (r.status === "completed") {
+      return `
+        <div class="render-history-item">
+          <div class="row" style="justify-content:space-between">
+            <span class="status-text ok">${esc(statusText(r.status))}</span>
+            <span class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
+          </div>
+          <video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
+          <div class="row">
+            <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar MP4</a>
+            <button class="btn sm grow" data-p="${r.id}">Agendar</button>
+          </div>
+        </div>`;
+    }
+    if (r.status === "failed") {
+      return `
+        <div class="render-slot-frame failed">
+          <span class="status-text bad">${esc(statusText(r.status))}</span>
+          ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
+        </div>`;
+    }
+    return `
+      <div class="render-slot-frame active">
+        <span class="status-text warn">${esc(statusText(r.status))}</span>
+        <div class="bar" style="width:100%;max-width:180px"><i style="width:55%"></i></div>
+        <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
+      </div>`;
+  }
+
+  function renderHistoryList(older) {
+    return `
+      <div class="render-history-list">
+        ${older
+          .map((r, idx) => {
+            const ver = older.length - idx;
+            return `
+            <div class="render-history-item">
+              <div class="row" style="justify-content:space-between">
+                <span class="mono mut" style="font-size:11.5px">v${ver} · ${fmtDate(r.created_at)}</span>
+                <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}" style="font-size:12px">${esc(statusText(r.status))}</span>
+              </div>
+              ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
+              ${
+                r.status === "completed"
+                  ? `<video controls preload="none" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
+                     <div class="row" style="justify-content:space-between;align-items:center">
+                       <span class="mut num" style="font-size:11.5px">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
+                     </div>
+                     <div class="row">
+                       <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar MP4</a>
+                       <button class="btn sm grow" data-p="${r.id}">Agendar</button>
+                     </div>`
+                  : ""
+              }
+            </div>`;
+          })
+          .join("")}
+      </div>`;
+  }
+
   async function renders() {
     try {
       const rs = await api(`/clips/${c.id}/renders`);
       const box = $("[data-r]", el);
-      if (rs.length > 0) {
-        el.classList.remove("no-render");
-      } else {
-        el.classList.add("no-render");
+      if (rs.length === 0) {
+        box.innerHTML = `
+          <div class="render-slot-frame">
+            <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
+            <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
+          </div>`;
+        return;
       }
-      box.innerHTML = rs
-        .map(
-          (r) => `
-          <div style="border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg-elev)">
-            <div class="row" style="justify-content:space-between;margin-bottom:8px">
-              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}">${esc(statusText(r.status))}</span>
-              ${
-                r.status === "completed"
-                  ? `<span class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>`
-                  : ""
-              }
-            </div>
-            ${r.error ? `<div class="err" style="margin-bottom:8px">${esc(r.error)}</div>` : ""}
-            ${
-              r.status === "completed"
-                ? `<video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
-                   <div class="row" style="margin-top:8px">
-                     <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar MP4</a>
-                     <button class="btn sm grow" data-p="${r.id}">Agendar</button>
-                   </div>`
-                : `<div class="bar"><i style="width:55%"></i></div>`
-            }
-          </div>`
-        )
-        .join("");
+
+      const latest = rs[0];
+      const older = rs.slice(1);
+      const activeTab = older.length > 0 ? CLIP_PREVIEW_TAB.get(c.id) || "current" : "current";
+
+      box.innerHTML = `
+        ${
+          older.length > 0
+            ? `<div class="seg-tabs render-tabs" role="tablist">
+                 <button type="button" class="seg-tab ${activeTab === "current" ? "active" : ""}" data-rtab="current">Atual</button>
+                 <button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">Versões anteriores (${older.length})</button>
+               </div>`
+            : ""
+        }
+        ${activeTab === "history" && older.length > 0 ? renderHistoryList(older) : renderActiveCard(latest)}
+      `;
+
+      box.querySelectorAll("[data-rtab]").forEach((btn) => {
+        btn.onclick = () => {
+          CLIP_PREVIEW_TAB.set(c.id, btn.dataset.rtab);
+          renders();
+        };
+      });
 
       box.querySelectorAll("[data-p]").forEach((b) => {
         b.onclick = () => openSchedule(b.dataset.p, c);
@@ -1490,7 +1620,6 @@ function wireClip(c, v, maxReel) {
     try {
       const f = fields();
       await api("/clips/" + c.id, { method: "PATCH", body: f });
-      const dur = f.end - f.start;
       await api(`/clips/${c.id}/render`, {
         method: "POST",
         body: {
@@ -1500,9 +1629,9 @@ function wireClip(c, v, maxReel) {
           caption_size: $('[data-o="caption_size"]', el).value,
           captions: $('[data-o="captions"]', el).checked,
           uppercase: $('[data-o="uppercase"]', el).checked,
-          max_seconds: dur > maxReel ? null : maxReel,
         },
       });
+      CLIP_PREVIEW_TAB.set(c.id, "current");
       toast("Renderização iniciada");
       renders();
     } catch (e) {
@@ -1712,7 +1841,7 @@ async function viewAccounts() {
         ${p.fields
           .map(
             (f) => `<label class="field-label">${esc(f.label)}</label>
-          <input class="field" data-k="${f.key}" ${f.secret ? 'type="password"' : ""} placeholder="${esc(f.help || "")}">`
+          <input class="field ${f.secret ? "secret-input" : ""}" data-k="${f.key}" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" placeholder="${esc(f.help || "")}">`
           )
           .join("")}
         ${
@@ -2468,7 +2597,7 @@ async function viewSettings(freshToken = null) {
                  </div>
                  <div style="margin-top:10px">
                    <label class="field-label" style="margin-top:0">Chave de API</label>
-                   <input class="field mono" id="aiKey" type="password" autocomplete="off" placeholder="${ai.source === "web" ? "Deixe em branco para manter a chave atual" : "Cole sua API key aqui..."}">
+                   <input class="field mono secret-input" id="aiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${ai.source === "web" ? "Deixe em branco para manter a chave atual" : "Cole sua API key aqui..."}">
                  </div>
                  <div class="row" style="margin-top:10px">
                    <button class="btn sm" type="button" id="saveAiBtn">Salvar IA</button>
@@ -2901,14 +3030,18 @@ async function route() {
   }
 }
 
+suppressNonLoginAutofill(document.body);
+const autofillObserver = new MutationObserver(() => suppressNonLoginAutofill(document.body));
+autofillObserver.observe(document.body, { childList: true, subtree: true });
+
 window.addEventListener("hashchange", route);
-fetch("/api/config")
+fetch("/api/config", { credentials: "same-origin" })
   .then((r) => r.json())
   .then((c) => {
     CFG = c;
     route();
   })
   .catch(() => {
-    CFG = { registration_open: true, max_reel_seconds: 89, gemini_configured: false };
+    CFG = { registration_open: true, max_reel_seconds: null, gemini_configured: false };
     route();
   });

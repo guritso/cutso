@@ -1,4 +1,3 @@
-import { MAX_REEL_SECONDS } from "./config.js";
 import type { Transcript, TranscriptWord } from "./store.js";
 
 const STOP = new Set(
@@ -276,8 +275,7 @@ export function selectClips(
   } = {}
 ): SelectedClip[] {
   const minLen = Math.max(5, opts.min_len ?? 20);
-  const rawMax = opts.max_len ?? 75;
-  const maxLen = rawMax <= MAX_REEL_SECONDS ? Math.min(rawMax, MAX_REEL_SECONDS - 1.0) : rawMax;
+  const maxLen = Math.max(minLen + 5, Number(opts.max_len ?? 75));
   const maxClips = Math.min(20, Math.max(1, Number(opts.max_clips ?? 8)));
   const minScore = opts.min_score ?? 2.5;
   const targetMid = (minLen + maxLen) / 2;
