@@ -485,6 +485,99 @@ export async function syncPostizIntegrations(
   throw new Error(lastErr);
 }
 
+const POSTIZ_CONTENT_LIMITS: Record<string, number> = {
+  x: 280,
+  bluesky: 300,
+  threads: 500,
+  mastodon: 500,
+  tiktok: 2200,
+  instagram: 2200,
+  "instagram-standalone": 2200,
+  linkedin: 3000,
+  "linkedin-page": 3000,
+  facebook: 5000,
+  youtube: 5000,
+};
+
+function normalizePostizTitle(title: string, description: string, maxLen: number): string {
+  const raw = (title || description || "Cutso").replace(/\s+/g, " ").trim();
+  const base = raw.length >= 2 ? raw : "Cutso Short";
+  return base.slice(0, maxLen).trim() || "Cutso";
+}
+
+function formatPostizContent(identifier: string, title: string, description: string): string {
+  const id = identifier.trim().toLowerCase();
+  const limit = POSTIZ_CONTENT_LIMITS[id] ?? 2200;
+  const full = `${title}\n\n${description}`.trim() || title.trim() || description.trim() || "Cutso";
+  if (full.length <= limit) return full;
+  if (title.trim() && title.trim().length <= limit) {
+    return title.trim();
+  }
+  return full.slice(0, Math.max(1, limit - 1)).trimEnd() + "…";
+}
+
+export function buildPostizSettings(
+  identifier: string,
+  title: string,
+  description = ""
+): Record<string, unknown> {
+  const id = (identifier || "instagram").trim().toLowerCase();
+  switch (id) {
+    case "youtube":
+      return {
+        __type: "youtube",
+        title: normalizePostizTitle(title, description, 100),
+        type: "public",
+        selfDeclaredMadeForKids: "no",
+      };
+    case "instagram":
+    case "instagram-standalone":
+      return {
+        __type: id,
+        post_type: "post",
+        is_trial_reel: false,
+        collaborators: [],
+      };
+    case "facebook":
+      return {
+        __type: "facebook",
+        post_type: "post",
+        title: normalizePostizTitle(title, description, 255),
+      };
+    case "tiktok":
+      return {
+        __type: "tiktok",
+        title: normalizePostizTitle(title, description, 90),
+        privacy_level: "PUBLIC_TO_EVERYONE",
+        duet: true,
+        stitch: true,
+        comment: true,
+        autoAddMusic: "no",
+        content_posting_method: "DIRECT_POST",
+      };
+    case "x":
+      return {
+        __type: "x",
+        who_can_reply_post: "everyone",
+        made_with_ai: false,
+        paid_partnership: false,
+      };
+    case "threads":
+      return {
+        __type: "threads",
+        made_with_ai: false,
+      };
+    case "linkedin":
+    case "linkedin-page":
+      return {
+        __type: id,
+        post_as_images_carousel: false,
+      };
+    default:
+      return { __type: id };
+  }
+}
+
 const PostizProvider: Provider = {
   id: "postiz",
   name: "Postso / Postiz (completo)",
@@ -531,9 +624,12 @@ const PostizProvider: Provider = {
       body: fd,
     });
     if (!upRes.ok) {
-      throw new Error("Postso (upload): " + (await upRes.text()).slice(0, 300));
+      throw new Error("Postso (upload): " + (await upRes.text()).slice(0, 600));
     }
     const media = (await upRes.json()) as { id?: string; path?: string };
+    if (!media?.id || !media?.path) {
+      throw new Error("Postso (upload): resposta sem id/path da mídia");
+    }
     const postRes = await fetch(`${base}/posts`, {
       method: "POST",
       headers: {
@@ -545,27 +641,39 @@ const PostizProvider: Provider = {
         shortLink: false,
         date: new Date().toISOString(),
         tags: [],
-        posts: targets.map((ch) => ({
-          integration: { id: ch.id },
-          value: [
-            {
-              content: `${title}\n\n${description}`.trim(),
-              image: [{ id: media.id, path: media.path }],
-            },
-          ],
-          settings:
-            ch.identifier === "youtube"
-              ? { __type: "youtube", title: title.slice(0, 100), type: "public" }
-              : { __type: ch.identifier || "instagram" },
-        })),
+        posts: targets.map((ch) => {
+          const id = (ch.identifier || network || "instagram").trim().toLowerCase();
+          return {
+            integration: { id: ch.id },
+            value: [
+              {
+                content: formatPostizContent(id, title, description),
+                image: [{ id: media.id, path: media.path }],
+              },
+            ],
+            settings: buildPostizSettings(id, title, description),
+          };
+        }),
       }),
     });
     if (!postRes.ok) {
-      throw new Error("Postso (post): " + (await postRes.text()).slice(0, 300));
+      throw new Error("Postso (post): " + (await postRes.text()).slice(0, 600));
     }
     const bodyText = await postRes.text();
+    let parsedId = bodyText.slice(0, 80);
+    try {
+      const parsed = JSON.parse(bodyText) as
+        | Array<{ postId?: string; id?: string }>
+        | { postId?: string; id?: string };
+      const first = Array.isArray(parsed) ? parsed[0] : parsed;
+      if (first?.postId || first?.id) {
+        parsedId = String(first.postId || first.id);
+      }
+    } catch {
+      // mantém fallback textual
+    }
     return {
-      id: bodyText.slice(0, 60),
+      id: parsedId,
       url: "",
       note: `Postso (${targets.map((t) => t.identifier).join(", ")})`,
     };
