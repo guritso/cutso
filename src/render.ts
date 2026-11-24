@@ -141,14 +141,18 @@ export async function renderClip(params: {
 
   const assName = `${path.parse(params.outPath).name}.ass`;
   const assPath = path.join(workDir, assName);
-  const useCaptions = params.captions ?? true;
+  let useCaptions = params.captions ?? true;
 
   if (useCaptions) {
     const assText = buildAss(params.transcript, params.start, params.end, {
       upper: params.upper ?? true,
       captionStyle: params.captionStyle ?? "yellow",
     });
-    fs.writeFileSync(assPath, assText, "utf-8");
+    if (assText.includes("Dialogue:")) {
+      fs.writeFileSync(assPath, assText, "utf-8");
+    } else {
+      useCaptions = false;
+    }
   }
 
   const subFilter = useCaptions ? `,ass=${assName}` : "";

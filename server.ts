@@ -4,7 +4,17 @@ import express, { type Request, type Response, type NextFunction } from "express
 import cookieParser from "cookie-parser";
 import multer from "multer";
 import * as auth from "./src/auth.js";
+import { isGeminiConfigured } from "./src/ai.js";
 import { MAX_REEL_SECONDS, PORT, PUBLIC_URL, UPLOADS_DIR, ensureDirs } from "./src/config.js";
+import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
+import {
+  createMcpToken,
+  disconnectMcpSession,
+  listMcpSessions,
+  listMcpTokens,
+  mountMcpRoutes,
+  revokeMcpToken,
+} from "./src/mcp.js";
 import { describeProviders, getProvider } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { db, loadStore, newId, now, saveStore, type Clip, type Render, type Video } from "./src/store.js";
@@ -134,6 +144,7 @@ app.get("/api/config", (_req, res) => {
   res.json({
     registration_open: auth.registrationOpen(),
     max_reel_seconds: MAX_REEL_SECONDS,
+    gemini_configured: isGeminiConfigured(),
   });
 });
 
@@ -190,7 +201,7 @@ app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
     res.status(400).json({ detail: err instanceof Error ? err.message : "link inválido" });
     return;
   }
-  const meta = await services.probeUrlMetadata(url);
+  const meta = await services.probeUrlMetadata(url, req.uid);
   res.json(meta);
 });
 
@@ -278,10 +289,19 @@ app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) =>
 
 app.get("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
-  res.json(db.transcripts.get(v.id) || { language: "pt", duration: v.duration || 0, segments: [] });
+  res.json(db.transcripts.get(v.id) || { language: "pt", duration: v.duration || 0, source: "none", segments: [] });
 });
 
-app.post("/api/videos/:videoId/reanalyze", currentUser, (req: AuthedRequest, res) => {
+app.put("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
+  const v = ownVideo(String(req.params.videoId), req.uid!);
+  const text = String(req.body?.text || "");
+  const tr = services.buildTranscriptFromPlainText(text, v.duration || 120);
+  db.transcripts.set(v.id, tr);
+  saveStore();
+  res.json(tr);
+});
+
+app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
   const body = (req.body && typeof req.body === "object") ? req.body : {};
   const min_len = Number(body.min_len ?? req.query.min_len ?? v.options.min_len ?? 20);
@@ -293,9 +313,14 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, (req: AuthedRequest, res
     min_len,
     max_len,
     max_clips,
+    save_as_draft: false,
   };
-  v.options = opts;
-  res.json(services.regenerateClips(v.id, undefined, opts));
+  try {
+    const out = await services.generateClipsForVideo(v.id, opts);
+    res.json(out.clips);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao gerar cortes" });
+  }
 });
 
 app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
@@ -507,6 +532,52 @@ app.get(/^\/public\/render\/([^/]+)\.mp4$/, (req, res) => {
   }
   res.type("video/mp4").sendFile(path.resolve(r.path));
 });
+
+// ---------- configurações (cookies YouTube + MCP) ----------
+
+app.get("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+  res.json(getUserCookiesInfo(req.uid!));
+});
+
+app.put("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+  try {
+    const raw = String(req.body?.cookies || "");
+    const info = saveUserCookies(req.uid!, raw);
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "cookies inválidos" });
+  }
+});
+
+app.delete("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+  deleteUserCookies(req.uid!);
+  res.json({ ok: true });
+});
+
+app.get("/api/settings/mcp", currentUser, (req: AuthedRequest, res) => {
+  res.json({
+    gemini_configured: isGeminiConfigured(),
+    tokens: listMcpTokens(req.uid!),
+    sessions: listMcpSessions(req.uid!),
+  });
+});
+
+app.post("/api/settings/mcp/tokens", currentUser, (req: AuthedRequest, res) => {
+  const label = String(req.body?.label || "Cliente MCP");
+  res.json(createMcpToken(req.uid!, label));
+});
+
+app.delete("/api/settings/mcp/tokens/:tokenId", currentUser, (req: AuthedRequest, res) => {
+  revokeMcpToken(req.uid!, String(req.params.tokenId));
+  res.json({ ok: true });
+});
+
+app.delete("/api/settings/mcp/sessions/:sessionId", currentUser, (req: AuthedRequest, res) => {
+  disconnectMcpSession(req.uid!, String(req.params.sessionId));
+  res.json({ ok: true });
+});
+
+mountMcpRoutes(app);
 
 // Error handler for helper throws (e.g. ownVideo/ownClip 404)
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {

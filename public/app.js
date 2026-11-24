@@ -6,7 +6,7 @@ const topbar = $("#topbar");
 let ME = null;
 let CFG = {};
 let poll = null;
-let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, resolution, thumbnail_url }
+let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, duration_detected, resolution, thumbnail_url }
 
 let TOKEN = "";
 
@@ -37,12 +37,26 @@ const fmt = (s) => {
   return `${m}:${String(r).padStart(2, "0")}`;
 };
 
+function fmtDate(ts) {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleString("pt-BR");
+}
+
 function toast(m) {
   const t = $("#toast");
   t.textContent = m;
   t.classList.add("show");
   clearTimeout(t._h);
-  t._h = setTimeout(() => t.classList.remove("show"), 3200);
+  t._h = setTimeout(() => t.classList.remove("show"), 3400);
+}
+
+async function copyText(text, label = "Copiado") {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch {
+    toast("Não foi possível copiar automaticamente");
+  }
 }
 
 async function api(path, opts = {}) {
@@ -78,6 +92,7 @@ const ICONS = {
   link: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
   upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+  settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
 };
 
 function renderShell(activeRoute, topTitle, backHref = null) {
@@ -112,6 +127,10 @@ function renderShell(activeRoute, topTitle, backHref = null) {
       ${navLink("#/posts", ICONS.calendar, "Agenda", "posts")}
       ${navLink("#/accounts", ICONS.users, "Contas", "accounts")}
     </div>
+    <div class="nav-section">
+      <div class="nav-label">Sistema</div>
+      ${navLink("#/settings", ICONS.settings, "Configurações", "settings")}
+    </div>
     <div class="sidebar-foot">
       <div class="user-row">
         <span class="user-email" title="${esc(ME.email)}">${esc(ME.email)}</span>
@@ -141,6 +160,7 @@ function renderShell(activeRoute, topTitle, backHref = null) {
       <span>${esc(topTitle)}</span>
     </div>
     <div class="topbar-actions">
+      <a class="btn ghost sm" href="#/settings">MCP & Cookies</a>
       <a class="btn ghost sm" href="#/exports">Exportados</a>
     </div>
   `;
@@ -236,11 +256,11 @@ function readLocalVideoMeta(file) {
       const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 90;
       const res = vid.videoHeight ? `${vid.videoHeight}p` : null;
       URL.revokeObjectURL(url);
-      resolve({ duration: dur, resolution: res });
+      resolve({ duration: dur, duration_detected: Number.isFinite(vid.duration) && vid.duration > 0, resolution: res });
     };
     vid.onerror = () => {
       URL.revokeObjectURL(url);
-      resolve({ duration: 90, resolution: null });
+      resolve({ duration: 90, duration_detected: false, resolution: null });
     };
     vid.src = url;
   });
@@ -251,6 +271,7 @@ async function viewHome() {
   let allVideos = [];
   let searchQ = "";
   let sortMode = "recent";
+  let statusFilter = "all";
 
   app.innerHTML = `
     <div class="hero-drop">
@@ -264,11 +285,19 @@ async function viewHome() {
         </label>
       </div>
       <button class="hero-cta" id="goConfig">Gerar cortes agora ›</button>
-      <div class="hero-note">Clipe apenas conteúdo seu ou autorizado · Cortes verticais 9:16 com legendas em MP4</div>
+      <div class="hero-note">Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP</div>
     </div>
 
     <div class="section-bar">
-      <h2 class="section-title">Seus clipes</h2>
+      <div class="row">
+        <h2 class="section-title">Seus clipes</h2>
+        <div class="filter-tabs" id="statusTabs">
+          <button type="button" class="tab-btn active" data-st="all">Todos</button>
+          <button type="button" class="tab-btn" data-st="ready">Prontos</button>
+          <button type="button" class="tab-btn" data-st="draft">Rascunhos MCP</button>
+          <button type="button" class="tab-btn" data-st="failed">Erros</button>
+        </div>
+      </div>
       <div class="toolbar-group">
         <input class="search-input" id="search" type="search" placeholder="Buscar vídeos...">
         <select class="field" id="sort" style="width:auto;padding:7px 10px">
@@ -304,6 +333,7 @@ async function viewHome() {
         title: meta.title || u,
         author: meta.author || "Link externo",
         duration: meta.duration || 180,
+        duration_detected: Boolean(meta.duration_detected),
         resolution: meta.resolution || null,
         thumbnail_url: meta.thumbnail_url || null,
       };
@@ -329,6 +359,7 @@ async function viewHome() {
       title: f.name.replace(/\.[^.]+$/, ""),
       author: "Arquivo local",
       duration: meta.duration,
+      duration_detected: meta.duration_detected,
       resolution: meta.resolution,
       thumbnail_url: null,
     };
@@ -337,12 +368,15 @@ async function viewHome() {
 
   function renderList() {
     const q = searchQ.trim().toLowerCase();
-    let list = allVideos.filter(
-      (v) =>
+    let list = allVideos.filter((v) => {
+      const matchesQ =
         !q ||
         (v.title || "").toLowerCase().includes(q) ||
-        (v.author || "").toLowerCase().includes(q)
-    );
+        (v.author || "").toLowerCase().includes(q);
+      if (!matchesQ) return false;
+      if (statusFilter === "all") return true;
+      return v.status === statusFilter;
+    });
     if (sortMode === "clips") {
       list = [...list].sort((a, b) => (b.clips_count || 0) - (a.clips_count || 0));
     } else if (sortMode === "duration") {
@@ -354,7 +388,7 @@ async function viewHome() {
       el.className = "";
       el.innerHTML = `<div class="empty-state">
         <p style="margin:0 0 8px;color:var(--fg);font-weight:600">${
-          allVideos.length ? "Nenhum resultado para essa busca." : "Nenhum vídeo analisado ainda."
+          allVideos.length ? "Nenhum vídeo encontrado neste filtro." : "Nenhum vídeo analisado ainda."
         }</p>
         <p class="mut" style="margin:0">Cole um link acima ou envie um arquivo MP4/MOV para gerar cortes 9:16.</p>
       </div>`;
@@ -371,9 +405,11 @@ async function viewHome() {
         const statusLabel =
           v.status === "ready"
             ? `${v.clips_count} cortes`
-            : v.status === "failed"
-              ? "Falhou"
-              : v.message || v.status;
+            : v.status === "draft"
+              ? "Rascunho MCP"
+              : v.status === "failed"
+                ? "Falhou"
+                : v.message || v.status;
         return `
           <a class="project-card" href="#/v/${v.id}">
             <div class="thumb-wrap">
@@ -392,7 +428,7 @@ async function viewHome() {
                 ${v.author ? `<span aria-hidden="true">·</span><span>${esc(v.author)}</span>` : ""}
               </div>
               ${
-                ["ready", "failed"].includes(v.status)
+                ["ready", "failed", "draft"].includes(v.status)
                   ? ""
                   : `<div class="bar"><i style="width:${v.progress || 10}%"></i></div>`
               }
@@ -404,13 +440,22 @@ async function viewHome() {
       .join("");
   }
 
+  $("#statusTabs").querySelectorAll("[data-st]").forEach((b) => {
+    b.onclick = () => {
+      statusFilter = b.dataset.st;
+      $("#statusTabs").querySelectorAll("[data-st]").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      renderList();
+    };
+  });
+
   async function load() {
     try {
       allVideos = await api("/videos");
       if (location.hash !== "#/" && location.hash !== "") return;
       renderList();
       clearTimeout(poll);
-      if (allVideos.some((v) => !["ready", "failed"].includes(v.status))) {
+      if (allVideos.some((v) => !["ready", "failed", "draft"].includes(v.status))) {
         poll = setTimeout(load, 2500);
       }
     } catch (e) {
@@ -431,7 +476,7 @@ async function viewHome() {
   await load();
 }
 
-// ---------- configure: Gerar clipes (Screenshot 2) ----------
+// ---------- configure: Gerar clipes / Salvar rascunho MCP ----------
 function viewConfigure() {
   if (!PENDING_DRAFT) {
     location.hash = "#/";
@@ -440,15 +485,16 @@ function viewConfigure() {
   const d = PENDING_DRAFT;
   renderShell("home", "Gerar clipes", "#/");
 
-  const totalDur = Math.max(30, Math.round(d.duration || 180));
+  const initialDur = Math.max(5, Math.round(d.duration || 180));
   const state = {
+    totalDur: initialDur,
     trimStart: 0,
-    trimEnd: totalDur,
+    trimEnd: initialDur,
     focus: "viral",
     customPrompt: "",
-    durPreset: "30-90",
-    minLen: 30,
-    maxLen: 89,
+    durPreset: initialDur < 30 ? "15-30" : "30-90",
+    minLen: initialDur < 30 ? 10 : 30,
+    maxLen: initialDur < 30 ? Math.max(15, initialDur) : 89,
     mode: "fill",
     captionStyle: "yellow",
     captions: true,
@@ -461,7 +507,7 @@ function viewConfigure() {
     { id: "podcast", label: "🎙 Podcast", desc: "Blocos narrativos completos de pergunta e resposta." },
     { id: "dicas", label: "💡 Dicas", desc: "Explicações práticas, passos e aprendizados." },
     { id: "polemicas", label: "🔥 Polêmicas", desc: "Opiniões fortes, contrastes e debates." },
-    { id: "custom", label: "✎ Escrever", desc: "Prioriza trechos com as palavras-chave que você informar." },
+    { id: "custom", label: "✎ Escrever", desc: "Prioriza trechos com o tema ou instruções que você escrever." },
   ];
 
   const DUR_PRESETS = [
@@ -479,10 +525,10 @@ function viewConfigure() {
   ];
 
   function estClipsText() {
-    const span = Math.max(10, state.trimEnd - state.trimStart);
+    const span = Math.max(5, state.trimEnd - state.trimStart);
     const avg = (state.minLen + state.maxLen) / 2;
-    const est = Math.max(1, Math.min(12, Math.round(span / Math.max(20, avg))));
-    const low = Math.max(1, est - 2);
+    const est = Math.max(1, Math.min(12, Math.round(span / Math.max(15, avg))));
+    const low = Math.max(1, est - 1);
     const high = Math.min(15, est + 2);
     return `≈ ${low} a ${high} clipes`;
   }
@@ -502,13 +548,23 @@ function viewConfigure() {
             <div class="range-dual">
               <div>
                 <label class="field-label" style="margin-top:0" id="rngStartLbl">Início (${fmt(state.trimStart)})</label>
-                <input id="rngStart" type="range" min="0" max="${totalDur - 5}" value="${state.trimStart}">
+                <input id="rngStart" type="range" min="0" max="${Math.max(1, state.totalDur - 5)}" value="${state.trimStart}">
+                <input id="numStart" class="field num" type="number" min="0" max="${Math.max(1, state.totalDur - 5)}" value="${state.trimStart}" style="margin-top:6px">
               </div>
               <div>
                 <label class="field-label" style="margin-top:0" id="rngEndLbl">Fim (${fmt(state.trimEnd)})</label>
-                <input id="rngEnd" type="range" min="5" max="${totalDur}" value="${state.trimEnd}">
+                <input id="rngEnd" type="range" min="5" max="${state.totalDur}" value="${state.trimEnd}">
+                <input id="numEnd" class="field num" type="number" min="5" max="${state.totalDur}" value="${state.trimEnd}" style="margin-top:6px">
               </div>
             </div>
+            ${
+              !d.duration_detected
+                ? `<div class="row" style="margin-top:10px">
+                     <span class="mut">Duração automática indisponível sem cookies neste link; ajuste a duração total (s) ou <a href="#/settings" style="color:var(--acc);text-decoration:underline">configure cookies.txt</a>:</span>
+                     <input id="totalDurInput" class="field num" type="number" min="10" max="36000" value="${state.totalDur}" style="width:110px;padding:6px 10px">
+                   </div>`
+                : `<div class="mut" style="margin-top:8px">Duração real detectada: <strong class="num">${fmt(state.totalDur)}</strong> (${state.totalDur} s)</div>`
+            }
           </div>
 
           <div class="config-block">
@@ -523,7 +579,7 @@ function viewConfigure() {
             <div class="mut" style="margin-top:10px">${focusObj.desc}</div>
             ${
               state.focus === "custom"
-                ? `<div style="margin-top:10px"><input class="field" id="customPrompt" value="${esc(state.customPrompt)}" placeholder="Ex.: produtividade, vendas, inteligência artificial..."></div>`
+                ? `<div style="margin-top:10px"><input class="field" id="customPrompt" value="${esc(state.customPrompt)}" placeholder="Ex.: momentos falando sobre vendas, IA ou bastidores..."></div>`
                 : ""
             }
           </div>
@@ -597,7 +653,7 @@ function viewConfigure() {
             </div>
             <div class="grow">
               <div class="project-title">${esc(d.title)}</div>
-              <div class="mut">${esc(d.author)} · <span class="num">${fmt(totalDur)}</span></div>
+              <div class="mut">${esc(d.author)} · <span class="num" id="sumTotalDur">${fmt(state.totalDur)}</span></div>
             </div>
           </div>
           <div class="summary-kv">
@@ -609,10 +665,11 @@ function viewConfigure() {
             <strong class="num" id="sumMin">${analyzedMin} min</strong>
           </div>
           <div class="summary-kv">
-            <span class="mut">Origem</span>
-            <strong>${d.kind === "file" ? "Arquivo local (FFmpeg completo)" : "Link externo"}</strong>
+            <span class="mut">Motor na web</span>
+            <strong>${CFG.gemini_configured ? "Gemini AI ativo" : "Rascunho MCP / Heurística"}</strong>
           </div>
           <button class="hero-cta" id="startBtn" style="margin-top:4px">Gerar clipes</button>
+          <button class="btn ghost" id="draftBtn" style="width:100%">Salvar como rascunho (MCP)</button>
           <a class="btn ghost" href="#/" style="width:100%">Cancelar</a>
         </aside>
       </div>
@@ -622,23 +679,43 @@ function viewConfigure() {
       $("#rngText").textContent = `${fmt(state.trimStart)} - ${fmt(state.trimEnd)}`;
       $("#rngStartLbl").textContent = `Início (${fmt(state.trimStart)})`;
       $("#rngEndLbl").textContent = `Fim (${fmt(state.trimEnd)})`;
+      $("#rngStart").value = String(state.trimStart);
+      $("#numStart").value = String(state.trimStart);
+      $("#rngEnd").value = String(state.trimEnd);
+      $("#numEnd").value = String(state.trimEnd);
       $("#estText").textContent = estClipsText();
       $("#sumEst").textContent = estClipsText();
       $("#sumMin").textContent = `${Math.max(1, Math.ceil((state.trimEnd - state.trimStart) / 60))} min`;
+      $("#sumTotalDur").textContent = fmt(state.totalDur);
     }
 
-    $("#rngStart").oninput = (e) => {
-      const val = Math.min(Number(e.target.value), state.trimEnd - 5);
-      state.trimStart = val;
-      e.target.value = String(val);
+    const updateStart = (raw) => {
+      state.trimStart = Math.max(0, Math.min(Math.round(Number(raw) || 0), state.trimEnd - 5));
       syncRangeLabels();
     };
-    $("#rngEnd").oninput = (e) => {
-      const val = Math.max(Number(e.target.value), state.trimStart + 5);
-      state.trimEnd = val;
-      e.target.value = String(val);
+    const updateEnd = (raw) => {
+      state.trimEnd = Math.min(state.totalDur, Math.max(Math.round(Number(raw) || 5), state.trimStart + 5));
       syncRangeLabels();
     };
+
+    $("#rngStart").oninput = (e) => updateStart(e.target.value);
+    $("#numStart").onchange = (e) => updateStart(e.target.value);
+    $("#rngEnd").oninput = (e) => updateEnd(e.target.value);
+    $("#numEnd").onchange = (e) => updateEnd(e.target.value);
+
+    if ($("#totalDurInput")) {
+      $("#totalDurInput").onchange = (e) => {
+        const nextTotal = Math.max(10, Math.min(36000, Math.round(Number(e.target.value) || 180)));
+        state.totalDur = nextTotal;
+        state.trimEnd = nextTotal;
+        state.trimStart = Math.min(state.trimStart, nextTotal - 5);
+        $("#rngStart").max = String(Math.max(1, nextTotal - 5));
+        $("#numStart").max = String(Math.max(1, nextTotal - 5));
+        $("#rngEnd").max = String(nextTotal);
+        $("#numEnd").max = String(nextTotal);
+        syncRangeLabels();
+      };
+    }
 
     app.querySelectorAll("[data-focus]").forEach((b) => {
       b.onclick = () => {
@@ -676,15 +753,9 @@ function viewConfigure() {
       };
     }
 
-    $("#cfgMode").onchange = (e) => {
-      state.mode = e.target.value;
-    };
-    $("#cfgCap").onchange = (e) => {
-      state.captions = e.target.checked;
-    };
-    $("#cfgUp").onchange = (e) => {
-      state.uppercase = e.target.checked;
-    };
+    $("#cfgMode").onchange = (e) => { state.mode = e.target.value; };
+    $("#cfgCap").onchange = (e) => { state.captions = e.target.checked; };
+    $("#cfgUp").onchange = (e) => { state.uppercase = e.target.checked; };
     app.querySelectorAll("[data-style]").forEach((b) => {
       b.onclick = () => {
         state.captionStyle = b.dataset.style;
@@ -692,10 +763,17 @@ function viewConfigure() {
       };
     });
 
-    $("#startBtn").onclick = async () => {
-      const btn = $("#startBtn");
-      btn.disabled = true;
-      btn.textContent = d.kind === "file" ? "Enviando arquivo..." : "Iniciando análise...";
+    const submit = async (saveAsDraft) => {
+      const startBtn = $("#startBtn");
+      const draftBtn = $("#draftBtn");
+      startBtn.disabled = true;
+      draftBtn.disabled = true;
+      if (saveAsDraft) {
+        draftBtn.textContent = d.kind === "file" ? "Salvando rascunho..." : "Criando rascunho...";
+      } else {
+        startBtn.textContent = d.kind === "file" ? "Enviando arquivo..." : "Iniciando análise...";
+      }
+
       const options = {
         trim_start: state.trimStart,
         trim_end: state.trimEnd,
@@ -707,6 +785,7 @@ function viewConfigure() {
         captions: state.captions,
         caption_style: state.captionStyle,
         uppercase: state.uppercase,
+        save_as_draft: saveAsDraft,
       };
       try {
         let res;
@@ -724,7 +803,7 @@ function viewConfigure() {
               meta: {
                 title: d.title,
                 author: d.author,
-                duration: d.duration,
+                duration: state.totalDur,
                 resolution: d.resolution,
                 thumbnail_url: d.thumbnail_url,
               },
@@ -735,22 +814,39 @@ function viewConfigure() {
         location.hash = "#/v/" + res.video_id;
       } catch (err) {
         toast(err.message);
-        btn.disabled = false;
-        btn.textContent = "Gerar clipes";
+        startBtn.disabled = false;
+        draftBtn.disabled = false;
+        startBtn.textContent = "Gerar clipes";
+        draftBtn.textContent = "Salvar como rascunho (MCP)";
       }
     };
+
+    $("#startBtn").onclick = () => submit(false);
+    $("#draftBtn").onclick = () => submit(true);
   }
 
   render();
 }
 
-// ---------- vídeo e cortes ----------
+// ---------- vídeo, transcrição e cortes ----------
 async function viewVideo(id) {
-  const v = await api("/videos/" + id);
+  const [v, tr] = await Promise.all([
+    api("/videos/" + id),
+    api(`/videos/${id}/transcript`).catch(() => ({ segments: [], source: "none" })),
+  ]);
   renderShell("home", v.title || "Vídeo", "#/");
 
-  const isProcessing = !["ready", "failed"].includes(v.status);
+  const isDraft = v.status === "draft";
+  const isProcessing = !["ready", "failed", "draft"].includes(v.status);
   const maxReel = CFG.max_reel_seconds || 89;
+  const engineLabel =
+    v.analysis_engine === "gemini"
+      ? "Gemini AI"
+      : v.analysis_engine === "mcp"
+        ? "IA via MCP"
+        : v.analysis_engine === "heuristic"
+          ? "Automático"
+          : "Aguardando";
 
   app.innerHTML = `
     <div class="card" style="margin-bottom:18px">
@@ -762,14 +858,32 @@ async function viewVideo(id) {
             ${v.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(v.duration)}</span>` : ""}
             ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
             <span aria-hidden="true">·</span>
-            <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "warn"}">${esc(v.status)}</span>
+            <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "warn"}">${
+              isDraft ? "Rascunho MCP" : esc(v.status)
+            }</span>
+            ${v.status === "ready" ? `<span aria-hidden="true">·</span><span>${esc(engineLabel)}</span>` : ""}
           </div>
         </div>
         <div class="row">
-          <button class="btn ghost sm" id="re">Reanalisar</button>
+          <button class="btn ghost sm" id="re">${isDraft ? "Gerar agora na web" : "Reanalisar"}</button>
           <button class="btn danger sm" id="del">Excluir</button>
         </div>
       </div>
+
+      ${
+        isDraft
+          ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+               <div style="font-weight:600;margin-bottom:4px">Rascunho pronto para sua IA via MCP</div>
+               <div class="mut">
+                 ID do vídeo: <code class="mono">${esc(v.id)}</code> · Foco: <strong>${esc(v.options?.focus || "viral")}</strong> · Duração alvo: <span class="num">${esc(v.options?.min_len || 30)}–${esc(v.options?.max_len || 89)}s</span>
+               </div>
+               <div class="mut" style="margin-top:6px">
+                 No seu cliente MCP, peça para a IA chamar <code class="mono">list_drafts</code>, ler <code class="mono">get_video_config_and_transcript</code> e enviar os cortes com <code class="mono">save_ai_clips</code> (ou usar <code class="mono">generate_clips_with_ai</code>).
+               </div>
+             </div>`
+          : ""
+      }
+
       ${
         !v.has_real_media && v.status === "ready"
           ? `<div class="mut" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
@@ -777,26 +891,92 @@ async function viewVideo(id) {
              </div>`
           : ""
       }
-      ${isProcessing ? `<div class="bar" style="margin-top:12px"><i style="width:60%"></i></div><div class="mut" style="margin-top:6px">Analisando vídeo e selecionando melhores trechos...</div>` : ""}
+      ${isProcessing ? `<div class="bar" style="margin-top:12px"><i style="width:60%"></i></div><div class="mut" style="margin-top:6px">Analisando vídeo e preparando transcrição...</div>` : ""}
       ${v.status === "failed" ? `<div class="err">${esc(v.error)}</div>` : ""}
     </div>
 
+    <details class="card" style="margin-bottom:18px" ${tr.segments?.length ? "" : "open"}>
+      <summary style="cursor:pointer;font-weight:600">
+        Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(tr.source || "nenhuma")})
+      </summary>
+      <div style="margin-top:12px">
+        ${
+          tr.segments?.length
+            ? `<div class="transcript-list">
+                ${tr.segments
+                  .slice(0, 120)
+                  .map(
+                    (s) => `<div class="transcript-row">
+                      <span class="mono mut">${fmt(s.start)}</span>
+                      <span>${esc(s.text)}</span>
+                    </div>`
+                  )
+                  .join("")}
+               </div>`
+            : `<div class="mut" style="margin-bottom:8px">Nenhuma legenda automática foi encontrada neste vídeo. Você pode colar uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salvar.</div>`
+        }
+        <label class="field-label">Editar ou colar transcrição</label>
+        <textarea class="field" id="trEdit" rows="3" placeholder="[00:05] Frase inicial do vídeo...">${esc(
+          (tr.segments || []).map((s) => `[${fmt(s.start)}] ${s.text}`).join("\n")
+        )}</textarea>
+        <div class="row" style="margin-top:8px">
+          <button class="btn ghost sm" id="saveTr">Salvar transcrição</button>
+        </div>
+      </div>
+    </details>
+
     <div class="section-bar">
       <h2 class="section-title">Cortes sugeridos (${v.clips.length})</h2>
+      ${
+        v.clips.length
+          ? `<button class="btn ghost sm" id="renderAll">Renderizar todos (até ${maxReel}s)</button>`
+          : ""
+      }
     </div>
     <div id="clips" class="clips-list">
-      ${v.clips.map((c) => clipCard(c, v, maxReel)).join("") || `<div class="empty-state">${isProcessing ? "Aguardando análise concluir..." : "Sem cortes encontrados para estes critérios."}</div>`}
+      ${
+        v.clips.map((c) => clipCard(c, v, maxReel)).join("") ||
+        `<div class="empty-state">${
+          isProcessing
+            ? "Aguardando análise concluir..."
+            : isDraft
+              ? "Aguardando geração via MCP ou clique em 'Gerar agora na web'."
+              : "Sem cortes encontrados para estes critérios."
+        }</div>`
+      }
     </div>
   `;
 
   if (isProcessing) {
-    poll = setTimeout(() => viewVideo(id), 2000);
+    poll = setTimeout(() => {
+      if (location.hash === "#/v/" + id) {
+        viewVideo(id).catch((e) => toast(e.message));
+      }
+    }, 2000);
   }
 
   $("#re").onclick = async () => {
+    const btn = $("#re");
+    btn.disabled = true;
+    btn.textContent = "Gerando cortes...";
     try {
-      await api(`/videos/${id}/reanalyze`, { method: "POST" });
-      toast("Cortes reanalisados");
+      await api(`/videos/${id}/reanalyze`, { method: "POST", body: {} });
+      toast("Cortes gerados");
+      viewVideo(id);
+    } catch (e) {
+      toast(e.message);
+      btn.disabled = false;
+      btn.textContent = isDraft ? "Gerar agora na web" : "Reanalisar";
+    }
+  };
+
+  $("#saveTr").onclick = async () => {
+    try {
+      await api(`/videos/${id}/transcript`, {
+        method: "PUT",
+        body: { text: $("#trEdit").value },
+      });
+      toast("Transcrição atualizada");
       viewVideo(id);
     } catch (e) {
       toast(e.message);
@@ -808,6 +988,31 @@ async function viewVideo(id) {
     toast("Vídeo excluído");
     location.hash = "#/";
   };
+
+  if ($("#renderAll")) {
+    $("#renderAll").onclick = async () => {
+      let started = 0;
+      for (const c of v.clips) {
+        if (c.end - c.start <= maxReel) {
+          try {
+            await api(`/clips/${c.id}/render`, {
+              method: "POST",
+              body: {
+                mode: v.options?.mode || "fill",
+                caption_style: v.options?.caption_style || "yellow",
+                captions: v.options?.captions !== false,
+                uppercase: v.options?.uppercase !== false,
+                max_seconds: maxReel,
+              },
+            });
+            started++;
+          } catch {}
+        }
+      }
+      toast(started ? `${started} renderizações iniciadas` : "Nenhum corte dentro do limite de Reels");
+      viewVideo(id);
+    };
+  }
 
   v.clips.forEach((c) => wireClip(c, v, maxReel));
 }
@@ -870,6 +1075,11 @@ function clipCard(c, v, maxReel) {
           </label>
         </div>
 
+        <div style="margin-top:10px">
+          <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>50% (centro)</span></label>
+          <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="0.5">
+        </div>
+
         <div class="row" style="margin-top:12px">
           <button class="btn ghost sm" data-a="save">Salvar alterações</button>
           <button class="btn sm" data-a="render">Renderizar 9:16</button>
@@ -890,6 +1100,16 @@ function wireClip(c, v, maxReel) {
         i.type === "number" ? parseFloat(i.value) : i.value,
       ])
     );
+
+  const cropRange = $('[data-o="crop_x"]', el);
+  const cropLbl = $("[data-croplbl]", el);
+  if (cropRange && cropLbl) {
+    cropRange.oninput = () => {
+      const pct = Math.round(parseFloat(cropRange.value) * 100);
+      const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
+      cropLbl.textContent = `${pct}% (${side})`;
+    };
+  }
 
   async function renders() {
     try {
@@ -931,7 +1151,9 @@ function wireClip(c, v, maxReel) {
       });
 
       if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
-        setTimeout(renders, 1800);
+        setTimeout(() => {
+          if (document.body.contains(el)) renders();
+        }, 1800);
       }
     } catch (e) {
       toast(e.message);
@@ -956,6 +1178,7 @@ function wireClip(c, v, maxReel) {
         method: "POST",
         body: {
           mode: $('[data-o="mode"]', el).value,
+          crop_x: parseFloat($('[data-o="crop_x"]', el).value || "0.5"),
           caption_style: $('[data-o="caption_style"]', el).value,
           captions: $('[data-o="captions"]', el).checked,
           uppercase: $('[data-o="uppercase"]', el).checked,
@@ -1110,7 +1333,7 @@ async function viewAccounts() {
           ? accs
               .map(
                 (a) => `
-            <div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)">
+            <div class="list-item">
               <div>
                 <strong>${esc(a.label)}</strong>
                 <span class="mut" style="margin-left:8px">${esc(a.provider)}${a.network ? ` · ${esc(a.network)}` : ""}</span>
@@ -1234,6 +1457,222 @@ async function viewPosts() {
   });
 }
 
+// ---------- configurações (MCP + Cookies + IA) ----------
+async function viewSettings(freshToken = null) {
+  renderShell("settings", "Configurações (MCP & Cookies)");
+  const [mcp, cookies] = await Promise.all([
+    api("/settings/mcp"),
+    api("/settings/cookies"),
+  ]);
+  const mcpUrl = `${location.origin}/mcp`;
+  const sampleConfig = JSON.stringify(
+    {
+      mcpServers: {
+        cutso: {
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${freshToken?.token || "SEU_TOKEN_MCP_AQUI"}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  app.innerHTML = `
+    <div class="settings-stack">
+      <div class="card">
+        <div class="section-bar" style="margin-bottom:8px">
+          <h2 style="margin:0">Servidor MCP (Model Context Protocol)</h2>
+          <button class="btn ghost sm" id="refreshMcp">↻ Atualizar conexões</button>
+        </div>
+        <p class="mut" style="margin:0 0 14px">
+          Conecte seu agente ou editor de IA (Claude Desktop, Cursor, Windsurf, etc.) para ler rascunhos, consultar a transcrição/configurações e salvar ou renderizar cortes diretamente.
+        </p>
+
+        <label class="field-label" style="margin-top:0">Endpoint MCP (Streamable HTTP)</label>
+        <div class="row">
+          <input class="field mono" readonly value="${esc(mcpUrl)}">
+          <button class="btn ghost sm" id="copyUrl">Copiar URL</button>
+        </div>
+
+        <label class="field-label">Gerar novo token de acesso MCP</label>
+        <div class="row">
+          <input class="field" id="tokLabel" placeholder="Ex.: Claude Desktop, Cursor, Meu Agente">
+          <button class="btn sm" id="newTok">Gerar token</button>
+        </div>
+
+        ${
+          freshToken
+            ? `<div style="margin-top:12px;padding:12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft)">
+                 <div style="font-weight:600;margin-bottom:6px">Token criado (${esc(freshToken.label)}) — copie agora, não será exibido novamente:</div>
+                 <div class="row">
+                   <input class="field mono" readonly value="${esc(freshToken.token)}">
+                   <button class="btn sm" id="copyNewTok">Copiar token</button>
+                 </div>
+               </div>`
+            : ""
+        }
+
+        <label class="field-label">Tokens ativos (${mcp.tokens.length})</label>
+        <div>
+          ${
+            mcp.tokens.length
+              ? mcp.tokens
+                  .map(
+                    (t) => `
+                  <div class="list-item">
+                    <div>
+                      <strong>${esc(t.label)}</strong>
+                      <span class="mono mut" style="margin-left:8px">${esc(t.prefix)}</span>
+                      <div class="mut">Criado em ${fmtDate(t.created_at)} · Último uso: ${fmtDate(t.last_used_at)}</div>
+                    </div>
+                    <button class="btn danger sm" data-rev="${t.id}">Revogar</button>
+                  </div>`
+                  )
+                  .join("")
+              : `<div class="mut">Nenhum token MCP criado ainda.</div>`
+          }
+        </div>
+
+        <label class="field-label" style="margin-top:18px">Clientes conectados (${mcp.sessions.length})</label>
+        <div>
+          ${
+            mcp.sessions.length
+              ? mcp.sessions
+                  .map(
+                    (s) => `
+                  <div class="list-item">
+                    <div>
+                      <strong>${esc(s.client_name)} ${esc(s.client_version)}</strong>
+                      <span class="mut" style="margin-left:8px">Token: ${esc(s.token_label)}</span>
+                      <div class="mut">Última ferramenta: <code class="mono">${esc(s.last_tool || "—")}</code> · Visto em ${fmtDate(s.last_seen)}</div>
+                    </div>
+                    <button class="btn danger sm" data-disc="${s.id}">Desconectar</button>
+                  </div>`
+                  )
+                  .join("")
+              : `<div class="mut">Nenhuma sessão MCP ativa no momento.</div>`
+          }
+        </div>
+
+        <div class="section-bar" style="margin-top:18px;margin-bottom:6px">
+          <label class="field-label" style="margin:0">JSON de configuração do cliente MCP</label>
+          <button class="btn ghost sm" id="copyJson">Copiar JSON</button>
+        </div>
+        <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
+
+        <details style="margin-top:14px">
+          <summary style="cursor:pointer;font-weight:600">Ferramentas disponíveis no MCP (12)</summary>
+          <div class="mut" style="margin-top:8px;line-height:1.8">
+            <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_render_status</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>.
+          </div>
+        </details>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom:6px">Cookies do YouTube (cookies.txt)</h2>
+        <p class="mut" style="margin:0 0 12px">
+          Atualize seus cookies do YouTube no formato Netscape (<code class="mono">cookies.txt</code>) ou cabeçalho <code class="mono">Cookie: ...</code> para ler duração real, legendas e vídeos restritos. Os cookies ficam salvos somente no servidor.
+        </p>
+        <div class="mut" style="margin-bottom:10px">
+          Estado atual: ${
+            cookies.configured
+              ? `<span class="status-text ok">Configurado</span> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · atualizado em ${fmtDate(cookies.updated_at)}` : ""}`
+              : `<span class="status-text warn">Não configurado</span> (usando cookies padrão públicos)`
+          }
+        </div>
+        <textarea class="field mono" id="cookieText" rows="5" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;0&#9;SOCS&#9;CAI..."></textarea>
+        <div class="row" style="margin-top:10px">
+          <button class="btn sm" id="saveCookies">Salvar cookies</button>
+          <label class="btn ghost sm" style="margin:0;cursor:pointer">
+            Carregar arquivo cookies.txt
+            <input type="file" id="cookieFile" accept=".txt" hidden>
+          </label>
+          ${cookies.configured ? `<button class="btn danger sm" id="delCookies">Remover cookies</button>` : ""}
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom:6px">Motor de IA integrado (Gemini)</h2>
+        <p class="mut" style="margin:0">
+          Estado no servidor: <strong>${
+            mcp.gemini_configured
+              ? "Ativo — geração de cortes e transcrição de áudio via Gemini prontas na web e no MCP."
+              : "Chave não configurada no servidor — defina GEMINI_API_KEY em Settings > Secrets (ou no .env local), ou envie os vídeos como rascunho para sua IA gerar via MCP."
+          }</strong>
+        </p>
+      </div>
+    </div>
+  `;
+
+  $("#copyUrl").onclick = () => copyText(mcpUrl, "URL MCP copiada");
+  $("#copyJson").onclick = () => copyText(sampleConfig, "JSON copiado");
+  $("#refreshMcp").onclick = () => viewSettings(freshToken);
+  if ($("#copyNewTok")) {
+    $("#copyNewTok").onclick = () => copyText(freshToken.token, "Token MCP copiado");
+  }
+
+  $("#newTok").onclick = async () => {
+    try {
+      const created = await api("/settings/mcp/tokens", {
+        method: "POST",
+        body: { label: $("#tokLabel").value || "Cliente MCP" },
+      });
+      toast("Token MCP criado");
+      viewSettings(created);
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  app.querySelectorAll("[data-rev]").forEach((b) => {
+    b.onclick = async () => {
+      await api("/settings/mcp/tokens/" + b.dataset.rev, { method: "DELETE" });
+      toast("Token revogado");
+      viewSettings();
+    };
+  });
+
+  app.querySelectorAll("[data-disc]").forEach((b) => {
+    b.onclick = async () => {
+      await api("/settings/mcp/sessions/" + b.dataset.disc, { method: "DELETE" });
+      toast("Sessão MCP desconectada");
+      viewSettings();
+    };
+  });
+
+  $("#cookieFile").onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    $("#cookieText").value = await f.text();
+  };
+
+  $("#saveCookies").onclick = async () => {
+    const raw = $("#cookieText").value.trim();
+    if (!raw) {
+      toast("Cole ou carregue o conteúdo do cookies.txt");
+      return;
+    }
+    try {
+      await api("/settings/cookies", { method: "PUT", body: { cookies: raw } });
+      toast("Cookies atualizados no servidor");
+      viewSettings();
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+
+  if ($("#delCookies")) {
+    $("#delCookies").onclick = async () => {
+      await api("/settings/cookies", { method: "DELETE" });
+      toast("Cookies removidos");
+      viewSettings();
+    };
+  }
+}
+
 // ---------- rotas ----------
 async function route() {
   clearTimeout(poll);
@@ -1253,6 +1692,7 @@ async function route() {
     if (h === "#/exports") return await viewExports();
     if (h === "#/accounts") return await viewAccounts();
     if (h === "#/posts") return await viewPosts();
+    if (h === "#/settings") return await viewSettings();
     if (h === "#/login") {
       location.hash = "#/";
       return;
@@ -1271,6 +1711,6 @@ fetch("/api/config")
     route();
   })
   .catch(() => {
-    CFG = { registration_open: true, max_reel_seconds: 89 };
+    CFG = { registration_open: true, max_reel_seconds: 89, gemini_configured: false };
     route();
   });

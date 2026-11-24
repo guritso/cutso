@@ -22,6 +22,7 @@ export interface AnalysisOptions {
   captions?: boolean;
   caption_style?: "yellow" | "white" | "violet";
   uppercase?: boolean;
+  save_as_draft?: boolean;
 }
 
 export interface Video {
@@ -38,6 +39,7 @@ export interface Video {
   has_real_media: boolean;
   options: AnalysisOptions;
   status: string;
+  analysis_engine?: "gemini" | "mcp" | "heuristic" | "pending";
   error: string | null;
   created_at: number;
 }
@@ -122,7 +124,38 @@ export interface TranscriptSegment {
 export interface Transcript {
   language: string;
   duration: number;
+  source?: "youtube" | "gemini" | "audio" | "manual" | "none";
   segments: TranscriptSegment[];
+}
+
+export interface McpToken {
+  id: string;
+  user_id: number;
+  label: string;
+  prefix: string;
+  token_hash: string;
+  last_used_at: number | null;
+  created_at: number;
+}
+
+export interface McpSession {
+  id: string;
+  user_id: number;
+  token_id: string | null;
+  token_label: string;
+  client_name: string;
+  client_version: string;
+  user_agent: string;
+  last_tool: string | null;
+  connected_at: number;
+  last_seen: number;
+}
+
+export interface UserCookieMeta {
+  user_id: number;
+  cookie_count: number;
+  domains: string[];
+  updated_at: number;
 }
 
 let nextUserId = 1;
@@ -136,6 +169,9 @@ export const db = {
   posts: new Map<string, Post>(),
   jobs: new Map<string, Job>(),
   transcripts: new Map<string, Transcript>(),
+  mcpTokens: new Map<string, McpToken>(),
+  mcpSessions: new Map<string, McpSession>(),
+  userCookies: new Map<number, UserCookieMeta>(),
 };
 
 export function newId(): string {
@@ -159,6 +195,9 @@ interface StoreSnapshot {
   accounts: Array<[string, Account]>;
   posts: Array<[string, Post]>;
   transcripts: Array<[string, Transcript]>;
+  mcpTokens: Array<[string, McpToken]>;
+  mcpSessions: Array<[string, McpSession]>;
+  userCookies: Array<[number, UserCookieMeta]>;
 }
 
 function storeFilePath(): string {
@@ -179,7 +218,7 @@ export function loadStore(): void {
     if (Array.isArray(data.videos)) {
       db.videos = new Map(data.videos);
       for (const v of db.videos.values()) {
-        if (!["ready", "failed"].includes(v.status)) {
+        if (!["ready", "failed", "draft"].includes(v.status)) {
           v.status = "failed";
           v.error = "processamento interrompido ao reiniciar o servidor";
         }
@@ -198,6 +237,9 @@ export function loadStore(): void {
     if (Array.isArray(data.accounts)) db.accounts = new Map(data.accounts);
     if (Array.isArray(data.posts)) db.posts = new Map(data.posts);
     if (Array.isArray(data.transcripts)) db.transcripts = new Map(data.transcripts);
+    if (Array.isArray(data.mcpTokens)) db.mcpTokens = new Map(data.mcpTokens);
+    if (Array.isArray(data.mcpSessions)) db.mcpSessions = new Map(data.mcpSessions);
+    if (Array.isArray(data.userCookies)) db.userCookies = new Map(data.userCookies);
   } catch {
     // ignore corrupt snapshot
   }
@@ -215,6 +257,9 @@ export function saveStore(): void {
       accounts: [...db.accounts.entries()],
       posts: [...db.posts.entries()],
       transcripts: [...db.transcripts.entries()],
+      mcpTokens: [...db.mcpTokens.entries()],
+      mcpSessions: [...db.mcpSessions.entries()],
+      userCookies: [...db.userCookies.entries()],
     };
     const file = storeFilePath();
     const tmp = `${file}.tmp`;

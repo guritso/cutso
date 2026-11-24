@@ -2,11 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { isGeminiConfigured, selectClipsWithGemini, transcribeAudioWithGemini } from "./ai.js";
 import { publicRenderUrl } from "./auth.js";
 import { MAX_REEL_SECONDS, RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
+import { getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
-import { selectClips } from "./select.js";
+import { selectClips, type SelectedClip } from "./select.js";
 import {
   db,
   newId,
@@ -73,6 +75,7 @@ export interface MediaProbe {
   title: string;
   author: string;
   duration: number;
+  duration_detected: boolean;
   resolution: string | null;
   thumbnail_url: string | null;
 }
@@ -108,18 +111,193 @@ function extractYouTubeId(rawUrl: string): string | null {
   return null;
 }
 
-export async function probeUrlMetadata(url: string): Promise<MediaProbe> {
+function parseIsoDuration(iso: string): number {
+  const m = iso.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i);
+  if (!m) return 0;
+  const h = Number(m[1] || 0);
+  const min = Number(m[2] || 0);
+  const s = Number(m[3] || 0);
+  return Math.round(h * 3600 + min * 60 + s);
+}
+
+function extractDurationFromWatchHtml(html: string): number {
+  const lenQuoted = html.match(/"lengthSeconds"\s*:\s*"(\d+)"/);
+  if (lenQuoted && Number(lenQuoted[1]) > 0) return Number(lenQuoted[1]);
+
+  const lenNum = html.match(/"lengthSeconds"\s*:\s*(\d+)/);
+  if (lenNum && Number(lenNum[1]) > 0) return Number(lenNum[1]);
+
+  const approxMs = html.match(/"approxDurationMs"\s*:\s*"(\d+)"/);
+  if (approxMs && Number(approxMs[1]) >= 1000) return Math.round(Number(approxMs[1]) / 1000);
+
+  const metaDur = html.match(/itemprop="duration"\s+content="(PT[^"]+)"/i);
+  if (metaDur) {
+    const parsed = parseIsoDuration(metaDur[1]);
+    if (parsed > 0) return parsed;
+  }
+
+  return 0;
+}
+
+async function fetchYouTubeWatchHtml(ytId: string, userId?: number): Promise<string | null> {
+  const cookieHeader = getYouTubeCookieHeader(userId);
+  try {
+    const pageRes = await fetch(`https://www.youtube.com/watch?v=${ytId}`, {
+      headers: {
+        "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+        Cookie: cookieHeader,
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!pageRes.ok) return null;
+    return await pageRes.text();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYouTubePlayerJson(
+  ytId: string,
+  userId?: number
+): Promise<{
+  duration: number;
+  title?: string;
+  author?: string;
+  captionTracks?: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
+} | null> {
+  const cookieHeader = getYouTubeCookieHeader(userId);
+  try {
+    const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: cookieHeader,
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
+      body: JSON.stringify({
+        videoId: ytId,
+        context: {
+          client: {
+            clientName: "WEB",
+            clientVersion: "2.20241120.01.00",
+            hl: "pt",
+            gl: "BR",
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      videoDetails?: { lengthSeconds?: string; title?: string; author?: string };
+      captions?: {
+        playerCaptionsTracklistRenderer?: {
+          captionTracks?: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
+        };
+      };
+    };
+    const dur = Number(json?.videoDetails?.lengthSeconds || 0);
+    return {
+      duration: dur > 0 ? dur : 0,
+      title: json?.videoDetails?.title,
+      author: json?.videoDetails?.author,
+      captionTracks: json?.captions?.playerCaptionsTracklistRenderer?.captionTracks,
+    };
+  } catch {
+    return null;
+  }
+}
+
+let ytDlpAvailableCache: boolean | null = null;
+
+async function hasYtDlp(): Promise<boolean> {
+  if (ytDlpAvailableCache !== null) return ytDlpAvailableCache;
+  try {
+    await execFileAsync("yt-dlp", ["--version"], { timeout: 3000 });
+    ytDlpAvailableCache = true;
+  } catch {
+    ytDlpAvailableCache = false;
+  }
+  return ytDlpAvailableCache;
+}
+
+function buildYtDlpBaseArgs(userId?: number): string[] {
+  const args = ["--no-playlist", "--no-warnings", "--js-runtimes", "node"];
+  const cookiesPath = getUserCookiesFilePath(userId);
+  if (cookiesPath) {
+    args.push("--cookies", cookiesPath);
+  }
+  return args;
+}
+
+async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe | null> {
+  if (!(await hasYtDlp())) return null;
+  try {
+    assertSafeExternalUrl(url);
+    const args = [
+      "--dump-single-json",
+      "--no-download",
+      ...buildYtDlpBaseArgs(userId),
+      url,
+    ];
+    const { stdout } = await execFileAsync("yt-dlp", args, {
+      timeout: 25000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    const info = JSON.parse(stdout) as {
+      title?: string;
+      uploader?: string;
+      channel?: string;
+      duration?: number;
+      height?: number;
+      thumbnail?: string;
+    };
+    const duration = Number(info.duration || 0);
+    return {
+      title: info.title || url,
+      author: info.uploader || info.channel || "External link",
+      duration: duration > 0 ? Math.round(duration) : 0,
+      duration_detected: duration > 0,
+      resolution: info.height ? `${info.height}p` : null,
+      thumbnail_url: info.thumbnail || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function probeUrlMetadata(url: string, userId?: number): Promise<MediaProbe> {
   const parsed = assertSafeExternalUrl(url);
   const ytId = extractYouTubeId(url);
   let title = parsed.hostname + parsed.pathname;
   let author = "Link externo";
-  let duration = 180;
+  let duration = 0;
+  let duration_detected = false;
   let thumbnail_url: string | null = ytId
     ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
     : null;
   let resolution: string | null = null;
 
-  if (ytId) {
+  const isDirectVideoFile = /\.(mp4|mov|webm|mkv)(\?|$)/i.test(url);
+
+  if (!isDirectVideoFile) {
+    const ytDlpMeta = await probeWithYtDlp(url, userId);
+    if (ytDlpMeta) {
+      if (ytDlpMeta.title) title = ytDlpMeta.title;
+      if (ytDlpMeta.author) author = ytDlpMeta.author;
+      if (ytDlpMeta.duration_detected && ytDlpMeta.duration > 0) {
+        duration = ytDlpMeta.duration;
+        duration_detected = true;
+      }
+      if (ytDlpMeta.resolution) resolution = ytDlpMeta.resolution;
+      if (ytDlpMeta.thumbnail_url) thumbnail_url = ytDlpMeta.thumbnail_url;
+    }
+  }
+
+  if (ytId && !duration_detected) {
     try {
       const oe = await fetch(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
@@ -131,70 +309,85 @@ export async function probeUrlMetadata(url: string): Promise<MediaProbe> {
           author_name?: string;
           thumbnail_url?: string;
         };
-        if (data.title) title = data.title;
-        if (data.author_name) author = data.author_name;
-        if (data.thumbnail_url) thumbnail_url = data.thumbnail_url;
-        resolution = "1080p";
+        if (data.title && title === parsed.hostname + parsed.pathname) title = data.title;
+        if (data.author_name && author === "Link externo") author = data.author_name;
+        if (data.thumbnail_url && !thumbnail_url) thumbnail_url = data.thumbnail_url;
+        if (!resolution) resolution = "1080p";
       }
     } catch {
       // ignore oembed failure
     }
 
-    try {
-      const pageRes = await fetch(`https://www.youtube.com/watch?v=${ytId}`, {
-        headers: {
-          "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
-          "User-Agent":
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        },
-        signal: AbortSignal.timeout(7000),
-      });
-      if (pageRes.ok) {
-        const html = await pageRes.text();
-        const lenMatch = html.match(/"lengthSeconds":"(\d+)"/);
-        if (lenMatch) {
-          const secs = Number(lenMatch[1]);
-          if (secs > 0) duration = secs;
-        }
-        const titleMatch = html.match(/"title":"([^"]{2,180})","lengthSeconds"/);
-        if (titleMatch && title === url) {
+    const html = await fetchYouTubeWatchHtml(ytId, userId);
+    if (html) {
+      const d = extractDurationFromWatchHtml(html);
+      if (d > 0) {
+        duration = d;
+        duration_detected = true;
+      }
+      const titleMatch = html.match(/"title":"([^"]{2,180})","lengthSeconds"/);
+      if (titleMatch && title === parsed.hostname + parsed.pathname) {
+        try {
           title = JSON.parse(`"${titleMatch[1]}"`) as string;
+        } catch {
+          // ignore
         }
       }
+    }
+
+    if (!duration_detected) {
+      const player = await fetchYouTubePlayerJson(ytId, userId);
+      if (player && player.duration > 0) {
+        duration = player.duration;
+        duration_detected = true;
+      }
+      if (player?.title && title === parsed.hostname + parsed.pathname) {
+        title = player.title;
+      }
+      if (player?.author && author === "Link externo") {
+        author = player.author;
+      }
+    }
+  } else if (isDirectVideoFile) {
+    try {
+      const info = await probeLocalMedia(url);
+      if (info.duration > 0) {
+        duration = Math.round(info.duration);
+        duration_detected = true;
+      }
+      if (info.resolution) resolution = info.resolution;
     } catch {
-      // ignore watch page failure
+      // ignore direct ffprobe failure
     }
   }
 
-  return { title, author, duration, resolution, thumbnail_url };
+  if (!duration_detected || duration <= 0) {
+    duration = 180;
+  }
+
+  return { title, author, duration, duration_detected, resolution, thumbnail_url };
 }
 
-async function fetchYouTubeTranscript(url: string): Promise<Transcript | null> {
+async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Transcript | null> {
   const ytId = extractYouTubeId(url);
   if (!ytId) return null;
   try {
-    const pageRes = await fetch(`https://www.youtube.com/watch?v=${ytId}`, {
-      headers: {
-        "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!pageRes.ok) return null;
-    const html = await pageRes.text();
+    const html = await fetchYouTubeWatchHtml(ytId, userId);
+    let duration = html ? extractDurationFromWatchHtml(html) : 0;
+    let tracks: Array<{ baseUrl?: string; languageCode?: string; kind?: string }> = [];
 
-    const lenMatch = html.match(/"lengthSeconds":"(\d+)"/);
-    const duration = lenMatch ? Number(lenMatch[1]) : 0;
+    const capMatch = html?.match(/"captionTracks":(\[[^\]]+\])/);
+    if (capMatch) {
+      tracks = JSON.parse(capMatch[1]) as typeof tracks;
+    }
 
-    const capMatch = html.match(/"captionTracks":(\[[^\]]+\])/);
-    if (!capMatch) return null;
-
-    const tracks = JSON.parse(capMatch[1]) as Array<{
-      baseUrl?: string;
-      languageCode?: string;
-      kind?: string;
-    }>;
+    if (!tracks.length) {
+      const player = await fetchYouTubePlayerJson(ytId, userId);
+      if (player) {
+        if (!duration && player.duration > 0) duration = player.duration;
+        if (player.captionTracks?.length) tracks = player.captionTracks;
+      }
+    }
     if (!tracks.length) return null;
 
     const track =
@@ -205,7 +398,10 @@ async function fetchYouTubeTranscript(url: string): Promise<Transcript | null> {
 
     if (!track?.baseUrl) return null;
 
-    const capRes = await fetch(track.baseUrl, { signal: AbortSignal.timeout(8000) });
+    const capRes = await fetch(track.baseUrl, {
+      headers: { Cookie: getYouTubeCookieHeader(userId) },
+      signal: AbortSignal.timeout(8000),
+    });
     if (!capRes.ok) return null;
     const xml = await capRes.text();
 
@@ -235,6 +431,7 @@ async function fetchYouTubeTranscript(url: string): Promise<Transcript | null> {
     return {
       language: track.languageCode || "pt",
       duration: duration || segments[segments.length - 1].end,
+      source: "youtube",
       segments,
     };
   } catch {
@@ -293,11 +490,10 @@ async function extractThumbnail(videoPath: string, thumbPath: string, duration: 
   }
 }
 
-async function detectAudioSpeechTranscript(
+async function detectSpeechRanges(
   videoPath: string,
-  title: string,
   duration: number
-): Promise<Transcript> {
+): Promise<Array<{ start: number; end: number }>> {
   try {
     const { stderr } = await execFileAsync(
       "ffmpeg",
@@ -330,78 +526,128 @@ async function detectAudioSpeechTranscript(
     const speechRanges: Array<{ start: number; end: number }> = [];
     let cursor = 0;
     for (const s of silences) {
-      if (s.start - cursor >= 1.2) {
+      if (s.start - cursor >= 1.0) {
         speechRanges.push({ start: cursor, end: s.start });
       }
       cursor = Math.max(cursor, s.end);
     }
-    if (duration - cursor >= 1.2) {
+    if (duration - cursor >= 1.0) {
       speechRanges.push({ start: cursor, end: duration });
     }
-
-    if (speechRanges.length >= 2) {
-      const segments: TranscriptSegment[] = speechRanges.map((r, idx) => {
-        const dur = r.end - r.start;
-        const text =
-          idx === 0
-            ? `${title || "Trecho"} — abertura com energia vocal contínua.`
-            : `Segmento de fala ${idx + 1} (${Math.round(dur)}s de áudio ativo).`;
-        const parts = text.split(/\s+/);
-        const wDur = dur / Math.max(parts.length, 1);
-        return {
-          start: r.start,
-          end: r.end,
-          text,
-          words: parts.map((w, wi) => ({
-            w,
-            start: r.start + wi * wDur,
-            end: r.start + (wi + 1) * wDur,
-          })),
-        };
-      });
-      return { language: "pt", duration, segments };
-    }
+    return speechRanges;
   } catch {
-    // fallback if no audio stream or ffmpeg silencedetect fails
+    return [];
   }
-
-  return buildStructuredTranscript(title, duration);
 }
 
-function buildStructuredTranscript(title: string, duration = 120): Transcript {
-  const safeDur = Math.max(25, duration);
-  const templates = [
-    "Você sabia que os primeiros três segundos definem se o público fica até o final do corte?",
-    "Quando você começa com uma pergunta direta ou um dado concreto, a retenção sobe imediatamente.",
-    "Esse ponto resume a ideia principal do vídeo em menos de um minuto de forma clara.",
-    "Observe como o ritmo da explicação mantém o espectador engajado sem pausas longas.",
-    "Aqui está a dica prática que pode ser aplicada agora mesmo sem complicação.",
-    "Por fim, essa conclusão fecha o raciocínio completo e gera comentários no Reel.",
-  ];
-  const count = Math.min(templates.length, Math.max(3, Math.floor(safeDur / 18)));
-  const segDur = safeDur / count;
-  const segments: TranscriptSegment[] = [];
-  for (let idx = 0; idx < count; idx++) {
-    const start = idx * segDur;
-    const end = Math.min(safeDur, (idx + 1) * segDur - 0.3);
-    const text =
-      idx === 0 && title
-        ? `${title}: ${templates[idx]}`
-        : templates[idx % templates.length];
-    const parts = text.split(/\s+/);
-    const wDur = Math.max(0.1, (end - start) / Math.max(parts.length, 1));
-    segments.push({
-      start,
-      end,
-      text,
-      words: parts.map((w, wi) => ({
-        w,
-        start: start + wi * wDur,
-        end: start + (wi + 1) * wDur,
-      })),
-    });
+async function detectAudioSpeechTranscript(
+  videoPath: string,
+  duration: number
+): Promise<Transcript> {
+  const speechRanges = await detectSpeechRanges(videoPath, duration);
+
+  if (isGeminiConfigured()) {
+    const geminiTr = await transcribeAudioWithGemini(videoPath, duration, speechRanges);
+    if (geminiTr && geminiTr.segments.length > 0) {
+      return geminiTr;
+    }
   }
-  return { language: "pt", duration: safeDur, segments };
+
+  if (speechRanges.length >= 1) {
+    const segments: TranscriptSegment[] = speechRanges.map((r, idx) => {
+      const dur = Math.max(0.5, r.end - r.start);
+      const text = `Bloco de áudio ${idx + 1} (${Math.round(dur)}s)`;
+      return {
+        start: Math.round(r.start * 100) / 100,
+        end: Math.round(r.end * 100) / 100,
+        text,
+        words: [],
+      };
+    });
+    return { language: "pt", duration, source: "audio", segments };
+  }
+
+  return { language: "pt", duration, source: "none", segments: [] };
+}
+
+export function buildTranscriptFromPlainText(
+  text: string,
+  duration: number
+): Transcript {
+  const cleaned = text.replace(/\r\n/g, "\n").trim();
+  const safeDur = Math.max(10, duration || 60);
+  if (!cleaned) return { language: "pt", duration: safeDur, source: "none", segments: [] };
+
+  const lines = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Support optional [mm:ss] or [hh:mm:ss] prefix per line
+  const timestamped: Array<{ start?: number; text: string }> = lines.map((line) => {
+    const m = line.match(/^\[?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\.\d+)?\]?\s+(.+)$/);
+    if (m) {
+      const h = m[1] ? Number(m[1]) : 0;
+      const min = Number(m[2]);
+      const sec = Number(m[3]);
+      return { start: h * 3600 + min * 60 + sec, text: m[4].trim() };
+    }
+    return { text: line };
+  });
+
+  const segments: TranscriptSegment[] = [];
+  const hasTimestamps = timestamped.some((t) => typeof t.start === "number");
+
+  if (hasTimestamps) {
+    for (let i = 0; i < timestamped.length; i++) {
+      const cur = timestamped[i];
+      const start = cur.start ?? (i === 0 ? 0 : segments[segments.length - 1]?.end ?? 0);
+      const nextStart = timestamped[i + 1]?.start;
+      const end =
+        typeof nextStart === "number" && nextStart > start
+          ? nextStart
+          : Math.min(safeDur, start + Math.max(2, cur.text.split(/\s+/).length * 0.45));
+      const wordsArr = cur.text.split(/\s+/).filter(Boolean);
+      const wDur = (end - start) / Math.max(wordsArr.length, 1);
+      segments.push({
+        start,
+        end,
+        text: cur.text,
+        words: wordsArr.map((w, wi) => ({
+          w,
+          start: start + wi * wDur,
+          end: start + (wi + 1) * wDur,
+        })),
+      });
+    }
+  } else {
+    const totalChars = lines.reduce((acc, l) => acc + l.length, 0) || 1;
+    let cursor = 0;
+    for (const line of lines) {
+      const start = (cursor / totalChars) * safeDur;
+      cursor += line.length;
+      const end = Math.max(start + 0.5, (cursor / totalChars) * safeDur);
+      const wordsArr = line.split(/\s+/).filter(Boolean);
+      const wDur = (end - start) / Math.max(wordsArr.length, 1);
+      segments.push({
+        start: Math.round(start * 100) / 100,
+        end: Math.round(end * 100) / 100,
+        text: line,
+        words: wordsArr.map((w, wi) => ({
+          w,
+          start: start + wi * wDur,
+          end: start + (wi + 1) * wDur,
+        })),
+      });
+    }
+  }
+
+  return {
+    language: "pt",
+    duration: Math.max(safeDur, segments[segments.length - 1]?.end ?? safeDur),
+    source: "manual",
+    segments,
+  };
 }
 
 async function downloadThumbnail(url: string | null, destPath: string): Promise<boolean> {
@@ -440,6 +686,169 @@ async function tryDownloadDirectMedia(url: string, destPath: string): Promise<bo
   }
 }
 
+function parseVttTimestamp(ts: string): number {
+  const parts = ts.trim().replace(",", ".").split(":");
+  if (parts.length === 3) {
+    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  }
+  if (parts.length === 2) {
+    return Number(parts[0]) * 60 + Number(parts[1]);
+  }
+  return Number(ts) || 0;
+}
+
+function parseSubtitleFileToTranscript(
+  filePath: string,
+  fallbackDuration: number
+): Transcript | null {
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const ext = path.extname(filePath).toLowerCase();
+    const segments: TranscriptSegment[] = [];
+
+    if (ext === ".srv1" || raw.includes("<text ")) {
+      const re = /<text start="([\d.]+)" dur="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(raw)) !== null) {
+        const start = Number(m[1]);
+        const dur = Number(m[2]);
+        const text = decodeXmlEntities(m[3]);
+        if (!text) continue;
+        const end = start + Math.max(0.2, dur);
+        const wordsArr = text.split(/\s+/).filter(Boolean);
+        const wDur = (end - start) / Math.max(wordsArr.length, 1);
+        segments.push({
+          start,
+          end,
+          text,
+          words: wordsArr.map((w, i) => ({
+            w,
+            start: start + i * wDur,
+            end: start + (i + 1) * wDur,
+          })),
+        });
+      }
+    } else {
+      // WebVTT parser
+      const blocks = raw.replace(/\r\n/g, "\n").split(/\n{2,}/);
+      for (const block of blocks) {
+        const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+        const timeIdx = lines.findIndex((l) => l.includes("-->"));
+        if (timeIdx === -1) continue;
+        const [rawStart, rawEnd] = lines[timeIdx].split("-->").map((s) => s.trim().split(/\s+/)[0]);
+        const start = parseVttTimestamp(rawStart);
+        const end = Math.max(start + 0.2, parseVttTimestamp(rawEnd));
+        const text = lines
+          .slice(timeIdx + 1)
+          .join(" ")
+          .replace(/<[^>]+>/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!text || (segments.length > 0 && segments[segments.length - 1].text === text)) continue;
+        const wordsArr = text.split(/\s+/).filter(Boolean);
+        const wDur = (end - start) / Math.max(wordsArr.length, 1);
+        segments.push({
+          start,
+          end,
+          text,
+          words: wordsArr.map((w, i) => ({
+            w,
+            start: start + i * wDur,
+            end: start + (i + 1) * wDur,
+          })),
+        });
+      }
+    }
+
+    if (!segments.length) return null;
+    const base = path.basename(filePath);
+    const langMatch = base.match(/\.([a-zA-Z-]+)\.(srv1|vtt)$/);
+    return {
+      language: langMatch?.[1] || "pt",
+      duration: Math.max(fallbackDuration || 0, segments[segments.length - 1].end),
+      source: "youtube",
+      segments,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function downloadSubsWithYtDlp(
+  url: string,
+  vDir: string,
+  fallbackDuration: number,
+  userId?: number
+): Promise<Transcript | null> {
+  if (!(await hasYtDlp())) return null;
+  try {
+    assertSafeExternalUrl(url);
+    const outTpl = path.join(vDir, "subs.%(ext)s");
+    await execFileAsync(
+      "yt-dlp",
+      [
+        "--skip-download",
+        "--write-auto-subs",
+        "--write-subs",
+        "--sub-langs",
+        "pt.*,en.*",
+        "--sub-format",
+        "srv1/vtt",
+        ...buildYtDlpBaseArgs(userId),
+        "-o",
+        outTpl,
+        url,
+      ],
+      { timeout: 30000, maxBuffer: 5 * 1024 * 1024 }
+    );
+    const files = fs
+      .readdirSync(vDir)
+      .filter((f) => f.startsWith("subs.") && (f.endsWith(".srv1") || f.endsWith(".vtt")))
+      .sort((a, b) => {
+        const aPt = a.includes(".pt") ? 0 : 1;
+        const bPt = b.includes(".pt") ? 0 : 1;
+        return aPt - bPt;
+      });
+    for (const f of files) {
+      const tr = parseSubtitleFileToTranscript(path.join(vDir, f), fallbackDuration);
+      if (tr && tr.segments.length > 0) return tr;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function downloadMediaWithYtDlp(
+  url: string,
+  destPath: string,
+  userId?: number
+): Promise<boolean> {
+  if (!(await hasYtDlp())) return false;
+  try {
+    assertSafeExternalUrl(url);
+    await execFileAsync(
+      "yt-dlp",
+      [
+        "-f",
+        "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[ext=mp4]/b",
+        "--merge-output-format",
+        "mp4",
+        "--max-filesize",
+        "250M",
+        ...buildYtDlpBaseArgs(userId),
+        "-o",
+        destPath,
+        url,
+      ],
+      { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }
+    );
+    return fs.existsSync(destPath) && fs.statSync(destPath).size > 1024;
+  } catch {
+    return false;
+  }
+}
+
 export function addVideoUrl(
   url: string,
   userId: number,
@@ -466,7 +875,7 @@ export function addVideoUrl(
     source_url: url,
     title,
     author: preloadedMeta?.author || "Importado por link",
-    duration: preloadedMeta?.duration || 120,
+    duration: preloadedMeta?.duration || 180,
     resolution: preloadedMeta?.resolution || null,
     thumbnail_url: preloadedMeta?.thumbnail_url || null,
     thumbnail_path: null,
@@ -474,6 +883,7 @@ export function addVideoUrl(
     has_real_media: false,
     options,
     status: "queued",
+    analysis_engine: "pending",
     error: null,
     created_at: ts,
   };
@@ -485,14 +895,14 @@ export function addVideoUrl(
     user_id: userId,
     status: "queued",
     progress: 10,
-    message: "obtendo metadados e legendas",
+    message: options.save_as_draft ? "preparando rascunho para MCP" : "obtendo metadados e legendas",
     error: null,
     created_at: ts,
     updated_at: ts,
   });
   saveStore();
 
-  setTimeout(() => void processAnalyzeUrlJob(vid, jid), 100);
+  setTimeout(() => void processAnalyzeUrlJob(vid, jid), 50);
   return { video_id: vid, job_id: jid };
 }
 
@@ -530,6 +940,7 @@ export async function addVideoFile(
     has_real_media: true,
     options,
     status: "queued",
+    analysis_engine: "pending",
     error: null,
     created_at: ts,
   };
@@ -541,14 +952,14 @@ export async function addVideoFile(
     user_id: userId,
     status: "queued",
     progress: 20,
-    message: "analisando áudio do vídeo",
+    message: options.save_as_draft ? "preparando rascunho para MCP" : "analisando áudio do vídeo",
     error: null,
     created_at: ts,
     updated_at: ts,
   });
   saveStore();
 
-  setTimeout(() => void processAnalyzeFileJob(vid, jid), 100);
+  setTimeout(() => void processAnalyzeFileJob(vid, jid), 50);
   return { video_id: vid, job_id: jid };
 }
 
@@ -568,20 +979,26 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
     job.updated_at = now();
 
     const url = video.source_url || "";
-    const meta = await probeUrlMetadata(url);
+    const meta = await probeUrlMetadata(url, video.user_id);
     video.title = meta.title;
     video.author = meta.author;
-    video.duration = meta.duration;
-    video.resolution = meta.resolution;
-    video.thumbnail_url = meta.thumbnail_url;
+    if (meta.duration_detected || !video.duration) {
+      video.duration = meta.duration;
+    }
+    if (meta.resolution) video.resolution = meta.resolution;
+    if (meta.thumbnail_url) video.thumbnail_url = meta.thumbnail_url;
 
     const thumbPath = path.join(vDir, "thumb.jpg");
-    if (await downloadThumbnail(meta.thumbnail_url, thumbPath)) {
+    if (await downloadThumbnail(video.thumbnail_url, thumbPath)) {
       video.thumbnail_path = thumbPath;
     }
 
     const directPath = path.join(vDir, "source.mp4");
-    if (await tryDownloadDirectMedia(url, directPath)) {
+    const hasDownloadedMedia =
+      (await tryDownloadDirectMedia(url, directPath)) ||
+      (await downloadMediaWithYtDlp(url, directPath, video.user_id));
+
+    if (hasDownloadedMedia) {
       const localInfo = await probeLocalMedia(directPath);
       video.path = directPath;
       video.has_real_media = true;
@@ -592,30 +1009,60 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
       }
       video.status = "transcribing";
       job.progress = 60;
-      job.message = "detectando trechos de fala";
-      const transcript = await detectAudioSpeechTranscript(
-        directPath,
-        video.title || "Cutso",
-        localInfo.duration
-      );
+      job.message = isGeminiConfigured()
+        ? "transcrevendo áudio com Gemini"
+        : "extraindo legendas e trechos de fala";
+
+      let transcript: Transcript | null = null;
+      if (isGeminiConfigured()) {
+        const audioTr = await detectAudioSpeechTranscript(directPath, localInfo.duration);
+        if (audioTr.source === "gemini" && audioTr.segments.length > 0) {
+          transcript = audioTr;
+        }
+      }
+      if (!transcript) {
+        transcript =
+          (await fetchYouTubeTranscript(url, video.user_id)) ||
+          (await downloadSubsWithYtDlp(url, vDir, localInfo.duration, video.user_id));
+      }
+      if (!transcript) {
+        transcript = await detectAudioSpeechTranscript(directPath, localInfo.duration);
+      }
       db.transcripts.set(videoId, transcript);
     } else {
       video.status = "transcribing";
       job.progress = 60;
       job.message = "extraindo legendas do link";
-      const ytTranscript = await fetchYouTubeTranscript(url);
-      const transcript =
-        ytTranscript ||
-        buildStructuredTranscript(video.title || "Cutso", video.duration || 180);
+      const ytTranscript =
+        (await fetchYouTubeTranscript(url, video.user_id)) ||
+        (await downloadSubsWithYtDlp(url, vDir, video.duration || 180, video.user_id));
+      const transcript: Transcript = ytTranscript || {
+        language: "pt",
+        duration: video.duration || 180,
+        source: "none",
+        segments: [],
+      };
       db.transcripts.set(videoId, transcript);
     }
 
+    if (video.options.save_as_draft) {
+      video.status = "draft";
+      video.analysis_engine = "pending";
+      video.error = null;
+      job.status = "done";
+      job.progress = 100;
+      job.message = "rascunho salvo para MCP";
+      job.updated_at = now();
+      saveStore();
+      return;
+    }
+
     video.status = "selecting";
-    job.progress = 90;
-    job.message = "pontuando os melhores trechos";
+    job.progress = 85;
+    job.message = isGeminiConfigured() ? "gerando cortes com Gemini AI" : "selecionando melhores trechos";
     job.updated_at = now();
 
-    regenerateClips(videoId, db.transcripts.get(videoId), video.options);
+    await generateClipsForVideo(videoId, video.options);
 
     video.status = "ready";
     video.error = null;
@@ -643,25 +1090,35 @@ async function processAnalyzeFileJob(videoId: string, jobId: string): Promise<vo
     video.status = "transcribing";
     job.status = "running";
     job.progress = 45;
-    job.message = "analisando ritmo e pausas no áudio";
+    job.message = isGeminiConfigured()
+      ? "transcrevendo áudio com Gemini"
+      : "analisando ritmo e pausas no áudio";
     job.updated_at = now();
 
-    const transcript = video.path
-      ? await detectAudioSpeechTranscript(
-          video.path,
-          video.title || "Cutso",
-          video.duration || 60
-        )
-      : buildStructuredTranscript(video.title || "Cutso", video.duration || 60);
+    const transcript: Transcript = video.path
+      ? await detectAudioSpeechTranscript(video.path, video.duration || 60)
+      : { language: "pt", duration: video.duration || 60, source: "none", segments: [] };
 
     db.transcripts.set(videoId, transcript);
 
+    if (video.options.save_as_draft) {
+      video.status = "draft";
+      video.analysis_engine = "pending";
+      video.error = null;
+      job.status = "done";
+      job.progress = 100;
+      job.message = "rascunho salvo para MCP";
+      job.updated_at = now();
+      saveStore();
+      return;
+    }
+
     video.status = "selecting";
     job.progress = 85;
-    job.message = "selecionando melhores cortes";
+    job.message = isGeminiConfigured() ? "gerando cortes com Gemini AI" : "selecionando melhores cortes";
     job.updated_at = now();
 
-    regenerateClips(videoId, transcript, video.options);
+    await generateClipsForVideo(videoId, video.options);
 
     video.status = "ready";
     video.error = null;
@@ -680,62 +1137,152 @@ async function processAnalyzeFileJob(videoId: string, jobId: string): Promise<vo
   }
 }
 
-export function regenerateClips(
-  videoId: string,
-  transcript?: Transcript,
+function buildTimeWindowCuts(
+  duration: number,
   opts: AnalysisOptions = {}
+): SelectedClip[] {
+  const start = Math.max(0, Number(opts.trim_start ?? 0));
+  const endCap =
+    typeof opts.trim_end === "number" && opts.trim_end > start
+      ? Math.min(duration, opts.trim_end)
+      : duration;
+  const span = Math.max(5, endCap - start);
+  const minLen = Math.max(5, Number(opts.min_len ?? 20));
+  const rawMax = Number(opts.max_len ?? 60);
+  const targetLen = Math.max(minLen, Math.min(rawMax, MAX_REEL_SECONDS, span));
+  const maxClips = Math.min(8, Math.max(1, Number(opts.max_clips ?? 6)));
+
+  const out: SelectedClip[] = [];
+  let cursor = start;
+  let idx = 1;
+  while (cursor + 5 <= endCap && out.length < maxClips) {
+    const segEnd = Math.min(endCap, cursor + targetLen);
+    if (segEnd - cursor < 5) break;
+    out.push({
+      start: Math.round(cursor * 100) / 100,
+      end: Math.round(segEnd * 100) / 100,
+      score: 7.0,
+      title: `Trecho ${idx}`,
+      description: `Recorte de ${Math.round(cursor)}s a ${Math.round(segEnd)}s`,
+      hashtags: ["#cutso", "#shorts", "#reels"],
+      reason: "divisão automática sem transcrição (edite os tempos ou gere via IA/MCP)",
+    });
+    cursor = segEnd;
+    idx++;
+  }
+  return out;
+}
+
+export function saveManualClips(
+  videoId: string,
+  clipsInput: Array<{
+    start: number;
+    end: number;
+    title: string;
+    description?: string;
+    hashtags?: string[] | string;
+    score?: number;
+    reason?: string;
+  }>,
+  engine: "gemini" | "mcp" | "heuristic" = "mcp"
 ): Clip[] {
-  const tr = transcript || db.transcripts.get(videoId);
-  if (!tr) throw new Error("vídeo ainda não foi transcrito");
+  const video = db.videos.get(videoId);
+  if (!video) throw new Error("vídeo não encontrado");
+  if (!Array.isArray(clipsInput) || clipsInput.length === 0) {
+    throw new Error("envie ao menos um corte válido");
+  }
 
   for (const [cid, c] of db.clips.entries()) {
     if (c.video_id === videoId) db.clips.delete(cid);
   }
 
-  let found = selectClips(tr, {
-    min_len: opts.min_len ?? 20,
-    max_len: opts.max_len ?? 75,
-    max_clips: opts.max_clips ?? 12,
-    trim_start: opts.trim_start,
-    trim_end: opts.trim_end,
-    focus: opts.focus,
-    custom_prompt: opts.custom_prompt,
-  });
+  const maxDur = Math.max(video.duration || 0, 1);
+  for (const item of clipsInput) {
+    const start = Math.max(0, Number(item.start));
+    const end = Math.min(maxDur, Number(item.end));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 2) {
+      throw new Error("cada corte precisa ter start < end com pelo menos 2 segundos");
+    }
+    const tags = Array.isArray(item.hashtags)
+      ? item.hashtags.map((t) => (String(t).startsWith("#") ? String(t) : `#${t}`)).join(" ")
+      : String(item.hashtags || "#cutso #shorts");
 
-  if (found.length === 0 && tr.duration > 5) {
-    const start = opts.trim_start ?? 0;
-    const endCap = opts.trim_end && opts.trim_end > start ? opts.trim_end : tr.duration;
-    const end = Math.min(endCap, start + Math.min(opts.max_len ?? 60, MAX_REEL_SECONDS));
-    found = [
-      {
-        start: Math.round(start * 100) / 100,
-        end: Math.round(end * 100) / 100,
-        score: 7.5,
-        title: "Trecho principal",
-        description: tr.segments.slice(0, 2).map((s) => s.text).join(" ").slice(0, 160),
-        hashtags: ["#cutso", "#shorts", "#reels"],
-        reason: "recorte direto do trecho selecionado",
-      },
-    ];
-  }
-
-  for (const c of found) {
     const cid = newId();
     db.clips.set(cid, {
       id: cid,
       video_id: videoId,
-      title: c.title,
-      description: c.description,
-      hashtags: c.hashtags.join(" "),
-      start: c.start,
-      end: c.end,
-      score: c.score,
-      reason: c.reason,
+      title: String(item.title || "Corte selecionado").slice(0, 100),
+      description: String(item.description || "").slice(0, 300),
+      hashtags: tags,
+      start: Math.round(start * 100) / 100,
+      end: Math.round(end * 100) / 100,
+      score: Math.round(Math.max(1, Math.min(10, Number(item.score ?? 8.5))) * 10) / 10,
+      reason: String(item.reason || `gerado via ${engine}`).slice(0, 200),
       created_at: now(),
     });
   }
+
+  video.status = "ready";
+  video.analysis_engine = engine;
+  video.error = null;
   saveStore();
   return listClips(videoId);
+}
+
+export async function generateClipsForVideo(
+  videoId: string,
+  overrideOpts?: AnalysisOptions,
+  forceEngine?: "gemini" | "heuristic"
+): Promise<{ clips: Clip[]; engine: "gemini" | "heuristic" }> {
+  const video = db.videos.get(videoId);
+  if (!video) throw new Error("vídeo não encontrado");
+
+  const opts: AnalysisOptions = {
+    ...video.options,
+    ...overrideOpts,
+    save_as_draft: false,
+  };
+  video.options = opts;
+
+  const tr: Transcript = db.transcripts.get(videoId) || {
+    language: "pt",
+    duration: video.duration || 120,
+    source: "none",
+    segments: [],
+  };
+
+  let found: SelectedClip[] = [];
+  let engine: "gemini" | "heuristic" = "heuristic";
+
+  const canUseGemini =
+    forceEngine !== "heuristic" &&
+    isGeminiConfigured() &&
+    tr.segments.length > 0 &&
+    tr.source !== "audio";
+
+  if (canUseGemini) {
+    found = await selectClipsWithGemini(tr, video, opts);
+    engine = "gemini";
+  } else {
+    if (tr.segments.length > 0) {
+      found = selectClips(tr, {
+        min_len: opts.min_len ?? 20,
+        max_len: opts.max_len ?? 75,
+        max_clips: opts.max_clips ?? 12,
+        trim_start: opts.trim_start,
+        trim_end: opts.trim_end,
+        focus: opts.focus,
+        custom_prompt: opts.custom_prompt,
+      });
+    }
+    if (found.length === 0) {
+      found = buildTimeWindowCuts(video.duration || tr.duration || 120, opts);
+    }
+    engine = "heuristic";
+  }
+
+  const saved = saveManualClips(videoId, found, engine);
+  return { clips: saved, engine };
 }
 
 export function listClips(videoId: string): Clip[] {
@@ -790,7 +1337,7 @@ export function startRender(
   });
   saveStore();
 
-  setTimeout(() => void processRenderJob(rid, jid, clip), 100);
+  setTimeout(() => void processRenderJob(rid, jid, clip), 50);
   return { render_id: rid, job_id: jid };
 }
 
@@ -817,9 +1364,12 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       uppercase?: boolean;
       max_seconds?: number | null;
     };
-    const transcript =
-      db.transcripts.get(clip.video_id) ||
-      buildStructuredTranscript(video.title || "Cutso", video.duration || 60);
+    const transcript = db.transcripts.get(clip.video_id) || {
+      language: "pt",
+      duration: video.duration || 60,
+      source: "none",
+      segments: [],
+    };
 
     const info = await renderClip({
       videoPath: video.path,

@@ -1,31 +1,21 @@
-# Variáveis: NÃO ficam neste arquivo. No Dokploy, defina-as na aba "Environment" do compose;
-# o Dokploy as grava num .env ao lado deste arquivo, que é lido por env_file abaixo.
-# Lista das variáveis suportadas: .env.example
+# Environment variables: do NOT put secrets in this file.
+# In Dokploy, define variables in the Compose "Environment" tab (Dokploy writes .env alongside this file).
+# See .env.example for all supported variables.
 services:
   cutso:
     build: .
     restart: unless-stopped
-    env_file: .env
-    volumes:
-      - cutso-data:/data
-    expose:
-      - "8000"
-
-  # Servidor MCP por HTTP (exige CUTSO_MCP_TOKEN no Environment do Dokploy).
-  # Publique-o num domínio separado, apontando para a porta 8765 deste serviço.
-  cutso-mcp:
-    build: .
-    restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
-      CUTSO_MCP_HOST: "0.0.0.0"
-    command: ["python", "-m", "cutso.mcp_server", "--http", "8765"]
+      CUTSO_DATA: /data
+      PORT: "3000"
     volumes:
       - cutso-data:/data
+    # Web UI, REST API, and Streamable HTTP MCP endpoint (/mcp) all listen on port 3000
     expose:
-      - "8765"
-    depends_on:
-      - cutso
+      - "3000"
 
 volumes:
   cutso-data:
