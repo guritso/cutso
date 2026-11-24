@@ -228,11 +228,24 @@ async function hasYtDlp(): Promise<boolean> {
   return ytDlpAvailableCache;
 }
 
-function buildYtDlpBaseArgs(userId?: number): string[] {
-  const args = ["--no-playlist", "--no-warnings", "--js-runtimes", "node"];
-  const cookiesPath = getUserCookiesFilePath(userId);
-  if (cookiesPath) {
-    args.push("--cookies", cookiesPath);
+function buildYtDlpBaseArgs(
+  userId?: number,
+  opts: { quiet?: boolean; useCookies?: boolean; extractorArgs?: string } = {}
+): string[] {
+  const args = [
+    "--no-playlist",
+    "--js-runtimes",
+    "node",
+    "--remote-components",
+    "ejs:github",
+  ];
+  if (opts.quiet) args.push("--no-warnings");
+  if (opts.extractorArgs) args.push("--extractor-args", opts.extractorArgs);
+  if (opts.useCookies !== false) {
+    const cookiesPath = getUserCookiesFilePath(userId);
+    if (cookiesPath) {
+      args.push("--cookies", cookiesPath);
+    }
   }
   return args;
 }
@@ -244,7 +257,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
     const args = [
       "--dump-single-json",
       "--no-download",
-      ...buildYtDlpBaseArgs(userId),
+      ...buildYtDlpBaseArgs(userId, { quiet: true }),
       url,
     ];
     const { stdout } = await execFileAsync("yt-dlp", args, {
@@ -814,32 +827,73 @@ async function downloadMediaWithYtDlp(
   if (!(await hasYtDlp())) {
     return { ok: false, error: "yt-dlp não está instalado no servidor" };
   }
-  try {
-    assertSafeExternalUrl(url);
-    await execFileAsync(
-      "yt-dlp",
-      [
-        "-f",
-        "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[ext=mp4]/b",
-        "--merge-output-format",
-        "mp4",
-        "--max-filesize",
-        "250M",
-        ...buildYtDlpBaseArgs(userId),
-        "-o",
-        destPath,
-        url,
-      ],
-      { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }
-    );
-    if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) return { ok: true };
-    return { ok: false, error: "o yt-dlp terminou mas não gerou o arquivo (talvez acima de 250 MB)" };
-  } catch (err) {
-    const stderr = (err as { stderr?: string }).stderr || "";
-    const reason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
-    log.warn("download", `yt-dlp falhou para ${url}`, reason);
-    return { ok: false, error: reason };
+  assertSafeExternalUrl(url);
+
+  const formatSelector =
+    "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b";
+  const maxFileSize = process.env.CUTSO_MAX_DOWNLOAD_SIZE || "1500M";
+  const hasCookies = Boolean(getUserCookiesFilePath(userId));
+  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+
+  const strategies: Array<{ useCookies: boolean; extractorArgs?: string; label: string }> = [
+    { useCookies: true, label: "default" },
+  ];
+  if (isYouTube) {
+    if (hasCookies) {
+      strategies.push({
+        useCookies: true,
+        extractorArgs: "youtube:player_client=tv,web_safari,mweb,web",
+        label: "youtube-cookies-fallback",
+      });
+    }
+    strategies.push({
+      useCookies: false,
+      extractorArgs: "youtube:player_client=android_vr,tv_simply,web",
+      label: "youtube-android_vr-fallback",
+    });
   }
+
+  let lastReason = "erro desconhecido";
+  for (const strat of strategies) {
+    try {
+      fs.rmSync(destPath, { force: true });
+      await execFileAsync(
+        "yt-dlp",
+        [
+          "-f",
+          formatSelector,
+          "--merge-output-format",
+          "mp4",
+          "--max-filesize",
+          maxFileSize,
+          ...buildYtDlpBaseArgs(userId, {
+            useCookies: strat.useCookies,
+            extractorArgs: strat.extractorArgs,
+          }),
+          "-o",
+          destPath,
+          url,
+        ],
+        { timeout: 600_000, maxBuffer: 10 * 1024 * 1024 }
+      );
+      if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
+        return { ok: true };
+      }
+      lastReason = `o yt-dlp (${strat.label}) terminou mas não gerou o arquivo`;
+    } catch (err) {
+      const stderr = (err as { stderr?: string }).stderr || "";
+      lastReason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
+      log.warn("download", `yt-dlp (${strat.label}) falhou para ${url}`, lastReason);
+
+      const shouldRetry =
+        /Requested format is not available|HTTP Error 403|Sign in to confirm|not a bot|player response/i.test(
+          lastReason + "\n" + stderr
+        );
+      if (!shouldRetry) break;
+    }
+  }
+
+  return { ok: false, error: lastReason };
 }
 
 export function addVideoUrl(

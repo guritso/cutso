@@ -10,10 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Python isolado: faster-whisper (transcrição) e yt-dlp (download de links).
+# Python isolado: faster-whisper (transcrição) e yt-dlp[default] (inclui yt-dlp-ejs e curl-cffi para YouTube).
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
- && /opt/venv/bin/pip install --no-cache-dir faster-whisper yt-dlp
+ && /opt/venv/bin/pip install --no-cache-dir faster-whisper "yt-dlp[default]"
 ENV PATH="/opt/venv/bin:${PATH}"
 
 # O modelo vai dentro da imagem: a primeira transcrição não precisa baixar nada.
