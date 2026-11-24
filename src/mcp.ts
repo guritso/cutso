@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import * as auth from "./auth.js";
 import { isGeminiConfigured } from "./ai.js";
-import { PUBLIC_URL } from "./config.js";
 import * as services from "./services.js";
 import { db, newId, now, saveStore, type AnalysisOptions, type McpSession } from "./store.js";
 
@@ -61,6 +60,11 @@ export function revokeMcpToken(userId: number, tokenId: string): boolean {
   for (const [sid, sess] of db.mcpSessions.entries()) {
     if (sess.user_id === userId && sess.token_id === tokenId) {
       db.mcpSessions.delete(sid);
+    }
+  }
+  for (const [rid, rt] of db.oauthRefreshTokens.entries()) {
+    if (rt.user_id === userId && rt.mcp_token_id === tokenId) {
+      db.oauthRefreshTokens.delete(rid);
     }
   }
   saveStore();
@@ -557,13 +561,64 @@ async function executeMcpTool(
   }
 }
 
+function setMcpCorsHeaders(req: Request, res: Response): void {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  if (!origin) return;
+  try {
+    const u = new URL(origin);
+    const reqOrigin = auth.getRequestOrigin(req);
+    const allowed =
+      origin === reqOrigin ||
+      u.hostname === "claude.ai" ||
+      u.hostname.endsWith(".claude.ai") ||
+      u.hostname === "chatgpt.com" ||
+      u.hostname === "localhost" ||
+      u.hostname === "127.0.0.1";
+    if (allowed) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, X-MCP-Token"
+      );
+      res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate");
+    }
+  } catch {
+    // ignore invalid origin
+  }
+}
+
+function sendMcpUnauthorized(req: Request, res: Response, rpcId: string | number | null = null, isJsonRpc = false): void {
+  const origin = auth.getRequestOrigin(req);
+  res.setHeader(
+    "WWW-Authenticate",
+    `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:tools mcp:resources"`
+  );
+  if (isJsonRpc) {
+    res.status(401).json({
+      jsonrpc: "2.0",
+      id: rpcId,
+      error: { code: -32001, message: "Authentication required. Connect via OAuth or MCP Bearer token." },
+    });
+    return;
+  }
+  res.status(401).json({
+    error: "Token MCP ausente ou inválido. Conecte via OAuth ou gere um token em Configurações > MCP.",
+  });
+}
+
 export function mountMcpRoutes(app: Express): void {
+  app.options("/mcp", (req: Request, res: Response) => {
+    setMcpCorsHeaders(req, res);
+    res.status(204).end();
+  });
+
   app.get("/mcp", (req: Request, res: Response) => {
+    setMcpCorsHeaders(req, res);
     const authCtx = authenticateMcpRequest(req);
     if (!authCtx) {
-      res.status(401).json({
-        error: "Token MCP ausente ou inválido. Gere um token em Configurações > MCP.",
-      });
+      sendMcpUnauthorized(req, res, null, false);
       return;
     }
     const accept = String(req.headers.accept || "");
@@ -581,15 +636,16 @@ export function mountMcpRoutes(app: Express): void {
     res.json({
       name: "Cutso MCP",
       version: "0.2.0",
-      endpoint: `${PUBLIC_URL}/mcp`,
+      endpoint: `${auth.getRequestOrigin(req)}/mcp`,
       tools: MCP_TOOLS.map((t) => t.name),
     });
   });
 
   app.delete("/mcp", (req: Request, res: Response) => {
+    setMcpCorsHeaders(req, res);
     const authCtx = authenticateMcpRequest(req);
     if (!authCtx) {
-      res.status(401).json({ error: "não autorizado" });
+      sendMcpUnauthorized(req, res, null, false);
       return;
     }
     const sid = String(req.headers["mcp-session-id"] || "");
@@ -598,13 +654,10 @@ export function mountMcpRoutes(app: Express): void {
   });
 
   app.post("/mcp", async (req: Request, res: Response) => {
+    setMcpCorsHeaders(req, res);
     const authCtx = authenticateMcpRequest(req);
     if (!authCtx) {
-      res.status(401).json({
-        jsonrpc: "2.0",
-        id: req.body?.id ?? null,
-        error: { code: -32001, message: "Token MCP ausente ou inválido." },
-      });
+      sendMcpUnauthorized(req, res, req.body?.id ?? null, true);
       return;
     }
 

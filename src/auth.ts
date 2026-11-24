@@ -154,3 +154,22 @@ export function publicRenderUrl(renderId: string): string | null {
   const tok = makePublicToken(renderId);
   return `${PUBLIC_URL}/public/render/${tok}.mp4`;
 }
+
+export function getRequestOrigin(req: {
+  headers: Record<string, string | string[] | undefined>;
+  protocol?: string;
+}): string {
+  const rawProto = String(req.headers["x-forwarded-proto"] || req.protocol || "http")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const proto = rawProto === "https" ? "https" : "http";
+  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+    .split(",")[0]
+    .trim();
+  if (rawHost && /^[a-z0-9.-]+(:\d{1,5})?$/i.test(rawHost)) {
+    return `${proto}://${rawHost}`;
+  }
+  return PUBLIC_URL;
+}
+

@@ -75,7 +75,7 @@ async function api(path, opts = {}) {
     ME = null;
     setToken("");
     if (path !== "/me" && !path.startsWith("/auth/")) {
-      if (location.hash === "#/login") route();
+      if (location.hash === "#/login" || location.hash.startsWith("#/oauth")) route();
       else location.hash = "#/login";
       throw new Error("faça login");
     }
@@ -168,9 +168,25 @@ function renderShell(activeRoute, topTitle, backHref = null) {
 }
 
 // ---------- login ----------
+function getOAuthQueryString() {
+  const h = location.hash || "";
+  if (!h.startsWith("#/oauth")) return null;
+  const idx = h.indexOf("?");
+  return idx >= 0 ? h.slice(idx + 1) : "";
+}
+
 function viewLogin() {
   renderShell("login", "Entrar");
   const reg = CFG.registration_open !== false;
+  const oauthQuery = getOAuthQueryString();
+  const oauthParams = oauthQuery ? new URLSearchParams(oauthQuery) : null;
+  const oauthClient = oauthParams?.get("client_id") || "";
+  let oauthHost = "";
+  try {
+    const r = oauthParams?.get("redirect_uri");
+    if (r) oauthHost = new URL(r).host;
+  } catch {}
+
   app.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card">
@@ -178,6 +194,13 @@ function viewLogin() {
           <span class="brand-icon">✂</span>
           <span>Cutso</span>
         </div>
+        ${
+          oauthParams
+            ? `<div style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft);font-size:13px">
+                 <strong>Conexão MCP (OAuth):</strong> entre no Cutso para autorizar <strong>${esc(oauthClient || "Cliente MCP")}</strong>${oauthHost ? ` (${esc(oauthHost)})` : ""}.
+               </div>`
+            : ""
+        }
         <h1>${reg ? "Criar conta ou entrar" : "Entrar no workspace"}</h1>
         <p class="mut" style="margin:0 0 14px">${
           reg
@@ -225,7 +248,7 @@ function viewLogin() {
       if (res.token) setToken(res.token);
       ME = res;
       toast(isReg ? "Conta criada com sucesso" : "Login realizado");
-      if (location.hash === "#/") {
+      if (location.hash === "#/" || location.hash.startsWith("#/oauth")) {
         route();
       } else {
         location.hash = "#/";
@@ -1488,10 +1511,10 @@ async function viewSettings(freshToken = null) {
           <button class="btn ghost sm" id="refreshMcp">↻ Atualizar conexões</button>
         </div>
         <p class="mut" style="margin:0 0 14px">
-          Conecte seu agente ou editor de IA (Claude Desktop, Cursor, Windsurf, etc.) para ler rascunhos, consultar a transcrição/configurações e salvar ou renderizar cortes diretamente.
+          Conecte o Claude.ai ou seu cliente MCP usando apenas a URL abaixo (<strong>OAuth auto-detect</strong> com login do Cutso) ou gere um token Bearer manual para Claude Desktop, Cursor e Windsurf.
         </p>
 
-        <label class="field-label" style="margin-top:0">Endpoint MCP (Streamable HTTP)</label>
+        <label class="field-label" style="margin-top:0">Endpoint MCP (Streamable HTTP + OAuth 2.1 Auto-detect)</label>
         <div class="row">
           <input class="field mono" readonly value="${esc(mcpUrl)}">
           <button class="btn ghost sm" id="copyUrl">Copiar URL</button>
@@ -1673,6 +1696,101 @@ async function viewSettings(freshToken = null) {
   }
 }
 
+// ---------- OAuth consent ----------
+function isSafeRedirectTarget(url) {
+  try {
+    const u = new URL(url);
+    return (
+      u.protocol === "https:" ||
+      (u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function viewOAuthConsent() {
+  renderShell("settings", "Autorizar conexão MCP");
+  const q = getOAuthQueryString() || "";
+  let info;
+  try {
+    info = await api("/oauth/inspect?" + q);
+  } catch (e) {
+    app.innerHTML = `
+      <div class="auth-wrap">
+        <div class="auth-card">
+          <h1 style="margin-top:0">Solicitação OAuth inválida</h1>
+          <p class="err" style="margin-bottom:14px">${esc(e.message || "Parâmetros inválidos")}</p>
+          <a class="btn ghost" href="#/">Voltar ao Cutso</a>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const rawParams = Object.fromEntries(new URLSearchParams(q).entries());
+  app.innerHTML = `
+    <div class="auth-wrap">
+      <div class="auth-card" style="max-width:480px">
+        <div class="brand-mark" style="margin-bottom:16px">
+          <span class="brand-icon">✂</span>
+          <span>Cutso</span>
+        </div>
+        <h1 style="margin:0 0 8px">Authorize MCP client</h1>
+        <p class="mut" style="margin:0 0 16px">
+          Signed in as <strong>${esc(ME.email)}</strong>
+        </p>
+
+        <div class="card" style="margin-bottom:16px;padding:14px">
+          <div style="margin-bottom:8px"><strong>Client:</strong> ${esc(info.client_name)} <span class="mut mono">(${esc(info.client_id)})</span></div>
+          <div style="margin-bottom:8px"><strong>Callback host:</strong> <span class="mono">${esc(info.redirect_host)}</span></div>
+          <div><strong>Scopes:</strong> <span class="mono">${esc(info.scope)}</span></div>
+        </div>
+
+        <ul class="mut" style="margin:0 0 18px;padding-left:18px;line-height:1.7;font-size:13px">
+          <li>List drafts, videos, configurations, and transcripts</li>
+          <li>Save AI-selected clips and trigger 9:16 renders</li>
+          <li>Schedule or publish rendered clips to connected accounts</li>
+        </ul>
+
+        <div class="row">
+          <button class="btn grow" id="oauthApprove" type="button">Authorize &amp; continue</button>
+          <button class="btn ghost grow" id="oauthDeny" type="button">Deny</button>
+        </div>
+        <div class="err" id="oauthErr" role="alert"></div>
+      </div>
+    </div>
+  `;
+
+  $("#oauthApprove").onclick = async () => {
+    const btn = $("#oauthApprove");
+    btn.disabled = true;
+    btn.textContent = "Authorizing...";
+    try {
+      const res = await api("/oauth/approve", { method: "POST", body: rawParams });
+      if (!isSafeRedirectTarget(res.redirect_to)) {
+        throw new Error("Invalid OAuth redirect target");
+      }
+      window.location.href = res.redirect_to;
+    } catch (e) {
+      $("#oauthErr").textContent = e.message || "Failed to authorize";
+      btn.disabled = false;
+      btn.textContent = "Authorize & continue";
+    }
+  };
+
+  $("#oauthDeny").onclick = async () => {
+    try {
+      const res = await api("/oauth/deny", { method: "POST", body: rawParams });
+      if (isSafeRedirectTarget(res.redirect_to)) {
+        window.location.href = res.redirect_to;
+        return;
+      }
+    } catch {}
+    location.hash = "#/";
+  };
+}
+
 // ---------- rotas ----------
 async function route() {
   clearTimeout(poll);
@@ -1687,6 +1805,7 @@ async function route() {
   }
   const h = location.hash || "#/";
   try {
+    if (h.startsWith("#/oauth")) return await viewOAuthConsent();
     if (h === "#/configure") return viewConfigure();
     if (h.startsWith("#/v/")) return await viewVideo(h.slice(4));
     if (h === "#/exports") return await viewExports();

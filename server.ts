@@ -15,6 +15,12 @@ import {
   mountMcpRoutes,
   revokeMcpToken,
 } from "./src/mcp.js";
+import {
+  approveOAuthAuthorization,
+  denyOAuthAuthorization,
+  mountOAuthRoutes,
+  validateAuthorizeRequest,
+} from "./src/oauth.js";
 import { describeProviders, getProvider } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { db, loadStore, newId, now, saveStore, type Clip, type Render, type Video } from "./src/store.js";
@@ -26,6 +32,7 @@ services.startScheduler();
 const app = express();
 app.set("trust proxy", 1);
 app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 
 app.use("/api", (req, res, next) => {
@@ -577,6 +584,36 @@ app.delete("/api/settings/mcp/sessions/:sessionId", currentUser, (req: AuthedReq
   res.json({ ok: true });
 });
 
+// ---------- OAuth 2.1 consent (MCP clients) ----------
+
+app.get("/api/oauth/inspect", currentUser, (req: AuthedRequest, res) => {
+  try {
+    const info = validateAuthorizeRequest(req.query as Record<string, unknown>);
+    res.json({ ok: true, ...info });
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "parâmetros OAuth inválidos" });
+  }
+});
+
+app.post("/api/oauth/approve", currentUser, (req: AuthedRequest, res) => {
+  try {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    res.json(approveOAuthAuthorization(req.uid!, body));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "falha ao autorizar OAuth" });
+  }
+});
+
+app.post("/api/oauth/deny", currentUser, (req: AuthedRequest, res) => {
+  try {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    res.json(denyOAuthAuthorization(body));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "redirect_uri inválido" });
+  }
+});
+
+mountOAuthRoutes(app);
 mountMcpRoutes(app);
 
 // Error handler for helper throws (e.g. ownVideo/ownClip 404)

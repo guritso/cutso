@@ -158,6 +158,27 @@ export interface UserCookieMeta {
   updated_at: number;
 }
 
+export interface OAuthClient {
+  client_id: string;
+  client_name: string;
+  redirect_uris: string[];
+  token_endpoint_auth_method: string;
+  client_secret_hash: string | null;
+  created_at: number;
+}
+
+export interface OAuthRefreshToken {
+  id: string;
+  token_hash: string;
+  user_id: number;
+  client_id: string;
+  client_name: string;
+  mcp_token_id: string;
+  scope: string;
+  created_at: number;
+  expires_at: number;
+}
+
 let nextUserId = 1;
 
 export const db = {
@@ -172,6 +193,8 @@ export const db = {
   mcpTokens: new Map<string, McpToken>(),
   mcpSessions: new Map<string, McpSession>(),
   userCookies: new Map<number, UserCookieMeta>(),
+  oauthClients: new Map<string, OAuthClient>(),
+  oauthRefreshTokens: new Map<string, OAuthRefreshToken>(),
 };
 
 export function newId(): string {
@@ -198,6 +221,8 @@ interface StoreSnapshot {
   mcpTokens: Array<[string, McpToken]>;
   mcpSessions: Array<[string, McpSession]>;
   userCookies: Array<[number, UserCookieMeta]>;
+  oauthClients: Array<[string, OAuthClient]>;
+  oauthRefreshTokens: Array<[string, OAuthRefreshToken]>;
 }
 
 function storeFilePath(): string {
@@ -240,6 +265,8 @@ export function loadStore(): void {
     if (Array.isArray(data.mcpTokens)) db.mcpTokens = new Map(data.mcpTokens);
     if (Array.isArray(data.mcpSessions)) db.mcpSessions = new Map(data.mcpSessions);
     if (Array.isArray(data.userCookies)) db.userCookies = new Map(data.userCookies);
+    if (Array.isArray(data.oauthClients)) db.oauthClients = new Map(data.oauthClients);
+    if (Array.isArray(data.oauthRefreshTokens)) db.oauthRefreshTokens = new Map(data.oauthRefreshTokens);
   } catch {
     // ignore corrupt snapshot
   }
@@ -260,6 +287,8 @@ export function saveStore(): void {
       mcpTokens: [...db.mcpTokens.entries()],
       mcpSessions: [...db.mcpSessions.entries()],
       userCookies: [...db.userCookies.entries()],
+      oauthClients: [...db.oauthClients.entries()],
+      oauthRefreshTokens: [...db.oauthRefreshTokens.entries()],
     };
     const file = storeFilePath();
     const tmp = `${file}.tmp`;
