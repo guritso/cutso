@@ -92,6 +92,14 @@ async function copyText(text, label = "Copiado") {
   }
 }
 
+async function refreshConfig() {
+  try {
+    CFG = await api("/config");
+  } catch {
+    // ignore config refresh errors
+  }
+}
+
 async function api(path, opts = {}) {
   const o = {
     credentials: "same-origin",
@@ -280,6 +288,7 @@ function viewLogin() {
       });
       if (res.token) setToken(res.token);
       ME = res;
+      await refreshConfig();
       toast(isReg ? "Conta criada com sucesso" : "Login realizado");
       if (location.hash === "#/" || location.hash.startsWith("#/oauth")) {
         route();
@@ -747,7 +756,7 @@ function viewConfigure() {
           </div>
           <div class="summary-kv">
             <span class="mut">Motor na web</span>
-            <strong>${CFG.gemini_configured ? "Gemini AI ativo" : "Rascunho MCP / Heurística"}</strong>
+            <strong>${CFG.ai?.configured || CFG.gemini_configured ? esc(CFG.ai?.engine_label || "Gemini AI ativo") : "Rascunho MCP / Heurística"}</strong>
           </div>
           <label class="check-row" style="margin-top:2px">
             <input type="checkbox" id="cfgShowLogs" ${state.showLogs ? "checked" : ""}>
@@ -1070,13 +1079,17 @@ async function viewVideo(id) {
   const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
   const maxReel = CFG.max_reel_seconds || 89;
   const engineLabel =
-    v.analysis_engine === "gemini"
-      ? "Gemini AI"
-      : v.analysis_engine === "mcp"
-        ? "IA via MCP"
-        : v.analysis_engine === "heuristic"
-          ? "Automático"
-          : "Aguardando";
+    v.ai_label
+      ? v.ai_label
+      : v.analysis_engine === "gemini"
+        ? "Gemini AI"
+        : v.analysis_engine === "ai"
+          ? "IA configurada"
+          : v.analysis_engine === "mcp"
+            ? "IA via MCP"
+            : v.analysis_engine === "heuristic"
+              ? "Automático"
+              : "Aguardando";
 
   app.innerHTML = `
     <div class="card" style="margin-bottom:18px">
@@ -1549,6 +1562,45 @@ async function viewExports() {
 }
 
 // ---------- agendar ----------
+function renderPostsoChannelPicker(hostEl, acc) {
+  if (!hostEl) return;
+  const chs = acc?.provider === "postiz" && Array.isArray(acc.channels) ? acc.channels : [];
+  if (!chs.length) {
+    hostEl.innerHTML = "";
+    hostEl.hidden = true;
+    return;
+  }
+  hostEl.hidden = false;
+  hostEl.innerHTML = `
+    <div class="row" style="justify-content:space-between;margin:10px 0 6px">
+      <label class="field-label" style="margin:0">Canais do Postso (${chs.length})</label>
+      <div class="row" style="gap:8px">
+        <button type="button" class="btn ghost sm" data-ch-all style="padding:2px 8px;font-size:11.5px">Todos</button>
+        <button type="button" class="btn ghost sm" data-ch-none style="padding:2px 8px;font-size:11.5px">Limpar</button>
+      </div>
+    </div>
+    <div class="postso-ch-list">
+      ${chs
+        .map(
+          (ch) => `
+        <label class="postso-ch-opt">
+          <input type="checkbox" value="${esc(ch.id)}" checked>
+          <span><strong>${esc(SHORT_NAMES[ch.identifier] || ch.identifier)}</strong> · <span class="mut">${esc(ch.name)}</span></span>
+        </label>`
+        )
+        .join("")}
+    </div>
+  `;
+  const allBoxes = () => [...hostEl.querySelectorAll('input[type="checkbox"]')];
+  hostEl.querySelector("[data-ch-all]").onclick = () => allBoxes().forEach((b) => (b.checked = true));
+  hostEl.querySelector("[data-ch-none]").onclick = () => allBoxes().forEach((b) => (b.checked = false));
+}
+
+function getSelectedChannelIds(hostEl, acc) {
+  if (!hostEl || acc?.provider !== "postiz" || !acc?.channels?.length) return undefined;
+  return [...hostEl.querySelectorAll('input[type="checkbox"]:checked')].map((b) => b.value);
+}
+
 async function openSchedule(renderId, clip) {
   const accs = await api("/accounts");
   if (!accs.length) {
@@ -1566,7 +1618,8 @@ async function openSchedule(renderId, clip) {
     <div class="modal-card">
       <h2>Agendar publicação</h2>
       <label class="field-label">Conta</label>
-      <select class="field" id="ac">${accs.map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider)})</option>`).join("")}</select>
+      <select class="field" id="ac">${accs.map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider === "postiz" && a.channels?.length ? `${a.channels.length} canais` : a.provider)})</option>`).join("")}</select>
+      <div id="acChannels" hidden></div>
       <label class="field-label">Título</label>
       <input class="field" id="ti" value="${esc(clip.title)}">
       <label class="field-label">Legenda</label>
@@ -1582,8 +1635,17 @@ async function openSchedule(renderId, clip) {
   `;
   document.body.appendChild(dlg);
 
+  const syncPicker = () => {
+    const acc = accs.find((a) => a.id === $("#ac", dlg).value);
+    renderPostsoChannelPicker($("#acChannels", dlg), acc);
+  };
+  $("#ac", dlg).onchange = syncPicker;
+  syncPicker();
+
   const send = async (when) => {
     try {
+      const acc = accs.find((a) => a.id === $("#ac", dlg).value);
+      const channel_ids = getSelectedChannelIds($("#acChannels", dlg), acc);
       await api("/posts", {
         method: "POST",
         body: {
@@ -1592,6 +1654,7 @@ async function openSchedule(renderId, clip) {
           title: $("#ti", dlg).value,
           description: $("#de", dlg).value,
           scheduled_at: when,
+          ...(channel_ids ? { channel_ids } : {}),
         },
       });
       dlg.remove();
@@ -1618,6 +1681,9 @@ const SHORT_NAMES = {
   tiktok: "TikTok",
   instagram: "Instagram",
   facebook: "Facebook",
+  x: "X",
+  linkedin: "LinkedIn",
+  threads: "Threads",
 };
 
 async function viewAccounts() {
@@ -1626,8 +1692,12 @@ async function viewAccounts() {
   const mainOrder = ["youtube", "tiktok", "instagram", "facebook"];
   const mainProvs = mainOrder.map((id) => provs.find((p) => p.id === id)).filter(Boolean);
   const extProvs = provs.filter((p) => p.kind === "external");
+  const postsoChannels = accs
+    .filter((a) => a.provider === "postiz")
+    .flatMap((a) => a.channels || []);
 
   function openProviderConnect(p) {
+    const isPostiz = p.id === "postiz";
     const dlg = document.createElement("div");
     dlg.className = "modal-backdrop";
     dlg.innerHTML = `
@@ -1638,7 +1708,7 @@ async function viewAccounts() {
         </div>
         <div class="mut" style="margin-bottom:10px">${esc(p.notes)}</div>
         <label class="field-label">Nome da conta</label>
-        <input class="field" id="lb" value="${esc(SHORT_NAMES[p.id] || p.name)}">
+        <input class="field" id="lb" value="${esc(isPostiz ? "Postso" : SHORT_NAMES[p.id] || p.name)}">
         ${p.fields
           .map(
             (f) => `<label class="field-label">${esc(f.label)}</label>
@@ -1646,14 +1716,14 @@ async function viewAccounts() {
           )
           .join("")}
         ${
-          p.id === "postiz" || p.id === "webhook"
+          p.id === "webhook"
             ? `<label class="field-label">Rede</label>
              <select class="field" id="nw">${p.networks.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select>`
             : ""
         }
         <div class="err" id="er"></div>
         <div class="row" style="margin-top:16px">
-          <button class="btn" id="ok">Salvar</button>
+          <button class="btn" id="ok">${isPostiz ? "Conectar e sincronizar" : "Salvar"}</button>
           <button class="btn ghost" id="x">Cancelar</button>
         </div>
       </div>
@@ -1661,24 +1731,34 @@ async function viewAccounts() {
     document.body.appendChild(dlg);
     $("#x", dlg).onclick = () => dlg.remove();
     $("#ok", dlg).onclick = async () => {
+      const btn = $("#ok", dlg);
       const credentials = Object.fromEntries(
         [...dlg.querySelectorAll("[data-k]")].map((i) => [i.dataset.k, i.value.trim()])
       );
+      btn.disabled = true;
+      if (isPostiz) btn.textContent = "Sincronizando...";
+      $("#er", dlg).textContent = "";
       try {
-        await api("/accounts", {
+        const res = await api("/accounts", {
           method: "POST",
           body: {
             provider: p.id,
-            network: $("#nw", dlg)?.value || p.networks[0],
+            network: $("#nw", dlg)?.value || (isPostiz ? "all" : p.networks[0]),
             label: $("#lb", dlg).value,
             credentials,
           },
         });
         dlg.remove();
-        toast("Conta conectada");
+        toast(
+          isPostiz && res.channels?.length
+            ? `Postso conectado (${res.channels.length} canais)`
+            : "Conta conectada"
+        );
         viewAccounts();
       } catch (e) {
         $("#er", dlg).textContent = e.message;
+        btn.disabled = false;
+        btn.textContent = isPostiz ? "Conectar e sincronizar" : "Salvar";
       }
     };
   }
@@ -1724,16 +1804,33 @@ async function viewAccounts() {
       accs.length
         ? `<div class="card" style="margin-bottom:18px;padding:10px 16px">
             ${accs
-              .map(
-                (a) => `
-              <div class="list-item">
-                <div class="row" style="gap:10px">
-                  <strong>${esc(a.label)}</strong>
-                  <span class="mut">${esc(SHORT_NAMES[a.provider] || a.provider)}${a.network && a.network !== a.provider ? ` · ${esc(a.network)}` : ""}</span>
+              .map((a) => {
+                const isPostso = a.provider === "postiz" && Array.isArray(a.channels) && a.channels.length > 0;
+                return `
+              <div class="list-item" style="align-items:flex-start">
+                <div class="grow">
+                  <div class="row" style="gap:10px">
+                    <strong>${esc(a.label)}</strong>
+                    <span class="mut">${
+                      isPostso
+                        ? `${a.channels.length} canais sincronizados`
+                        : `${esc(SHORT_NAMES[a.provider] || a.provider)}${a.network && a.network !== a.provider ? ` · ${esc(a.network)}` : ""}`
+                    }</span>
+                  </div>
+                  ${
+                    isPostso
+                      ? `<div class="mut" style="font-size:12.5px;margin-top:4px;line-height:1.5">${a.channels
+                          .map((ch) => `${esc(SHORT_NAMES[ch.identifier] || ch.identifier)} (${esc(ch.name)})`)
+                          .join(" · ")}</div>`
+                      : ""
+                  }
                 </div>
-                <button class="btn danger sm" data-del="${a.id}">Remover</button>
-              </div>`
-              )
+                <div class="row" style="gap:8px">
+                  ${a.provider === "postiz" ? `<button class="btn ghost sm" data-sync="${a.id}">↻ Sincronizar</button>` : ""}
+                  <button class="btn danger sm" data-del="${a.id}">Remover</button>
+                </div>
+              </div>`;
+              })
               .join("")}
           </div>`
         : ""
@@ -1742,13 +1839,25 @@ async function viewAccounts() {
     <div class="networks-grid">
       ${mainProvs
         .map((p) => {
-          const count = accs.filter((a) => a.provider === p.id).length;
+          const directCount = accs.filter((a) => a.provider === p.id).length;
+          const postsoCount = postsoChannels.filter((c) => c.identifier === p.id).length;
+          const totalCount = directCount + postsoCount;
+          const subText =
+            directCount > 0 && postsoCount > 0
+              ? `${totalCount} contas conectadas`
+              : directCount === 1
+                ? "1 conta conectada"
+                : directCount > 1
+                  ? `${directCount} contas conectadas`
+                  : postsoCount > 0
+                    ? `${postsoCount} via Postso`
+                    : "0 de 1 conta";
           return `
-          <div class="network-card ${count ? "connected" : ""}" data-add="${p.id}" role="button" tabindex="0">
+          <div class="network-card ${totalCount ? "connected" : ""}" data-add="${p.id}" role="button" tabindex="0">
             <button type="button" class="net-info-btn" data-info="${p.id}" aria-label="Informações" title="Requisitos da API">i</button>
             <div class="net-icon">${PLATFORM_ICONS[p.id] || ""}</div>
             <div class="net-name">${esc(SHORT_NAMES[p.id] || p.name)}</div>
-            <div class="net-sub ${count ? "ok" : ""}">${count ? (count === 1 ? "1 conta conectada" : `${count} contas conectadas`) : "0 de 1 conta"}</div>
+            <div class="net-sub ${totalCount ? "ok" : ""}">${esc(subText)}</div>
           </div>`;
         })
         .join("")}
@@ -1779,6 +1888,21 @@ async function viewAccounts() {
       await api("/accounts/" + b.dataset.del, { method: "DELETE" });
       toast("Conta removida");
       viewAccounts();
+    };
+  });
+
+  app.querySelectorAll("[data-sync]").forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      b.disabled = true;
+      try {
+        const res = await api(`/accounts/${b.dataset.sync}/sync`, { method: "POST" });
+        toast(`Postso sincronizado (${res.channels?.length || 0} canais)`);
+        viewAccounts();
+      } catch (err) {
+        toast(err.message);
+        b.disabled = false;
+      }
     };
   });
 
@@ -1856,8 +1980,9 @@ async function openNewPostFromAgenda(defaultDateKey) {
         .join("")}</select>
       <label class="field-label">Conta</label>
       <select class="field" id="agAcc">${accs
-        .map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(SHORT_NAMES[a.provider] || a.provider)})</option>`)
+        .map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider === "postiz" && a.channels?.length ? `${a.channels.length} canais` : SHORT_NAMES[a.provider] || a.provider)})</option>`)
         .join("")}</select>
+      <div id="agChannels" hidden></div>
       <label class="field-label">Título</label>
       <input class="field" id="agTi" value="${esc(completed[0].clip_title || "")}">
       <label class="field-label">Legenda</label>
@@ -1873,6 +1998,13 @@ async function openNewPostFromAgenda(defaultDateKey) {
   `;
   document.body.appendChild(dlg);
 
+  const syncPicker = () => {
+    const acc = accs.find((a) => a.id === $("#agAcc", dlg).value);
+    renderPostsoChannelPicker($("#agChannels", dlg), acc);
+  };
+  $("#agAcc", dlg).onchange = syncPicker;
+  syncPicker();
+
   $("#agRend", dlg).onchange = () => {
     const sel = completed.find((r) => r.id === $("#agRend", dlg).value);
     if (sel) $("#agTi", dlg).value = sel.clip_title || "";
@@ -1880,6 +2012,8 @@ async function openNewPostFromAgenda(defaultDateKey) {
 
   const send = async (when) => {
     try {
+      const acc = accs.find((a) => a.id === $("#agAcc", dlg).value);
+      const channel_ids = getSelectedChannelIds($("#agChannels", dlg), acc);
       await api("/posts", {
         method: "POST",
         body: {
@@ -1888,6 +2022,7 @@ async function openNewPostFromAgenda(defaultDateKey) {
           title: $("#agTi", dlg).value,
           description: $("#agDe", dlg).value,
           scheduled_at: when,
+          ...(channel_ids ? { channel_ids } : {}),
         },
       });
       dlg.remove();
@@ -2201,14 +2336,16 @@ async function viewPosts() {
   });
 }
 
-// ---------- configurações (compacta: Cookies + MCP + Motores) ----------
+// ---------- configurações (compacta: Cookies + IA + MCP + Motores) ----------
 let COOKIE_EDITOR_OPEN = false;
+let AI_EDITOR_OPEN = false;
 
 async function viewSettings(freshToken = null) {
   renderShell("settings", "Configurações (MCP & Cookies)");
-  const [mcp, cookies] = await Promise.all([
+  const [mcp, cookies, ai] = await Promise.all([
     api("/settings/mcp"),
     api("/settings/cookies"),
+    api("/settings/ai"),
   ]);
   const mcpUrl = `${location.origin}/mcp`;
   const sampleConfig = JSON.stringify(
@@ -2227,6 +2364,15 @@ async function viewSettings(freshToken = null) {
   );
 
   const showCookieBox = !cookies.configured || COOKIE_EDITOR_OPEN;
+  const showAiBox = !ai.configured || AI_EDITOR_OPEN;
+  const aiProviders = Array.isArray(ai.providers) ? ai.providers : [];
+  const activeProv = aiProviders.find((p) => p.id === ai.provider) || aiProviders[0] || {
+    id: "gemini",
+    name: "Google Gemini",
+    default_model: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash"],
+    needs_base_url: false,
+  };
 
   app.innerHTML = `
     <div class="settings-compact">
@@ -2262,6 +2408,72 @@ async function viewSettings(freshToken = null) {
                  <div class="row" style="margin-top:8px">
                    <button class="btn sm" type="button" id="saveCookies">Salvar cookies</button>
                    ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">Cancelar</button>` : ""}
+                 </div>
+               </div>`
+            : ""
+        }
+      </div>
+
+      <div class="compact-card">
+        <div class="cookie-row">
+          <div>
+            <div style="font-weight:700;font-size:15px">IA para escolha de cortes</div>
+            <div class="mut" style="margin-top:2px">
+              ${
+                ai.configured
+                  ? `<span class="status-text ok">Ativo</span> · <strong>${esc(ai.provider_name)}</strong> · <span class="mono">${esc(ai.model)}</span> · <span class="mono">${esc(ai.api_key_hint)}</span>`
+                  : `<span class="status-text warn">Não configurado</span> — configure Gemini, OpenAI, Claude, OpenRouter ou API compatível`
+              }
+            </div>
+          </div>
+          <div class="row" style="gap:8px">
+            ${
+              ai.configured && !AI_EDITOR_OPEN
+                ? `<button class="btn ghost sm" type="button" id="testAiQuick">Testar</button>
+                   <button class="btn ghost sm" type="button" id="editAiBtn">Alterar</button>`
+                : ""
+            }
+            ${
+              ai.configured && ai.source === "web"
+                ? `<button class="btn danger sm" type="button" id="delAiBtn">Remover</button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${
+          showAiBox
+            ? `<div style="margin-top:12px">
+                 <div class="settings-split" style="margin-top:0">
+                   <div>
+                     <label class="field-label" style="margin-top:0">Provedor</label>
+                     <select class="field" id="aiProvider">
+                       ${aiProviders
+                         .map(
+                           (p) => `<option value="${esc(p.id)}" ${p.id === activeProv.id ? "selected" : ""}>${esc(p.name)}</option>`
+                         )
+                         .join("")}
+                     </select>
+                   </div>
+                   <div>
+                     <label class="field-label" style="margin-top:0">Modelo</label>
+                     <input class="field mono" id="aiModel" list="aiModelList" value="${esc(ai.model || activeProv.default_model)}" placeholder="${esc(activeProv.default_model)}">
+                     <datalist id="aiModelList">
+                       ${(activeProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
+                     </datalist>
+                   </div>
+                 </div>
+                 <div id="aiBaseWrap" style="margin-top:10px;${activeProv.needs_base_url ? "" : "display:none"}">
+                   <label class="field-label" style="margin-top:0">URL base da API (OpenAI-compatível)</label>
+                   <input class="field mono" id="aiBaseUrl" value="${esc(ai.base_url || "")}" placeholder="${esc(activeProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
+                 </div>
+                 <div style="margin-top:10px">
+                   <label class="field-label" style="margin-top:0">Chave de API</label>
+                   <input class="field mono" id="aiKey" type="password" autocomplete="off" placeholder="${ai.source === "web" ? "Deixe em branco para manter a chave atual" : "Cole sua API key aqui..."}">
+                 </div>
+                 <div class="row" style="margin-top:10px">
+                   <button class="btn sm" type="button" id="saveAiBtn">Salvar IA</button>
+                   <button class="btn ghost sm" type="button" id="testAiBtn">Testar</button>
+                   ${ai.configured ? `<button class="btn ghost sm" type="button" id="cancelAiBtn">Cancelar</button>` : ""}
                  </div>
                </div>`
             : ""
@@ -2364,7 +2576,7 @@ async function viewSettings(freshToken = null) {
 
       <div class="compact-card engine-strip">
         <div><span class="mut">Transcrição:</span> <strong>${CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "faster-whisper indisponível"}</strong></div>
-        <div><span class="mut">Seleção de cortes:</span> <strong>${mcp.gemini_configured ? "Gemini AI ativo" : "Heurística local / MCP"}</strong></div>
+        <div><span class="mut">Seleção de cortes:</span> <strong>${ai.configured ? esc(ai.engine_label) : "Heurística local / MCP"}</strong></div>
       </div>
     </div>
   `;
@@ -2404,6 +2616,104 @@ async function viewSettings(freshToken = null) {
       viewSettings();
     };
   });
+
+  // --- AI Settings handlers ---
+  if ($("#editAiBtn")) {
+    $("#editAiBtn").onclick = () => {
+      AI_EDITOR_OPEN = true;
+      viewSettings(freshToken);
+    };
+  }
+  if ($("#cancelAiBtn")) {
+    $("#cancelAiBtn").onclick = () => {
+      AI_EDITOR_OPEN = false;
+      viewSettings(freshToken);
+    };
+  }
+  if ($("#delAiBtn")) {
+    $("#delAiBtn").onclick = async () => {
+      await api("/settings/ai", { method: "DELETE" });
+      AI_EDITOR_OPEN = false;
+      await refreshConfig();
+      toast("Configuração de IA removida");
+      viewSettings();
+    };
+  }
+  if ($("#testAiQuick")) {
+    $("#testAiQuick").onclick = async () => {
+      const btn = $("#testAiQuick");
+      btn.disabled = true;
+      btn.textContent = "Testando...";
+      try {
+        const res = await api("/settings/ai/test", { method: "POST", body: {} });
+        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Testar";
+      }
+    };
+  }
+  if ($("#aiProvider")) {
+    $("#aiProvider").onchange = () => {
+      const pid = $("#aiProvider").value;
+      const p = aiProviders.find((x) => x.id === pid);
+      if (!p) return;
+      $("#aiModel").value = p.default_model;
+      $("#aiModel").placeholder = p.default_model;
+      $("#aiModelList").innerHTML = (p.models || []).map((m) => `<option value="${esc(m)}">`).join("");
+      $("#aiBaseWrap").style.display = p.needs_base_url ? "" : "none";
+    };
+  }
+  if ($("#saveAiBtn")) {
+    $("#saveAiBtn").onclick = async () => {
+      const btn = $("#saveAiBtn");
+      btn.disabled = true;
+      try {
+        await api("/settings/ai", {
+          method: "PUT",
+          body: {
+            provider: $("#aiProvider").value,
+            model: $("#aiModel").value,
+            base_url: $("#aiBaseUrl")?.value || "",
+            api_key: $("#aiKey").value,
+          },
+        });
+        AI_EDITOR_OPEN = false;
+        await refreshConfig();
+        toast("IA configurada no servidor");
+        viewSettings(freshToken);
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+      }
+    };
+  }
+  if ($("#testAiBtn")) {
+    $("#testAiBtn").onclick = async () => {
+      const btn = $("#testAiBtn");
+      btn.disabled = true;
+      btn.textContent = "Testando...";
+      try {
+        const res = await api("/settings/ai/test", {
+          method: "POST",
+          body: {
+            provider: $("#aiProvider").value,
+            model: $("#aiModel").value,
+            base_url: $("#aiBaseUrl")?.value || "",
+            api_key: $("#aiKey").value,
+          },
+        });
+        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Testar";
+      }
+    };
+  }
 
   async function saveCookiesRaw(raw) {
     const clean = String(raw || "").trim();

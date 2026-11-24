@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import * as auth from "./auth.js";
-import { isGeminiConfigured } from "./ai.js";
+import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { db, newId, now, saveStore, type AnalysisOptions, type McpSession } from "./store.js";
 
@@ -334,6 +334,11 @@ const MCP_TOOLS = [
         title: { type: "string" },
         description: { type: "string" },
         scheduled_at: { type: "number", description: "Timestamp Unix em segundos (opcional; omite para publicar agora)." },
+        channel_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Opcional para contas Postso: IDs dos canais onde publicar (omite para todos).",
+        },
       },
       required: ["render_id", "account_id", "title"],
       additionalProperties: false,
@@ -386,9 +391,12 @@ async function executeMcpTool(
             created_at: v.created_at,
           };
         });
+      const aiInfo = getUserAiPublicInfo(uid);
       return {
         count: drafts.length,
-        gemini_api_configured: isGeminiConfigured(),
+        gemini_api_configured: aiInfo.configured,
+        ai_configured: aiInfo.configured,
+        ai_engine: aiInfo.engine_label || null,
         drafts,
       };
     }
@@ -432,7 +440,8 @@ async function executeMcpTool(
         error: v.error,
         warning: v.warning ?? null,
         options: v.options,
-        gemini_api_configured: isGeminiConfigured(),
+        gemini_api_configured: isAiConfigured(uid),
+        ai_configured: isAiConfigured(uid),
         transcript: {
           language: tr.language,
           source: tr.source || "none",
@@ -504,7 +513,8 @@ async function executeMcpTool(
         ok: true,
         video_id: v.id,
         engine: result.engine,
-        gemini_api_configured: isGeminiConfigured(),
+        gemini_api_configured: isAiConfigured(uid),
+        ai_configured: isAiConfigured(uid),
         clips_count: result.clips.length,
         clips: result.clips,
       };
@@ -577,11 +587,12 @@ async function executeMcpTool(
       return {
         accounts: [...db.accounts.values()]
           .filter((a) => a.user_id === uid)
-          .map(({ id, provider, network, label, created_at }) => ({
+          .map(({ id, provider, network, label, channels, created_at }) => ({
             id,
             provider,
             network,
             label,
+            channels: channels || [],
             created_at,
           })),
       };
@@ -598,6 +609,19 @@ async function executeMcpTool(
         throw new Error("scheduled_at precisa ser um timestamp Unix em segundos");
       }
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
+      let selectedChannels: Array<{ id: string; identifier: string; name: string }> | undefined;
+      let networkLabel = acc.network || "";
+      if (acc.provider === "postiz" && acc.channels?.length) {
+        const reqIds = Array.isArray(args.channel_ids)
+          ? args.channel_ids.map((x) => String(x))
+          : null;
+        const matched = reqIds?.length
+          ? acc.channels.filter((c) => reqIds.includes(c.id))
+          : acc.channels;
+        if (matched.length === 0) throw new Error("nenhum canal válido selecionado");
+        selectedChannels = matched.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
+        networkLabel = matched.map((c) => c.identifier).join(", ");
+      }
       const pid = newId();
       db.posts.set(pid, {
         id: pid,
@@ -605,7 +629,8 @@ async function executeMcpTool(
         render_id: r.id,
         account_id: acc.id,
         provider: acc.provider,
-        network: acc.network || "",
+        network: networkLabel,
+        channels: selectedChannels,
         title: String(args.title || ""),
         description: String(args.description || ""),
         scheduled_at: when,

@@ -4,7 +4,13 @@ import express, { type Request, type Response, type NextFunction } from "express
 import cookieParser from "cookie-parser";
 import multer from "multer";
 import * as auth from "./src/auth.js";
-import { isGeminiConfigured } from "./src/ai.js";
+import {
+  deleteUserAiConfig,
+  getUserAiPublicInfo,
+  isAiConfigured,
+  saveUserAiConfig,
+  testUserAiConfig,
+} from "./src/ai.js";
 import { MAX_REEL_SECONDS, PORT, PUBLIC_URL, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
 import {
@@ -21,7 +27,7 @@ import {
   mountOAuthRoutes,
   validateAuthorizeRequest,
 } from "./src/oauth.js";
-import { describeProviders, getProvider } from "./src/providers.js";
+import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
 import { db, loadStore, newId, now, saveStore, type Clip, type Render, type Video } from "./src/store.js";
@@ -148,11 +154,20 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
 
 // ---------- auth ----------
 
-app.get("/api/config", async (_req, res) => {
+app.get("/api/config", async (req, res) => {
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+      ? authHeader.slice(7).trim()
+      : undefined;
+  const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
+  const uid = auth.readToken(bearerToken || cookieToken);
+  const aiInfo = getUserAiPublicInfo(uid ?? undefined);
   res.json({
     registration_open: auth.registrationOpen(),
     max_reel_seconds: MAX_REEL_SECONDS,
-    gemini_configured: isGeminiConfigured(),
+    gemini_configured: aiInfo.configured,
+    ai: aiInfo,
     whisper_available: await hasWhisper(),
     whisper_model: whisperInfo().model,
   });
@@ -465,41 +480,87 @@ app.get("/api/providers", (_req, res) => {
 app.get("/api/accounts", currentUser, (req: AuthedRequest, res) => {
   const rows = [...db.accounts.values()]
     .filter((a) => a.user_id === req.uid)
-    .map(({ id, provider, network, label, created_at }) => ({
+    .map(({ id, provider, network, label, channels, created_at }) => ({
       id,
       provider,
       network,
       label,
+      channels: channels || [],
       created_at,
     }));
   res.json(rows);
 });
 
-app.post("/api/accounts", currentUser, (req: AuthedRequest, res) => {
+app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
   const { provider, network, label, credentials } = req.body || {};
   const p = getProvider(String(provider || ""));
   if (!p) {
     res.status(400).json({ detail: "provedor desconhecido" });
     return;
   }
+  const credsObj = (credentials && typeof credentials === "object" ? { ...credentials } : {}) as Record<string, string>;
   try {
-    p.validateCredentials((credentials || {}) as Record<string, unknown>);
+    p.validateCredentials(credsObj);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "credenciais inválidas" });
     return;
   }
+
+  let syncedChannels: Array<{ id: string; name: string; identifier: string; profile?: string; picture?: string }> | undefined;
+  let resolvedNetwork = network ? String(network) : null;
+  if (p.id === "postiz") {
+    try {
+      const synced = await syncPostizIntegrations(String(credsObj.base_url || ""), String(credsObj.api_key || ""));
+      credsObj.base_url = synced.baseUrl;
+      syncedChannels = synced.channels;
+      resolvedNetwork = [...new Set(synced.channels.map((c) => c.identifier))].join(", ");
+    } catch (err) {
+      res.status(400).json({
+        detail: err instanceof Error ? err.message : "não foi possível sincronizar os canais do Postso",
+      });
+      return;
+    }
+  }
+
   const aid = newId();
   db.accounts.set(aid, {
     id: aid,
     user_id: req.uid!,
     provider: p.id,
-    network: network ? String(network) : null,
-    label: String(label || p.name),
-    credentials: JSON.stringify(credentials || {}),
+    network: resolvedNetwork,
+    label: String(label || "").trim() || (p.id === "postiz" ? "Postso" : p.name),
+    credentials: JSON.stringify(credsObj),
+    channels: syncedChannels,
     created_at: now(),
   });
   saveStore();
-  res.json({ id: aid });
+  res.json({ id: aid, channels: syncedChannels || [] });
+});
+
+app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest, res) => {
+  const acc = db.accounts.get(String(req.params.accountId));
+  if (!acc || acc.user_id !== req.uid) {
+    res.status(404).json({ detail: "conta não encontrada" });
+    return;
+  }
+  if (acc.provider !== "postiz") {
+    res.status(400).json({ detail: "sincronização disponível apenas para Postso / Postiz" });
+    return;
+  }
+  try {
+    const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+    const synced = await syncPostizIntegrations(String(creds.base_url || ""), String(creds.api_key || ""));
+    creds.base_url = synced.baseUrl;
+    acc.credentials = JSON.stringify(creds);
+    acc.channels = synced.channels;
+    acc.network = [...new Set(synced.channels.map((c) => c.identifier))].join(", ");
+    saveStore();
+    res.json({ ok: true, channels: synced.channels });
+  } catch (err) {
+    res.status(400).json({
+      detail: err instanceof Error ? err.message : "falha ao sincronizar canais do Postso",
+    });
+  }
 });
 
 app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) => {
@@ -512,7 +573,7 @@ app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) =>
 });
 
 app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
-  const { render_id, account_id, title, description, scheduled_at } = req.body || {};
+  const { render_id, account_id, title, description, scheduled_at, channel_ids } = req.body || {};
   const r = ownRender(String(render_id || ""), req.uid!);
   if (r.status !== "completed") {
     res.status(400).json({ detail: "renderize o corte antes de agendar" });
@@ -523,6 +584,22 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     res.status(404).json({ detail: "conta não encontrada" });
     return;
   }
+
+  let selectedChannels: Array<{ id: string; identifier: string; name: string }> | undefined;
+  let networkLabel = acc.network || "";
+  if (acc.provider === "postiz" && acc.channels?.length) {
+    const reqIds = Array.isArray(channel_ids) ? channel_ids.map((x) => String(x)) : null;
+    const matched = reqIds?.length
+      ? acc.channels.filter((c) => reqIds.includes(c.id))
+      : acc.channels;
+    if (matched.length === 0) {
+      res.status(400).json({ detail: "selecione ao menos um canal do Postso" });
+      return;
+    }
+    selectedChannels = matched.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
+    networkLabel = matched.map((c) => c.identifier).join(", ");
+  }
+
   const when = typeof scheduled_at === "number" && !Number.isNaN(scheduled_at) ? scheduled_at : now();
   const pid = newId();
   db.posts.set(pid, {
@@ -531,7 +608,8 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     render_id: r.id,
     account_id: acc.id,
     provider: acc.provider,
-    network: acc.network || "",
+    network: networkLabel,
+    channels: selectedChannels,
     title: String(title || ""),
     description: String(description || ""),
     scheduled_at: when,
@@ -591,9 +669,38 @@ app.delete("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+app.get("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
+  res.json(getUserAiPublicInfo(req.uid!));
+});
+
+app.put("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
+  try {
+    const info = saveUserAiConfig(req.uid!, req.body || {});
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "configuração de IA inválida" });
+  }
+});
+
+app.post("/api/settings/ai/test", currentUser, async (req: AuthedRequest, res) => {
+  try {
+    const result = await testUserAiConfig(req.uid!, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "falha ao testar API de IA" });
+  }
+});
+
+app.delete("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
+  deleteUserAiConfig(req.uid!);
+  res.json(getUserAiPublicInfo(req.uid!));
+});
+
 app.get("/api/settings/mcp", currentUser, (req: AuthedRequest, res) => {
+  const ai = getUserAiPublicInfo(req.uid!);
   res.json({
-    gemini_configured: isGeminiConfigured(),
+    gemini_configured: ai.configured,
+    ai,
     tokens: listMcpTokens(req.uid!),
     sessions: listMcpSessions(req.uid!),
   });

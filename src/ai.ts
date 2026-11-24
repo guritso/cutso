@@ -1,11 +1,278 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { MAX_REEL_SECONDS } from "./config.js";
+import { assertSafeExternalUrl } from "./net.js";
 import type { SelectedClip } from "./select.js";
-import type { AnalysisOptions, Transcript } from "./store.js";
+import { db, now, saveStore, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
 
-// A transcrição é feita localmente (faster-whisper, ver transcribe.ts).
-// O Gemini é usado SOMENTE para escolher e titular os cortes a partir do texto.
-const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
+const ENV_GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
+
+export interface AiProviderDescriptor {
+  id: AiProviderId;
+  name: string;
+  default_model: string;
+  models: string[];
+  needs_base_url: boolean;
+  base_url_placeholder?: string;
+}
+
+export const AI_PROVIDERS: AiProviderDescriptor[] = [
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    default_model: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-4-hydrogen"],
+    needs_base_url: false,
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    default_model: "gpt-4o-mini",
+    models: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+    needs_base_url: false,
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    default_model: "claude-sonnet-4-20250514",
+    models: ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"],
+    needs_base_url: false,
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    default_model: "google/gemini-2.5-flash",
+    models: ["google/gemini-2.5-flash", "openai/gpt-4o-mini", "anthropic/claude-sonnet-4"],
+    needs_base_url: false,
+  },
+  {
+    id: "custom",
+    name: "Compatível OpenAI (Groq, DeepSeek, etc.)",
+    default_model: "llama-3.3-70b-versatile",
+    models: ["llama-3.3-70b-versatile", "deepseek-chat"],
+    needs_base_url: true,
+    base_url_placeholder: "https://api.groq.com/openai/v1",
+  },
+];
+
+const PROVIDER_BY_ID = new Map<AiProviderId, AiProviderDescriptor>(
+  AI_PROVIDERS.map((p) => [p.id, p])
+);
+
+export interface ResolvedAiConfig {
+  provider: AiProviderId;
+  provider_name: string;
+  api_key: string;
+  model: string;
+  base_url?: string;
+  source: "web" | "env";
+  updated_at?: number;
+}
+
+export function maskSecret(key: string): string {
+  const s = key.trim();
+  if (!s) return "";
+  if (s.length <= 8) return "••••" + s.slice(-2);
+  return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+export function resolveAiConfig(userId?: number): ResolvedAiConfig | null {
+  if (typeof userId === "number") {
+    const saved = db.userAiConfigs.get(userId);
+    if (saved && saved.api_key.trim()) {
+      const desc = PROVIDER_BY_ID.get(saved.provider) || AI_PROVIDERS[0];
+      return {
+        provider: desc.id,
+        provider_name: desc.name,
+        api_key: saved.api_key.trim(),
+        model: saved.model.trim() || desc.default_model,
+        base_url: saved.base_url?.trim() || undefined,
+        source: "web",
+        updated_at: saved.updated_at,
+      };
+    }
+  }
+  const envKey = process.env.GEMINI_API_KEY?.trim();
+  if (envKey) {
+    return {
+      provider: "gemini",
+      provider_name: "Google Gemini",
+      api_key: envKey,
+      model: ENV_GEMINI_MODEL,
+      source: "env",
+    };
+  }
+  return null;
+}
+
+export function isAiConfigured(userId?: number): boolean {
+  return resolveAiConfig(userId) !== null;
+}
+
+export function isGeminiConfigured(userId?: number): boolean {
+  return isAiConfigured(userId);
+}
+
+export function getUserAiPublicInfo(userId?: number) {
+  const cfg = resolveAiConfig(userId);
+  if (!cfg) {
+    return {
+      configured: false,
+      source: "none" as const,
+      provider: "gemini" as AiProviderId,
+      provider_name: "Google Gemini",
+      model: "gemini-2.5-flash",
+      base_url: "",
+      api_key_hint: "",
+      engine_label: "",
+      updated_at: null as number | null,
+      providers: AI_PROVIDERS,
+    };
+  }
+  return {
+    configured: true,
+    source: cfg.source,
+    provider: cfg.provider,
+    provider_name: cfg.provider_name,
+    model: cfg.model,
+    base_url: cfg.base_url || "",
+    api_key_hint: cfg.source === "web" ? maskSecret(cfg.api_key) : ".env",
+    engine_label: `${cfg.provider_name} · ${cfg.model}`,
+    updated_at: cfg.updated_at ?? null,
+    providers: AI_PROVIDERS,
+  };
+}
+
+function normalizeProvider(raw: unknown): AiProviderId {
+  const p = String(raw || "gemini").trim().toLowerCase() as AiProviderId;
+  if (!PROVIDER_BY_ID.has(p)) {
+    throw new Error(`provedor de IA inválido: ${String(raw)}`);
+  }
+  return p;
+}
+
+export function saveUserAiConfig(
+  userId: number,
+  input: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
+) {
+  const provider = normalizeProvider(input.provider);
+  const desc = PROVIDER_BY_ID.get(provider)!;
+  const existing = db.userAiConfigs.get(userId);
+
+  const rawKey = typeof input.api_key === "string" ? input.api_key.trim() : "";
+  const apiKey = rawKey || (existing?.provider === provider ? existing.api_key : "");
+  if (!apiKey) {
+    throw new Error("informe a chave de API do provedor");
+  }
+
+  const model =
+    (typeof input.model === "string" ? input.model.trim() : "") || desc.default_model;
+
+  let baseUrl: string | undefined;
+  if (provider === "custom") {
+    const rawUrl = typeof input.base_url === "string" ? input.base_url.trim().replace(/\/+$/, "") : "";
+    if (!rawUrl) {
+      throw new Error("informe a URL base compatível com OpenAI");
+    }
+    assertSafeExternalUrl(rawUrl);
+    baseUrl = rawUrl;
+  }
+
+  db.userAiConfigs.set(userId, {
+    user_id: userId,
+    provider,
+    api_key: apiKey,
+    model: model.slice(0, 120),
+    base_url: baseUrl,
+    updated_at: now(),
+  });
+  saveStore();
+  return getUserAiPublicInfo(userId);
+}
+
+export function deleteUserAiConfig(userId: number): void {
+  db.userAiConfigs.delete(userId);
+  saveStore();
+}
+
+function resolveOpenAiEndpoint(provider: AiProviderId, baseUrl?: string): string {
+  if (provider === "openai") return "https://api.openai.com/v1/chat/completions";
+  if (provider === "openrouter") return "https://openrouter.ai/api/v1/chat/completions";
+  const clean = (baseUrl || "").replace(/\/+$/, "");
+  assertSafeExternalUrl(clean);
+  return clean.endsWith("/chat/completions") ? clean : `${clean}/chat/completions`;
+}
+
+export async function testUserAiConfig(
+  userId: number,
+  candidate?: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
+): Promise<{ ok: true; provider: AiProviderId; model: string; latency_ms: number }> {
+  const saved = resolveAiConfig(userId);
+  const provider = candidate?.provider ? normalizeProvider(candidate.provider) : (saved?.provider || "gemini");
+  const desc = PROVIDER_BY_ID.get(provider)!;
+  const rawKey = typeof candidate?.api_key === "string" ? candidate.api_key.trim() : "";
+  const apiKey = rawKey || (saved && (!candidate?.provider || saved.provider === provider) ? saved.api_key : "");
+  if (!apiKey) throw new Error("informe a chave de API para testar");
+  const model =
+    (typeof candidate?.model === "string" && candidate.model.trim()) ||
+    (saved?.provider === provider ? saved.model : "") ||
+    desc.default_model;
+  const baseUrl =
+    provider === "custom"
+      ? (typeof candidate?.base_url === "string" && candidate.base_url.trim()) || saved?.base_url || ""
+      : undefined;
+
+  const t0 = Date.now();
+  if (provider === "gemini") {
+    const ai = new GoogleGenAI({ apiKey });
+    await ai.models.generateContent({
+      model,
+      contents: "Responda apenas: OK",
+      config: { maxOutputTokens: 8 },
+    });
+  } else if (provider === "anthropic") {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8,
+        messages: [{ role: "user", content: "Reply OK" }],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      throw new Error(`Anthropic (${res.status}): ${(await res.text()).slice(0, 220)}`);
+    }
+  } else {
+    const endpoint = resolveOpenAiEndpoint(provider, baseUrl);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    };
+    if (provider === "openrouter") {
+      headers["X-Title"] = "Cutso";
+    }
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        max_tokens: 8,
+        messages: [{ role: "user", content: "Reply OK" }],
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) {
+      throw new Error(`${desc.name} (${res.status}): ${(await res.text()).slice(0, 220)}`);
+    }
+  }
+
+  return { ok: true, provider, model, latency_ms: Date.now() - t0 };
+}
 
 function languageName(code: string | undefined): string {
   if (!code || code === "und") return "o mesmo idioma da transcrição";
@@ -25,31 +292,60 @@ const FOCUS_LABELS: Record<string, string> = {
   custom: "trechos alinhados exatamente ao tema pedido pelo usuário",
 };
 
-export function isGeminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+interface RawClipCandidate {
+  start?: number;
+  end?: number;
+  score?: number;
+  title?: string;
+  description?: string;
+  hashtags?: string[] | string;
+  reason?: string;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
+function parseClipsFromModelOutput(rawText: string): RawClipCandidate[] {
+  let clean = rawText.trim();
+  const fence = clean.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) clean = fence[1].trim();
+
+  const tryParse = (str: string): unknown => {
+    try {
+      return JSON.parse(str);
+    } catch {
+      return null;
+    }
+  };
+
+  let parsed = tryParse(clean);
+  if (!parsed) {
+    const firstObj = clean.indexOf("{");
+    const firstArr = clean.indexOf("[");
+    if (firstArr >= 0 && (firstObj === -1 || firstArr < firstObj)) {
+      const lastArr = clean.lastIndexOf("]");
+      if (lastArr > firstArr) parsed = tryParse(clean.slice(firstArr, lastArr + 1));
+    } else if (firstObj >= 0) {
+      const lastObj = clean.lastIndexOf("}");
+      if (lastObj > firstObj) parsed = tryParse(clean.slice(firstObj, lastObj + 1));
+    }
+  }
+
+  if (Array.isArray(parsed)) return parsed as RawClipCandidate[];
+  if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    const list = obj.clips || obj.items || obj.data || obj.results;
+    if (Array.isArray(list)) return list as RawClipCandidate[];
+  }
+  return [];
 }
 
-export async function selectClipsWithGemini(
+export async function selectClipsWithAI(
   transcript: Transcript,
   videoMeta: { title?: string | null; author?: string | null; duration?: number | null },
-  opts: AnalysisOptions = {}
-): Promise<SelectedClip[]> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error("GEMINI_API_KEY não configurada no servidor");
+  opts: AnalysisOptions = {},
+  userId?: number
+): Promise<{ clips: SelectedClip[]; provider: AiProviderId; engineLabel: string }> {
+  const cfg = resolveAiConfig(userId);
+  if (!cfg) {
+    throw new Error("Nenhuma chave de API de IA configurada");
   }
 
   const totalDur = Math.max(10, Number(videoMeta.duration || transcript.duration || 120));
@@ -77,6 +373,9 @@ export async function selectClipsWithGemini(
     .map((s) => `[${s.start.toFixed(1)}s - ${s.end.toFixed(1)}s] ${s.text}`)
     .join("\n");
 
+  const systemInstruction =
+    "Você é um editor sênior de vídeos curtos virais (Reels, TikTok, Shorts). Responda estritamente com JSON válido usando timestamps reais da transcrição fornecida.";
+
   const prompt = [
     `Analise a transcrição do vídeo "${videoMeta.title || "Vídeo"}" (${videoMeta.author || "Criador"}) e selecione até ${maxClips} melhores cortes verticais (Reels/Shorts/TikTok).`,
     `Regras obrigatórias:`,
@@ -95,56 +394,128 @@ export async function selectClipsWithGemini(
     .filter(Boolean)
     .join("\n");
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: prompt,
-    config: {
-      systemInstruction:
-        "Você é um editor sênior de vídeos curtos virais (Reels, TikTok, Shorts). Responda estritamente no esquema JSON solicitado usando timestamps reais da transcrição fornecida.",
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            start: { type: Type.NUMBER, description: "Início do corte em segundos." },
-            end: { type: Type.NUMBER, description: "Fim do corte em segundos." },
-            score: { type: Type.NUMBER, description: "Nota de potencial viral de 0 a 10." },
-            title: { type: Type.STRING, description: "Título curto e atrativo no idioma da transcrição." },
-            description: { type: Type.STRING, description: "Legenda pronta para publicação no idioma da transcrição." },
-            hashtags: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: "Lista de 3 a 5 hashtags começando com #.",
-            },
-            reason: { type: Type.STRING, description: "Motivo editorial da escolha do corte." },
-          },
-          required: ["start", "end", "score", "title", "description", "hashtags", "reason"],
+  let rawOutput = "[]";
+
+  if (cfg.provider === "gemini") {
+    const ai = new GoogleGenAI({
+      apiKey: cfg.api_key,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
         },
       },
-    },
-  });
+    });
+    const response = await ai.models.generateContent({
+      model: cfg.model,
+      contents: prompt,
+      config: {
+        systemInstruction,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              start: { type: Type.NUMBER, description: "Início do corte em segundos." },
+              end: { type: Type.NUMBER, description: "Fim do corte em segundos." },
+              score: { type: Type.NUMBER, description: "Nota de potencial viral de 0 a 10." },
+              title: { type: Type.STRING, description: "Título curto e atrativo no idioma da transcrição." },
+              description: { type: Type.STRING, description: "Legenda pronta para publicação no idioma da transcrição." },
+              hashtags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: "Lista de 3 a 5 hashtags começando com #.",
+              },
+              reason: { type: Type.STRING, description: "Motivo editorial da escolha do corte." },
+            },
+            required: ["start", "end", "score", "title", "description", "hashtags", "reason"],
+          },
+        },
+      },
+    });
+    rawOutput = response.text ?? "[]";
+  } else if (cfg.provider === "anthropic") {
+    const jsonShapePrompt =
+      prompt +
+      `\n\nResponda APENAS com um objeto JSON no formato: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": cfg.api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        max_tokens: 4096,
+        system: systemInstruction,
+        messages: [{ role: "user", content: jsonShapePrompt }],
+      }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) {
+      throw new Error(`Anthropic (${res.status}): ${(await res.text()).slice(0, 260)}`);
+    }
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    rawOutput =
+      data.content?.find((b) => b.type === "text")?.text ||
+      data.content?.[0]?.text ||
+      "[]";
+  } else {
+    const endpoint = resolveOpenAiEndpoint(cfg.provider, cfg.base_url);
+    const jsonShapePrompt =
+      prompt +
+      `\n\nResponda APENAS com um objeto JSON no formato: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${cfg.api_key}`,
+      "Content-Type": "application/json",
+    };
+    if (cfg.provider === "openrouter") {
+      headers["X-Title"] = "Cutso";
+    }
+    const bodyPayload: Record<string, unknown> = {
+      model: cfg.model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: jsonShapePrompt },
+      ],
+      temperature: 0.3,
+    };
+    if (cfg.provider === "openai" || cfg.provider === "openrouter") {
+      bodyPayload.response_format = { type: "json_object" };
+    }
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!res.ok) {
+      throw new Error(`${cfg.provider_name} (${res.status}): ${(await res.text()).slice(0, 260)}`);
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    rawOutput = data.choices?.[0]?.message?.content || "[]";
+  }
 
-  const rawJson = (response.text ?? "[]").trim();
-  const parsed = JSON.parse(rawJson) as Array<{
-    start?: number;
-    end?: number;
-    score?: number;
-    title?: string;
-    description?: string;
-    hashtags?: string[];
-    reason?: string;
-  }>;
-
+  const parsed = parseClipsFromModelOutput(rawOutput);
   const valid: SelectedClip[] = [];
-  for (const item of Array.isArray(parsed) ? parsed : []) {
+  for (const item of parsed) {
     const start = Math.max(trimStart, Math.min(trimEnd - 5, Number(item.start ?? trimStart)));
     let end = Math.min(trimEnd, Number(item.end ?? start + minLen));
     if (end - start < 5) end = Math.min(trimEnd, start + Math.min(minLen, trimEnd - start));
     if (end - start > maxLen) end = Math.min(trimEnd, start + maxLen);
     if (end - start < 4) continue;
 
-    const tags = (Array.isArray(item.hashtags) ? item.hashtags : ["#cutso", "#reels"])
+    const rawTags = Array.isArray(item.hashtags)
+      ? item.hashtags
+      : typeof item.hashtags === "string"
+        ? item.hashtags.split(/\s+/)
+        : ["#cutso", "#reels"];
+    const tags = rawTags
       .map((t) => String(t).trim())
       .filter(Boolean)
       .map((t) => (t.startsWith("#") ? t : `#${t}`))
@@ -157,9 +528,23 @@ export async function selectClipsWithGemini(
       title: String(item.title || "Corte selecionado por IA").slice(0, 90),
       description: String(item.description || "").slice(0, 260),
       hashtags: tags.length ? tags : ["#cutso", "#shorts"],
-      reason: String(item.reason || "selecionado via Gemini AI").slice(0, 180),
+      reason: String(item.reason || `selecionado via ${cfg.provider_name}`).slice(0, 180),
     });
   }
 
-  return valid.sort((a, b) => b.score - a.score).slice(0, maxClips);
+  return {
+    clips: valid.sort((a, b) => b.score - a.score).slice(0, maxClips),
+    provider: cfg.provider,
+    engineLabel: `${cfg.provider_name} · ${cfg.model}`,
+  };
+}
+
+export async function selectClipsWithGemini(
+  transcript: Transcript,
+  videoMeta: { title?: string | null; author?: string | null; duration?: number | null },
+  opts: AnalysisOptions = {},
+  userId?: number
+): Promise<SelectedClip[]> {
+  const res = await selectClipsWithAI(transcript, videoMeta, opts, userId);
+  return res.clips;
 }

@@ -47,7 +47,8 @@ export interface Video {
   has_real_media: boolean;
   options: AnalysisOptions;
   status: string;
-  analysis_engine?: "gemini" | "mcp" | "heuristic" | "pending";
+  analysis_engine?: "ai" | "gemini" | "mcp" | "heuristic" | "pending";
+  ai_label?: string | null;
   error: string | null;
   /** Aviso não fatal (ex.: transcrição falhou mas o vídeo foi baixado). */
   warning?: string | null;
@@ -80,6 +81,14 @@ export interface Render {
   created_at: number;
 }
 
+export interface PostizChannel {
+  id: string;
+  name: string;
+  identifier: string;
+  profile?: string;
+  picture?: string;
+}
+
 export interface Account {
   id: string;
   user_id: number;
@@ -87,6 +96,7 @@ export interface Account {
   network: string | null;
   label: string;
   credentials: string;
+  channels?: PostizChannel[];
   created_at: number;
 }
 
@@ -97,6 +107,7 @@ export interface Post {
   account_id: string;
   provider: string;
   network: string;
+  channels?: Array<{ id: string; identifier: string; name: string }>;
   title: string;
   description: string;
   scheduled_at: number;
@@ -198,6 +209,17 @@ export interface OAuthRefreshToken {
   expires_at: number;
 }
 
+export type AiProviderId = "gemini" | "openai" | "anthropic" | "openrouter" | "custom";
+
+export interface UserAiConfig {
+  user_id: number;
+  provider: AiProviderId;
+  api_key: string;
+  model: string;
+  base_url?: string;
+  updated_at: number;
+}
+
 let nextUserId = 1;
 
 export const db = {
@@ -212,6 +234,7 @@ export const db = {
   mcpTokens: new Map<string, McpToken>(),
   mcpSessions: new Map<string, McpSession>(),
   userCookies: new Map<number, UserCookieMeta>(),
+  userAiConfigs: new Map<number, UserAiConfig>(),
   oauthClients: new Map<string, OAuthClient>(),
   oauthRefreshTokens: new Map<string, OAuthRefreshToken>(),
 };
@@ -240,6 +263,7 @@ interface StoreSnapshot {
   mcpTokens: Array<[string, McpToken]>;
   mcpSessions: Array<[string, McpSession]>;
   userCookies: Array<[number, UserCookieMeta]>;
+  userAiConfigs: Array<[number, UserAiConfig]>;
   oauthClients: Array<[string, OAuthClient]>;
   oauthRefreshTokens: Array<[string, OAuthRefreshToken]>;
 }
@@ -296,6 +320,7 @@ export function loadStore(): void {
     if (Array.isArray(data.mcpTokens)) db.mcpTokens = new Map(data.mcpTokens);
     if (Array.isArray(data.mcpSessions)) db.mcpSessions = new Map(data.mcpSessions);
     if (Array.isArray(data.userCookies)) db.userCookies = new Map(data.userCookies);
+    if (Array.isArray(data.userAiConfigs)) db.userAiConfigs = new Map(data.userAiConfigs);
     if (Array.isArray(data.oauthClients)) db.oauthClients = new Map(data.oauthClients);
     if (Array.isArray(data.oauthRefreshTokens)) db.oauthRefreshTokens = new Map(data.oauthRefreshTokens);
   } catch {
@@ -318,6 +343,7 @@ export function saveStore(): void {
       mcpTokens: [...db.mcpTokens.entries()],
       mcpSessions: [...db.mcpSessions.entries()],
       userCookies: [...db.userCookies.entries()],
+      userAiConfigs: [...db.userAiConfigs.entries()],
       oauthClients: [...db.oauthClients.entries()],
       oauthRefreshTokens: [...db.oauthRefreshTokens.entries()],
     };

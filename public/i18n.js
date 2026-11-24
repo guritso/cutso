@@ -442,7 +442,48 @@
   "Transcrição:": "Transcription:",
   "Seleção de cortes:": "Clip selection:",
   "faster-whisper indisponível": "faster-whisper unavailable",
-  "Heurística local / MCP": "Local heuristic / MCP"
+  "Heurística local / MCP": "Local heuristic / MCP",
+  "IA para escolha de cortes": "AI for clip selection",
+  "— configure Gemini, OpenAI, Claude, OpenRouter ou API compatível": "— configure Gemini, OpenAI, Claude, OpenRouter, or compatible API",
+  "Ativo": "Active",
+  "Testar": "Test",
+  "Alterar": "Change",
+  "Testando...": "Testing...",
+  "Provedor": "Provider",
+  "Modelo": "Model",
+  "URL base da API (OpenAI-compatível)": "API base URL (OpenAI-compatible)",
+  "Chave de API": "API key",
+  "Deixe em branco para manter a chave atual": "Leave blank to keep the current key",
+  "Cole sua API key aqui...": "Paste your API key here...",
+  "Salvar IA": "Save AI",
+  "IA configurada no servidor": "AI configured on server",
+  "Configuração de IA removida": "AI configuration removed",
+  "IA configurada": "Configured AI",
+  "Compatível OpenAI (Groq, DeepSeek, etc.)": "OpenAI-compatible (Groq, DeepSeek, etc.)",
+  "informe a chave de API do provedor": "enter the provider API key",
+  "informe a URL base compatível com OpenAI": "enter the OpenAI-compatible base URL",
+  "informe a chave de API para testar": "enter an API key to test",
+  "configuração de IA inválida": "invalid AI configuration",
+  "falha ao testar API de IA": "failed to test AI API",
+  "Nenhuma chave de API de IA configurada": "No AI API key configured",
+  "transcrição vazia no trecho selecionado para análise por IA": "empty transcript in the selected range for AI analysis",
+  "Corte selecionado por IA": "AI-selected clip",
+  "Postso / Postiz (completo)": "Postso / Postiz (complete)",
+  "Conecte o Postso uma única vez com URL + chave de API para sincronizar todas as suas redes de lá.": "Connect Postso once with URL + API key to sync all your networks from there.",
+  "Conectar e sincronizar": "Connect & sync",
+  "Sincronizando...": "Syncing...",
+  "↻ Sincronizar": "↻ Sync",
+  "Limpar": "Clear",
+  "selecione ao menos um canal do Postso": "select at least one Postso channel",
+  "nenhum canal válido selecionado": "no valid channel selected",
+  "nenhum canal do Postso selecionado para publicar": "no Postso channel selected to publish",
+  "informe a Chave de API do Postso": "enter the Postso API key",
+  "não foi possível conectar ao Postso": "could not connect to Postso",
+  "não foi possível sincronizar os canais do Postso": "could not sync Postso channels",
+  "Chave de API do Postso inválida ou sem permissão": "Invalid Postso API key or missing permission",
+  "Nenhuma rede conectada encontrada neste workspace do Postso": "No connected networks found in this Postso workspace",
+  "sincronização disponível apenas para Postso / Postiz": "sync is only available for Postso / Postiz",
+  "falha ao sincronizar canais do Postso": "failed to sync Postso channels"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };
@@ -518,7 +559,20 @@
     [/^ffmpeg falhou: (.+)$/, function (m) { return "ffmpeg failed: " + m[1]; }],
     [/^os tempos precisam estar dentro do vídeo \(0 a (\d+)s\)$/, function (m) {
       return "times must be within the video (0 to " + m[1] + "s)";
-    }]
+    }],
+    [/^(\d+) canais$/, function (m) { return m[1] + (m[1] === "1" ? " channel" : " channels"); }],
+    [/^(\d+) canais sincronizados$/, function (m) { return m[1] + (m[1] === "1" ? " synced channel" : " synced channels"); }],
+    [/^(\d+) via Postso$/, function (m) { return m[1] + " via Postso"; }],
+    [/^Postso conectado \((\d+) canais\)$/, function (m) {
+      return "Postso connected (" + m[1] + (m[1] === "1" ? " channel)" : " channels)");
+    }],
+    [/^Postso sincronizado \((\d+) canais\)$/, function (m) {
+      return "Postso synced (" + m[1] + (m[1] === "1" ? " channel)" : " channels)");
+    }],
+    [/^Canais do Postso \((\d+)\)$/, function (m) { return "Postso channels (" + m[1] + ")"; }],
+    [/^API OK \((.+) · (\d+) ms\)$/, function (m) { return "API OK (" + m[1] + " · " + m[2] + " ms)"; }],
+    [/^provedor de IA inválido: (.+)$/, function (m) { return "invalid AI provider: " + m[1]; }],
+    [/^selecionado via (.+)$/, function (m) { return "selected via " + m[1]; }]
   ];
 
   var norm = function (s) { return String(s).replace(/\s+/g, " ").trim(); };

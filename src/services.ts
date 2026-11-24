@@ -2,11 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { isGeminiConfigured, selectClipsWithGemini } from "./ai.js";
+import { isAiConfigured, resolveAiConfig, selectClipsWithAI } from "./ai.js";
 import { publicRenderUrl } from "./auth.js";
 import { MAX_REEL_SECONDS, RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
 import { lastLine, log } from "./log.js";
+import { assertSafeExternalUrl } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { selectClips, type SelectedClip } from "./select.js";
@@ -27,53 +28,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-function isPrivateOrLocalHost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    !h ||
-    h === "localhost" ||
-    h.endsWith(".localhost") ||
-    h.endsWith(".local") ||
-    h.endsWith(".internal") ||
-    h === "::1" ||
-    h === "0:0:0:0:0:0:0:1"
-  ) {
-    return true;
-  }
-  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function assertSafeExternalUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error("link inválido");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("informe um link http(s)");
-  }
-  if (isPrivateOrLocalHost(parsed.hostname)) {
-    throw new Error("endereço de rede privada ou local não permitido");
-  }
-  return parsed;
-}
+export { assertSafeExternalUrl };
 
 export interface MediaProbe {
   title: string;
@@ -1120,7 +1075,12 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
   }
 
   video.status = "selecting";
-  setJob(job, 85, isGeminiConfigured() ? "escolhendo cortes com Gemini AI" : "selecionando melhores trechos");
+  const aiCfg = resolveAiConfig(video.user_id);
+  setJob(
+    job,
+    85,
+    aiCfg ? `escolhendo cortes com ${aiCfg.provider_name}` : "selecionando melhores trechos"
+  );
   saveStore();
   const res = await generateClipsForVideo(video.id, video.options, undefined, (msg, level) => {
     appendLog(video, job, "select", msg, level || "info");
@@ -1416,8 +1376,8 @@ export function saveManualClips(
     score?: number;
     reason?: string;
   }>,
-  engine: "gemini" | "mcp" | "heuristic" = "mcp",
-  opts: { append?: boolean } = {}
+  engine: "ai" | "gemini" | "mcp" | "heuristic" = "mcp",
+  opts: { append?: boolean; aiLabel?: string | null } = {}
 ): Clip[] {
   const video = db.videos.get(videoId);
   if (!video) throw new Error("vídeo não encontrado");
@@ -1468,6 +1428,7 @@ export function saveManualClips(
 
   video.status = "ready";
   video.analysis_engine = engine;
+  video.ai_label = opts.aiLabel ?? null;
   video.error = null;
   saveStore();
   return listClips(videoId);
@@ -1478,7 +1439,7 @@ export async function generateClipsForVideo(
   overrideOpts?: AnalysisOptions,
   forceEngine?: "gemini" | "heuristic",
   onLog?: (text: string, level?: "info" | "warn") => void
-): Promise<{ clips: Clip[]; engine: "gemini" | "heuristic" }> {
+): Promise<{ clips: Clip[]; engine: "ai" | "gemini" | "heuristic" }> {
   const video = db.videos.get(videoId);
   if (!video) throw new Error("vídeo não encontrado");
   if (IN_PROGRESS.includes(video.status)) {
@@ -1509,30 +1470,34 @@ export async function generateClipsForVideo(
   );
 
   let found: SelectedClip[] = [];
-  let engine: "gemini" | "heuristic" = "heuristic";
+  let engine: "ai" | "gemini" | "heuristic" = "heuristic";
+  let aiLabel: string | null = null;
 
-  if (forceEngine !== "heuristic" && isGeminiConfigured() && tr.segments.length > 0) {
+  if (forceEngine !== "heuristic" && isAiConfigured(video.user_id) && tr.segments.length > 0) {
     try {
-      logSelect("Calling Gemini AI to rank and title best clips...");
-      found = await selectClipsWithGemini(tr, video, opts);
-      engine = "gemini";
-      logSelect(`Gemini AI selected ${found.length} clips`);
+      const cfg = resolveAiConfig(video.user_id);
+      logSelect(`Calling ${cfg?.provider_name || "AI"} (${cfg?.model || ""}) to rank and title best clips...`);
+      const res = await selectClipsWithAI(tr, video, opts, video.user_id);
+      found = res.clips;
+      engine = res.provider === "gemini" ? "gemini" : "ai";
+      aiLabel = res.engineLabel;
+      logSelect(`${res.engineLabel} selected ${found.length} clips`);
     } catch (err) {
-      // Falha de rede/quota/JSON do Gemini não pode impedir a geração: usa a heurística.
-      log.warn("gemini", "seleção de cortes falhou; usando heurística local", err);
+      log.warn("ai", "seleção de cortes falhou; usando heurística local", err);
       const reason = err instanceof Error ? err.message : String(err);
-      logSelect(`Gemini AI failed (${reason}); falling back to local heuristic`, "warn");
+      logSelect(`AI failed (${reason}); falling back to local heuristic`, "warn");
       found = [];
     }
   }
 
-  if (engine !== "gemini" || found.length === 0) {
+  if (engine === "heuristic" || found.length === 0) {
     engine = "heuristic";
+    aiLabel = null;
     if (tr.segments.length > 0) {
       found = selectClips(tr, {
         min_len: opts.min_len ?? 20,
         max_len: opts.max_len ?? 75,
-        max_clips: opts.max_clips ?? 12,
+        max_clips: opts.max_clips ?? 8,
         trim_start: opts.trim_start,
         trim_end: opts.trim_end,
         focus: opts.focus,
@@ -1546,9 +1511,9 @@ export async function generateClipsForVideo(
     }
   }
 
-  const saved = saveManualClips(videoId, found, engine);
+  const saved = saveManualClips(videoId, found, engine, { aiLabel });
   if (!onLog) {
-    appendLog(video, undefined, "done", `Saved ${saved.length} clips (${engine})`, "info", true);
+    appendLog(video, undefined, "done", `Saved ${saved.length} clips (${aiLabel || engine})`, "info", true);
   }
   return { clips: saved, engine };
 }
@@ -1725,13 +1690,18 @@ export function startScheduler(): void {
             throw new Error("arquivo do render não existe mais");
           }
           const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+          const targets =
+            post.channels && post.channels.length > 0
+              ? post.channels
+              : acc.channels?.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
           const res = await prov.publish(
             render.path,
             post.title,
             post.description,
             creds,
             post.network,
-            publicRenderUrl(post.render_id)
+            publicRenderUrl(post.render_id),
+            targets
           );
           post.status = "published";
           post.result = JSON.stringify(res);

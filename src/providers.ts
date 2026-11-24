@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { assertSafeExternalUrl } from "./net.js";
+import type { PostizChannel } from "./store.js";
 
 export interface ProviderField {
   key: string;
@@ -28,7 +30,8 @@ export interface Provider {
     description: string,
     creds: Record<string, string>,
     network: string,
-    publicUrl: string | null
+    publicUrl: string | null,
+    targetChannels?: Array<{ id: string; identifier: string; name?: string }>
   ): Promise<PublishResult>;
 }
 
@@ -417,17 +420,74 @@ const postizFields: ProviderField[] = [
     help: "ex.: https://app.guritso.qzz.io/api/public/v1",
   },
   { key: "api_key", label: "Chave de API", secret: true, help: "" },
-  {
-    key: "integration_id",
-    label: "ID da integração (canal)",
-    secret: false,
-    help: "",
-  },
 ];
+
+export async function syncPostizIntegrations(
+  rawBaseUrl: string,
+  rawApiKey: string
+): Promise<{ baseUrl: string; channels: PostizChannel[] }> {
+  const apiKey = rawApiKey.trim();
+  if (!apiKey) throw new Error("informe a Chave de API do Postso");
+  const clean = rawBaseUrl.trim().replace(/\/+$/, "");
+  assertSafeExternalUrl(clean);
+
+  const candidates = clean.endsWith("/api/public/v1")
+    ? [clean]
+    : [clean, `${clean}/api/public/v1`];
+
+  let lastErr = "não foi possível conectar ao Postso";
+  for (const base of candidates) {
+    assertSafeExternalUrl(base);
+    const res = await fetch(`${base}/integrations`, {
+      method: "GET",
+      headers: { Authorization: apiKey },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.status === 404 && candidates.length > 1 && base === clean) {
+      continue;
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error("Chave de API do Postso inválida ou sem permissão");
+    }
+    if (!res.ok) {
+      lastErr = `Postso (${res.status}): ${(await res.text()).slice(0, 200)}`;
+      throw new Error(lastErr);
+    }
+    const raw = (await res.json()) as unknown;
+    const list = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === "object" && Array.isArray((raw as { integrations?: unknown[] }).integrations)
+        ? (raw as { integrations: unknown[] }).integrations
+        : [];
+
+    const channels: PostizChannel[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      if (rec.disabled === true) continue;
+      const id = String(rec.id || "").trim();
+      const identifier = String(rec.identifier || "youtube").trim().toLowerCase();
+      const name = String(rec.name || rec.profile || identifier).trim();
+      if (!id) continue;
+      channels.push({
+        id,
+        name,
+        identifier,
+        profile: typeof rec.profile === "string" ? rec.profile : undefined,
+        picture: typeof rec.picture === "string" ? rec.picture : undefined,
+      });
+    }
+    if (channels.length === 0) {
+      throw new Error("Nenhuma rede conectada encontrada neste workspace do Postso");
+    }
+    return { baseUrl: base, channels };
+  }
+  throw new Error(lastErr);
+}
 
 const PostizProvider: Provider = {
   id: "postiz",
-  name: "Postso / Postiz (externo)",
+  name: "Postso / Postiz (completo)",
   kind: "external",
   networks: [
     "facebook",
@@ -439,11 +499,25 @@ const PostizProvider: Provider = {
     "threads",
   ],
   fields: postizFields,
-  notes: "Deixa o Postso cuidar da publicação nas redes que você já conectou lá.",
-  validateCredentials: (creds) => defaultValidate(postizFields, creds),
-  async publish(videoPath, title, description, creds, network) {
+  notes: "Conecte o Postso uma única vez com URL + chave de API para sincronizar todas as suas redes de lá.",
+  validateCredentials(creds) {
+    defaultValidate(postizFields, creds);
+    assertSafeExternalUrl(String(creds.base_url || ""));
+  },
+  async publish(videoPath, title, description, creds, network, _publicUrl, targetChannels) {
     const base = creds.base_url.replace(/\/+$/, "");
+    assertSafeExternalUrl(base);
     const key = creds.api_key;
+    const targets =
+      targetChannels && targetChannels.length > 0
+        ? targetChannels
+        : creds.integration_id
+          ? [{ id: creds.integration_id, identifier: network || "youtube" }]
+          : [];
+    if (targets.length === 0) {
+      throw new Error("nenhum canal do Postso selecionado para publicar");
+    }
+
     const buf = fs.readFileSync(videoPath);
     const fd = new FormData();
     fd.append(
@@ -457,7 +531,7 @@ const PostizProvider: Provider = {
       body: fd,
     });
     if (!upRes.ok) {
-      throw new Error("Postiz (upload): " + (await upRes.text()).slice(0, 300));
+      throw new Error("Postso (upload): " + (await upRes.text()).slice(0, 300));
     }
     const media = (await upRes.json()) as { id?: string; path?: string };
     const postRes = await fetch(`${base}/posts`, {
@@ -471,25 +545,30 @@ const PostizProvider: Provider = {
         shortLink: false,
         date: new Date().toISOString(),
         tags: [],
-        posts: [
-          {
-            integration: { id: creds.integration_id },
-            value: [
-              {
-                content: `${title}\n\n${description}`.trim(),
-                image: [{ id: media.id, path: media.path }],
-              },
-            ],
-            settings: { __type: network || "youtube" },
-          },
-        ],
+        posts: targets.map((ch) => ({
+          integration: { id: ch.id },
+          value: [
+            {
+              content: `${title}\n\n${description}`.trim(),
+              image: [{ id: media.id, path: media.path }],
+            },
+          ],
+          settings:
+            ch.identifier === "youtube"
+              ? { __type: "youtube", title: title.slice(0, 100), type: "public" }
+              : { __type: ch.identifier || "instagram" },
+        })),
       }),
     });
     if (!postRes.ok) {
-      throw new Error("Postiz (post): " + (await postRes.text()).slice(0, 300));
+      throw new Error("Postso (post): " + (await postRes.text()).slice(0, 300));
     }
     const bodyText = await postRes.text();
-    return { id: bodyText.slice(0, 60), url: "" };
+    return {
+      id: bodyText.slice(0, 60),
+      url: "",
+      note: `Postso (${targets.map((t) => t.identifier).join(", ")})`,
+    };
   },
 };
 
