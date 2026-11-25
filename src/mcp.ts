@@ -322,13 +322,18 @@ const MCP_TOOLS = [
   {
     name: "list_videos",
     description:
-      "Lista os vídeos do workspace (opcionalmente filtrando por status: queued, downloading, transcribing, selecting, draft, ready, failed).",
+      "Lista os vídeos do workspace. Por padrão oculta vídeos com status 'failed' (passe status='failed' ou include_failed=true para vê-los).",
     inputSchema: {
       type: "object",
       properties: {
         status: {
           type: "string",
+          enum: ["queued", "downloading", "transcribing", "selecting", "draft", "ready", "failed"],
           description: "Filtro opcional de status (queued, downloading, transcribing, selecting, draft, ready, failed).",
+        },
+        include_failed: {
+          type: "boolean",
+          description: "Se true, inclui vídeos com status 'failed' quando 'status' não é informado (padrão: false).",
         },
       },
       additionalProperties: false,
@@ -357,18 +362,26 @@ const MCP_TOOLS = [
   {
     name: "add_video_url",
     description:
-      "Importa um link de vídeo (YouTube ou MP4 direto) salvando como rascunho (save_as_draft=true) ou gerando cortes imediatamente. Retorna job_id e video_id; opcionalmente passe wait_seconds (1-60) para já aguardar parte/conclusão do processamento, ou use wait_for_video / get_job_status / MCP Tasks.",
+      "Importa um link de vídeo (YouTube ou MP4 direto). Use selection='manual' (padrão seguro — salva como rascunho sem gastar IA, para escolher via MCP com save_ai_clips) ou selection='ai' para gerar cortes automaticamente. Retorna job_id e video_id; opcionalmente passe wait_seconds (1-60) ou use wait_for_video / get_job_status / MCP Tasks.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "URL http(s) do vídeo." },
-        save_as_draft: { type: "boolean", description: "Se true, salva como rascunho para revisão/geração posterior." },
+        selection: {
+          type: "string",
+          enum: ["manual", "ai"],
+          description: "Modo de escolha dos cortes: 'manual' (padrão seguro: salva rascunho para MCP sem chamar IA) ou 'ai' (dispara seleção automática após transcrever).",
+        },
+        save_as_draft: {
+          type: "boolean",
+          description: "Parâmetro legado (prefira 'selection'): true equivale a selection='manual' (padrão) e false a selection='ai'.",
+        },
         skip_transcription: { type: "boolean", description: "Se true, pula a transcrição de áudio (ideal para vídeos sem fala)." },
         focus: { type: "string", enum: ["viral", "humor", "podcast", "dicas", "polemicas", "custom"] },
         custom_prompt: { type: "string" },
-        min_len: { type: "number" },
-        max_len: { type: "number" },
-        max_clips: { type: "number", description: "Quantidade máxima de clipes (1 a 20)." },
+        min_len: { type: "number", description: "Duração mínima de cada corte em segundos (5 a 600; precisa ser <= max_len)." },
+        max_len: { type: "number", description: "Duração máxima de cada corte em segundos (5 a 600; precisa ser >= min_len)." },
+        max_clips: { type: "number", description: "Quantidade máxima de clipes (inteiro de 1 a 20)." },
         mode: { type: "string", enum: ["fill", "blur"] },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
@@ -402,7 +415,7 @@ const MCP_TOOLS = [
   {
     name: "save_ai_clips",
     description:
-      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'. ATENÇÃO: por padrão SUBSTITUI todos os cortes existentes do vídeo; use append=true para manter os atuais. Use sort='chronological' se quiser os cortes devolvidos na ordem do vídeo.",
+      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'. Valida os tempos dentro de 0..duração e devolve 'warnings' se algum corte ficar fora de min_len/max_len. ATENÇÃO: por padrão SUBSTITUI todos os cortes existentes do vídeo; use append=true para manter os atuais. Use sort='chronological' para devolver na ordem do vídeo.",
     inputSchema: {
       type: "object",
       properties: {
@@ -431,6 +444,7 @@ const MCP_TOOLS = [
               reason: { type: "string", description: "Justificativa editorial." },
             },
             required: ["start", "end", "title"],
+            additionalProperties: false,
           },
         },
       },
@@ -508,6 +522,7 @@ const MCP_TOOLS = [
               replace: { type: "string", description: "Forma correta (ex.: 'Heat', 'physicists')." },
             },
             required: ["find", "replace"],
+            additionalProperties: false,
           },
         },
         text: {
@@ -705,7 +720,8 @@ const MCP_TOOLS = [
   },
   {
     name: "schedule_post",
-    description: "Publica imediatamente ou agenda um corte renderizado em uma conta conectada.",
+    description:
+      "Publica imediatamente ou agenda um corte renderizado em uma conta conectada. Agendamentos futuros ficam na fila da Agenda do Cutso (status 'scheduled', result null) e são enviados ao provedor/Postso somente no horário programado.",
     inputSchema: {
       type: "object",
       properties: {
@@ -713,7 +729,10 @@ const MCP_TOOLS = [
         account_id: { type: "string" },
         title: { type: "string" },
         description: { type: "string" },
-        scheduled_at: { type: "number", description: "Timestamp Unix em segundos (opcional; omite para publicar agora)." },
+        scheduled_at: {
+          type: "number",
+          description: "Timestamp Unix em segundos (opcional; omite para publicar agora. Se futuro, o Cutso mantém na Agenda até a hora marcada e só então envia ao Postso/rede).",
+        },
         channel_ids: {
           type: "array",
           items: { type: "string" },
@@ -738,12 +757,16 @@ const MCP_TOOLS = [
   },
   {
     name: "delete_post",
-    description: "Cancela um post agendado ou remove permanentemente um post falho/cancelado da Agenda.",
+    description:
+      "Gerencia remoção na Agenda: em posts com status 'scheduled', omitir remove=true apenas cancela (muda para status 'cancelled' mantendo histórico); passe remove=true (ou chame em post failed/cancelled) para apagar definitivamente.",
     inputSchema: {
       type: "object",
       properties: {
         post_id: { type: "string" },
-        remove: { type: "boolean", description: "Se true, remove definitivamente mesmo se estava agendado." },
+        remove: {
+          type: "boolean",
+          description: "Se true, remove definitivamente mesmo se estava 'scheduled' (padrão: false — apenas cancela agendados e remove failed/cancelled).",
+        },
       },
       required: ["post_id"],
       additionalProperties: false,
@@ -812,8 +835,17 @@ async function executeMcpTool(
 
     case "list_videos": {
       const statusFilter = typeof args.status === "string" ? args.status : null;
-      const items = [...db.videos.values()]
-        .filter((v) => v.user_id === uid && (!statusFilter || v.status === statusFilter))
+      const includeFailed = args.include_failed === true || statusFilter === "failed";
+      const allUserVideos = [...db.videos.values()].filter((v) => v.user_id === uid);
+      const hiddenFailedCount =
+        !statusFilter && !includeFailed
+          ? allUserVideos.filter((v) => v.status === "failed").length
+          : 0;
+      const items = allUserVideos
+        .filter((v) => {
+          if (statusFilter) return v.status === statusFilter;
+          return includeFailed || v.status !== "failed";
+        })
         .sort((a, b) => b.created_at - a.created_at)
         .map((v) => {
           const p = services.getVideoProgressInfo(v);
@@ -827,11 +859,16 @@ async function executeMcpTool(
             analysis_engine: services.resolveAnalysisEngine(v),
             ai_label: v.ai_label ?? null,
             clips_count: services.listClips(v.id).length,
+            error: v.error,
+            error_detail: v.error_detail ?? null,
             options: v.options,
             created_at: v.created_at,
           };
         });
-      return { videos: items };
+      return {
+        videos: items,
+        ...(hiddenFailedCount > 0 ? { hidden_failed_count: hiddenFailedCount } : {}),
+      };
     }
 
     case "get_video_config_and_transcript": {
@@ -857,6 +894,7 @@ async function executeMcpTool(
         ai_label: v.ai_label ?? null,
         has_real_media: v.has_real_media,
         error: v.error,
+        error_detail: v.error_detail ?? null,
         warning: v.warning ?? null,
         options: v.options,
         gemini_api_configured: isAiConfigured(uid),
@@ -878,39 +916,28 @@ async function executeMcpTool(
     case "add_video_url": {
       const url = String(args.url || "").trim();
       services.assertSafeExternalUrl(url);
+      const opts = services.validateAndSanitizeAnalysisOptions(args, {
+        save_as_draft: true,
+        skip_transcription: false,
+        focus: "viral",
+        custom_prompt: "",
+        min_len: 30,
+        max_len: 90,
+        max_clips: 8,
+        mode: "fill",
+        captions: true,
+        caption_style: "yellow",
+        caption_size: "md",
+        uppercase: true,
+        show_title: false,
+        title_position: "top",
+        title_duration: "always",
+        title_background: "none",
+        show_credits: false,
+        credits_text: "",
+      });
+      const selectionMode = opts.save_as_draft ? "manual" : "ai";
       const meta = await services.probeUrlMetadata(url, uid);
-      const opts: AnalysisOptions = {
-        save_as_draft: args.save_as_draft !== false,
-        skip_transcription: args.skip_transcription === true,
-        focus: typeof args.focus === "string" ? args.focus : "viral",
-        custom_prompt: typeof args.custom_prompt === "string" ? args.custom_prompt : "",
-        min_len: typeof args.min_len === "number" ? args.min_len : 30,
-        max_len: typeof args.max_len === "number" ? args.max_len : 90,
-        max_clips: typeof args.max_clips === "number" ? args.max_clips : 8,
-        mode: args.mode === "blur" ? "blur" : "fill",
-        captions: typeof args.captions === "boolean" ? args.captions : true,
-        caption_style:
-          args.caption_style === "white" || args.caption_style === "violet" || args.caption_style === "yellow"
-            ? args.caption_style
-            : "yellow",
-        caption_size:
-          args.caption_size === "sm" || args.caption_size === "md" || args.caption_size === "lg" || args.caption_size === "xl"
-            ? args.caption_size
-            : "md",
-        uppercase: typeof args.uppercase === "boolean" ? args.uppercase : true,
-        show_title: typeof args.show_title === "boolean" ? args.show_title : false,
-        title_position:
-          args.title_position === "top" || args.title_position === "center" || args.title_position === "bottom"
-            ? args.title_position
-            : "top",
-        title_duration: args.title_duration === "start" || args.title_duration === "always" ? args.title_duration : "always",
-        title_background:
-          args.title_background === "dark" || args.title_background === "accent" || args.title_background === "none"
-            ? args.title_background
-            : "none",
-        show_credits: typeof args.show_credits === "boolean" ? args.show_credits : false,
-        credits_text: typeof args.credits_text === "string" ? args.credits_text.trim().slice(0, 80) : "",
-      };
       const added = services.addVideoUrl(url, uid, opts, meta);
       const waitSeconds =
         typeof args.wait_seconds === "number" && args.wait_seconds > 0
@@ -924,11 +951,19 @@ async function executeMcpTool(
             ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "processando"))
             : undefined,
         });
-        return { ...added, metadata: meta, ...waited };
+        return {
+          ...added,
+          selection: selectionMode,
+          save_as_draft: opts.save_as_draft,
+          metadata: meta,
+          ...waited,
+        };
       }
       const snap = services.getJobSnapshot(added.job_id, uid, reqOrigin);
       return {
         ...added,
+        selection: selectionMode,
+        save_as_draft: opts.save_as_draft,
         metadata: meta,
         status: "queued",
         progress: snap.progress,
@@ -960,6 +995,7 @@ async function executeMcpTool(
         "mcp",
         { append: args.append === true, sort }
       );
+      const warnings = services.getClipDurationWarnings(saved, v);
       return {
         ok: true,
         video_id: v.id,
@@ -967,6 +1003,7 @@ async function executeMcpTool(
         analysis_engine: "mcp",
         sort,
         clips_count: saved.length,
+        warnings,
         clips: saved,
       };
     }
@@ -985,6 +1022,8 @@ async function executeMcpTool(
         video_id: v.id,
         engine: result.engine,
         analysis_engine: result.engine,
+        ai_error: result.ai_error,
+        warning: result.warning,
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
         clips_count: result.clips.length,
@@ -1051,7 +1090,9 @@ async function executeMcpTool(
     case "update_clip": {
       const c = requireOwnedClip(String(args.clip_id || ""));
       const updated = services.updateClip(c, args as Record<string, unknown>);
-      return { ...updated };
+      const ownerVideo = db.videos.get(updated.video_id);
+      const warnings = ownerVideo ? services.getClipDurationWarnings([updated], ownerVideo) : [];
+      return { ...updated, warnings };
     }
 
     case "delete_clip": {
@@ -1638,6 +1679,25 @@ function sendMcpUnauthorized(req: Request, res: Response, rpcId: string | number
   });
 }
 
+const MCP_TOOLS_HASH = sha256(JSON.stringify(MCP_TOOLS)).slice(0, 12);
+const sseStreams = new Map<string, { userId: number; sessionId: string | null; res: Response }>();
+const sessionToolsHash = new Map<string, string>();
+
+export function notifyToolsListChanged(userId?: number): number {
+  const payload = JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  let sent = 0;
+  for (const [streamId, entry] of sseStreams.entries()) {
+    if (userId !== undefined && entry.userId !== userId) continue;
+    try {
+      entry.res.write(`event: message\ndata: ${payload}\n\n`);
+      sent++;
+    } catch {
+      sseStreams.delete(streamId);
+    }
+  }
+  return sent;
+}
+
 export function mountMcpRoutes(app: Express): void {
   app.options("/mcp", (req: Request, res: Response) => {
     setMcpCorsHeaders(req, res);
@@ -1656,16 +1716,32 @@ export function mountMcpRoutes(app: Express): void {
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache");
       res.setHeader("Connection", "keep-alive");
-      res.write(`event: ready\ndata: ${JSON.stringify({ server: "Cutso MCP", tools: MCP_TOOLS.length })}\n\n`);
+      const sid = String(req.headers["mcp-session-id"] || "").trim() || null;
+      const streamId = newId();
+      sseStreams.set(streamId, { userId: authCtx.userId, sessionId: sid, res });
+      res.write(
+        `event: ready\ndata: ${JSON.stringify({ server: "Cutso MCP", tools: MCP_TOOLS.length, tools_hash: MCP_TOOLS_HASH })}\n\n`
+      );
+      if (sid) {
+        const knownHash = sessionToolsHash.get(sid);
+        if (knownHash && knownHash !== MCP_TOOLS_HASH) {
+          sessionToolsHash.set(sid, MCP_TOOLS_HASH);
+          res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n\n`);
+        }
+      }
       const timer = setInterval(() => {
         res.write(": ping\n\n");
       }, 25000);
-      req.on("close", () => clearInterval(timer));
+      req.on("close", () => {
+        clearInterval(timer);
+        sseStreams.delete(streamId);
+      });
       return;
     }
     res.json({
       name: "Cutso MCP",
       version: "0.4.0",
+      tools_hash: MCP_TOOLS_HASH,
       endpoint: `${auth.getRequestOrigin(req)}/mcp`,
       tools: MCP_TOOLS.map((t) => t.name),
     });
@@ -1679,7 +1755,10 @@ export function mountMcpRoutes(app: Express): void {
       return;
     }
     const sid = String(req.headers["mcp-session-id"] || "");
-    if (sid) disconnectMcpSession(authCtx.userId, sid);
+    if (sid) {
+      disconnectMcpSession(authCtx.userId, sid);
+      sessionToolsHash.delete(sid);
+    }
     res.json({ ok: true });
   });
 
@@ -1738,6 +1817,7 @@ export function mountMcpRoutes(app: Express): void {
         connected_at: ts,
         last_seen: ts,
       });
+      sessionToolsHash.set(sid, MCP_TOOLS_HASH);
       saveStore();
       res.setHeader("Mcp-Session-Id", sid);
       res.json({
@@ -1746,7 +1826,7 @@ export function mountMcpRoutes(app: Express): void {
         result: {
           protocolVersion: "2025-11-25",
           capabilities: {
-            tools: { listChanged: false },
+            tools: { listChanged: true },
             resources: { listChanged: false },
             tasks: {
               list: {},
@@ -1783,6 +1863,7 @@ export function mountMcpRoutes(app: Express): void {
         const s = db.mcpSessions.get(incomingSid)!;
         s.last_tool = "tools/list";
         s.last_seen = now();
+        sessionToolsHash.set(incomingSid, MCP_TOOLS_HASH);
         saveStore();
       }
       res.json({ jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });

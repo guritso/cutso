@@ -152,7 +152,8 @@ function runPython(
   args: string[],
   timeoutMs: number,
   onLog?: (text: string, level?: "info" | "warn") => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (pct: number, audioSec: number, totalSec: number) => void
 ): Promise<{ stdout: string; stderr: string }> {
   if (signal?.aborted) {
     return Promise.reject(new TranscriptionSkippedError());
@@ -183,6 +184,16 @@ function runPython(
     const flushLine = (raw: string) => {
       const clean = raw.replace(/\s+/g, " ").trim();
       if (!clean || clean.length < 3) return;
+      const progMatch = clean.match(/^PROGRESS\s+([\d.]+)\s+([\d.]+)$/);
+      if (progMatch) {
+        const audioSec = Number(progMatch[1]);
+        const totalSec = Number(progMatch[2]);
+        if (Number.isFinite(audioSec) && Number.isFinite(totalSec) && totalSec > 0) {
+          const pct = Math.max(0, Math.min(100, (audioSec / totalSec) * 100));
+          onProgress?.(pct, audioSec, totalSec);
+        }
+        return;
+      }
       // Ignore pure carriage-return percentage bars without informative text
       if (/^[\d.%|\s/[\]:-]+$/.test(clean)) return;
       const lvl = /falh|erro|sem vad|retry|warn/i.test(clean) ? "warn" : "info";
@@ -232,8 +243,10 @@ export function transcribeWithWhisper(
   duration: number,
   opts: {
     language?: string;
+    initialPrompt?: string;
     signal?: AbortSignal;
     onStage?: (msg: string) => void;
+    onProgress?: (pct: number, audioSec: number, totalSec: number) => void;
     onLog?: (text: string, level?: "info" | "warn") => void;
   } = {}
 ): Promise<Transcript> {
@@ -261,24 +274,30 @@ export function transcribeWithWhisper(
       fs.mkdirSync(WHISPER_DIR, { recursive: true });
       const timeoutMs = (WHISPER_TIMEOUT > 0 ? WHISPER_TIMEOUT : Math.max(900, Math.ceil(duration * 4))) * 1000;
       const started = Date.now();
+      const pyArgs = [
+        SCRIPT_PATH,
+        tmp,
+        "--model",
+        WHISPER_MODEL,
+        "--language",
+        targetLang,
+        "--threads",
+        String(WHISPER_THREADS),
+        "--beam",
+        String(WHISPER_BEAM),
+        "--model-dir",
+        WHISPER_DIR,
+      ];
+      const cleanPrompt = String(opts.initialPrompt || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      if (cleanPrompt) {
+        pyArgs.push("--initial-prompt", cleanPrompt);
+      }
       const { stdout, stderr } = await runPython(
-        [
-          SCRIPT_PATH,
-          tmp,
-          "--model",
-          WHISPER_MODEL,
-          "--language",
-          targetLang,
-          "--threads",
-          String(WHISPER_THREADS),
-          "--beam",
-          String(WHISPER_BEAM),
-          "--model-dir",
-          WHISPER_DIR,
-        ],
+        pyArgs,
         timeoutMs,
         opts.onLog,
-        opts.signal
+        opts.signal,
+        opts.onProgress
       );
       const tr = parseWhisperOutput(stdout, duration);
       const words = tr.segments.reduce((n, s) => n + s.words.length, 0);

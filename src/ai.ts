@@ -383,6 +383,7 @@ export async function selectClipsWithAI(
     `- Foco editorial: ${focusDesc}.`,
     customPrompt ? `- Instrução personalizada do usuário: ${customPrompt}` : "",
     `- Escreva título, descrição e motivo no idioma da transcrição (${languageName(transcript.language)}), com gancho forte e título curto (até 70 caracteres).`,
+    `- Mantenha description em frase(s) completa(s) de até 240 caracteres e reason em frase completa de até 160 caracteres (nunca corte no meio).`,
     `- Inclua de 3 a 5 hashtags relevantes no campo hashtags.`,
     `- Atribua uma nota (score) realista de 1.0 a 10.0.`,
     ``,
@@ -523,10 +524,10 @@ export async function selectClipsWithAI(
       start: Math.round(start * 100) / 100,
       end: Math.round(end * 100) / 100,
       score: Math.round(Math.max(1, Math.min(10, Number(item.score ?? 8))) * 10) / 10,
-      title: String(item.title || "Corte selecionado por IA").slice(0, 90),
-      description: String(item.description || "").slice(0, 260),
+      title: truncateClean(String(item.title || "Corte selecionado por IA"), 95),
+      description: truncateClean(String(item.description || ""), 320),
       hashtags: tags.length ? tags : ["#cutso", "#shorts"],
-      reason: String(item.reason || `selecionado via ${cfg.provider_name}`).slice(0, 180),
+      reason: truncateClean(String(item.reason || `selecionado via ${cfg.provider_name}`), 240),
     });
   }
 
@@ -535,6 +536,20 @@ export async function selectClipsWithAI(
     provider: cfg.provider,
     engineLabel: `${cfg.provider_name} · ${cfg.model}`,
   };
+}
+
+export function truncateClean(raw: string, maxLen: number): string {
+  const clean = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length <= maxLen) return clean;
+  const hard = clean.slice(0, Math.max(1, maxLen - 1));
+  // Prefer ending on a sentence boundary if one exists past 55% of maxLen
+  const sentenceMatch = hard.match(/^(.{0,}[.!?])\s+[^.!?]*$/);
+  if (sentenceMatch && sentenceMatch[1].length >= Math.floor(maxLen * 0.55)) {
+    return sentenceMatch[1].trim();
+  }
+  const lastSpace = hard.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(maxLen * 0.5) ? hard.slice(0, lastSpace) : hard;
+  return cut.replace(/[,:;–—-]+$/, "").trimEnd() + "…";
 }
 
 export async function selectClipsWithGemini(

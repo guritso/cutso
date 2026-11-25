@@ -57,6 +57,7 @@ export interface Video {
   analysis_engine?: "ai" | "gemini" | "mcp" | "heuristic" | "pending";
   ai_label?: string | null;
   error: string | null;
+  error_detail?: string | null;
   /** Aviso não fatal (ex.: transcrição falhou mas o vídeo foi baixado). */
   warning?: string | null;
   logs?: JobLogEntry[];
@@ -149,6 +150,7 @@ export interface Job {
   progress: number;
   message: string | null;
   error: string | null;
+  error_detail?: string | null;
   logs?: JobLogEntry[];
   created_at: number;
   updated_at: number;

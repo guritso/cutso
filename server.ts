@@ -269,7 +269,11 @@ app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
   }
   const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
   const meta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
-  res.json(services.addVideoUrl(url, req.uid!, options, meta));
+  try {
+    res.json(services.addVideoUrl(url, req.uid!, options, meta));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "parâmetros inválidos" });
+  }
 });
 
 app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: AuthedRequest, res) => {
@@ -414,7 +418,12 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
   };
   try {
     const out = await services.generateClipsForVideo(v.id, opts);
-    res.json(out.clips);
+    res.json({
+      clips: out.clips,
+      engine: out.engine,
+      ai_error: out.ai_error,
+      warning: out.warning,
+    });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao gerar cortes" });
   }

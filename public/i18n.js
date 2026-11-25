@@ -540,7 +540,8 @@
   "Configuração JSON e ferramentas MCP (21)": "JSON config and MCP tools (21)",
   "Configuração JSON e ferramentas MCP (24)": "JSON config and MCP tools (24)",
   "JSON do cliente (com suporte a prévia visual MCP Apps no Claude Web)": "Client JSON (with MCP Apps inline preview support in Claude Web)",
-  "JSON do cliente (MCP Apps + MCP Tasks + long-poll)": "Client JSON (MCP Apps + MCP Tasks + long-poll)"
+  "JSON do cliente (MCP Apps + MCP Tasks + long-poll)": "Client JSON (MCP Apps + MCP Tasks + long-poll)",
+  "Rascunho salvo para MCP": "Draft saved for MCP"
 };
 
   var SIDE = { esquerda: "left", direita: "right", centro: "center" };
@@ -624,8 +625,12 @@
     [/^falha ao extrair o áudio: (.+)$/, function (m) { return "failed to extract audio: " + sub(m[1]); }],
     [/^a transcrição excedeu o tempo limite de (\d+)s$/, function (m) { return "the transcription exceeded the time limit of " + m[1] + "s"; }],
     [/^ffmpeg falhou: (.+)$/, function (m) { return "ffmpeg failed: " + m[1]; }],
-    [/^os tempos precisam estar dentro do vídeo \(0 a (\d+)s\)$/, function (m) {
-      return "times must be within the video (0 to " + m[1] + "s)";
+    [/^os tempos precisam estar dentro (?:do vídeo|da duração do vídeo) \(0 a (\d+)s\)$/, function (m) {
+      return "times must be within video duration (0 to " + m[1] + "s)";
+    }],
+    [/^corte (\d+): (.+)$/, function (m) { return "clip " + m[1] + ": " + sub(m[2]); }],
+    [/^IA falhou: (.+?) \(usando modo automático\)$/, function (m) {
+      return "AI failed: " + sub(m[1]) + " (using automatic mode)";
     }],
     [/^(\d+) canais$/, function (m) { return m[1] + (m[1] === "1" ? " channel" : " channels"); }],
     [/^(\d+) canais sincronizados$/, function (m) { return m[1] + (m[1] === "1" ? " synced channel" : " synced channels"); }],

@@ -706,7 +706,10 @@ function viewConfigure() {
         ? 10
         : 30,
     maxLen: hasSavedDur && Number.isFinite(Number(savedPrefs.maxLen))
-      ? Math.max(10, Number(savedPrefs.maxLen))
+      ? Math.max(
+          (hasSavedDur && Number.isFinite(Number(savedPrefs.minLen)) ? Math.max(5, Number(savedPrefs.minLen)) : 20) + 5,
+          Number(savedPrefs.maxLen)
+        )
       : initialDur < 30
         ? Math.max(15, initialDur)
         : 90,
@@ -1199,7 +1202,12 @@ function viewConfigure() {
           OPEN_LOGS.add(res.video_id);
         }
         PENDING_DRAFT = null;
-        location.hash = "#/v/" + res.video_id;
+        if (saveAsDraft) {
+          toast("Rascunho salvo para MCP");
+          location.hash = "#/";
+        } else {
+          location.hash = "#/v/" + res.video_id;
+        }
       } catch (err) {
         toast(err.message);
         startBtn.disabled = false;
@@ -1429,7 +1437,7 @@ async function viewVideo(id) {
           : ""
       }
       ${v.status === "failed" ? `<div class="err">${esc(v.error)}</div>` : ""}
-      ${v.warning ? `<div class="mut" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">Aviso: <span>${esc(v.warning)}</span></div>` : ""}
+      ${v.warning ? `<div class="warn-box"><strong>Aviso:</strong> <span data-no-i18n>${esc(v.warning)}</span></div>` : ""}
     </div>
 
     <details class="card" id="trDetails" data-video-id="${esc(id)}" style="margin-bottom:18px" ${
@@ -1559,8 +1567,12 @@ async function viewVideo(id) {
     btn.textContent = "Gerando cortes...";
     try {
       const maxClips = Number($("#reMaxClips")?.value || v.options?.max_clips || 8);
-      await api(`/videos/${id}/reanalyze`, { method: "POST", body: { max_clips: maxClips } });
-      toast("Cortes gerados");
+      const out = await api(`/videos/${id}/reanalyze`, { method: "POST", body: { max_clips: maxClips } });
+      if (out?.ai_error) {
+        toast(`IA falhou: ${out.ai_error} (usando modo automático)`, "err");
+      } else {
+        toast("Cortes gerados");
+      }
       viewVideo(id);
     } catch (e) {
       toast(e.message);

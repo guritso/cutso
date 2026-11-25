@@ -3,7 +3,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
-import { isAiConfigured, resolveAiConfig, selectClipsWithAI } from "./ai.js";
+import { isAiConfigured, resolveAiConfig, selectClipsWithAI, truncateClean } from "./ai.js";
 import { publicRenderUrl } from "./auth.js";
 import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
@@ -589,6 +589,10 @@ export function appendLog(
 }
 
 const activeTranscriptions = new Map<string, { controller: AbortController; skipped: boolean }>();
+const jobTranscriptionTelemetry = new Map<
+  string,
+  { startedAt: number; audioFrac: number; duration: number; phase: "extracting" | "transcribing" }
+>();
 
 export function skipTranscription(videoId: string, userId: number): { skipped: boolean; status: string } {
   const video = db.videos.get(videoId);
@@ -611,6 +615,17 @@ export function skipTranscription(videoId: string, userId: number): { skipped: b
   return { skipped: true, status: video.status };
 }
 
+function buildWhisperInitialPrompt(video?: Video): string {
+  if (!video) return "";
+  const genericTitles = [/^https?:\/\//i, /^[a-z0-9.-]+\.[a-z]{2,}\//i];
+  const rawTitle = String(video.title || "").trim();
+  const title = rawTitle && !genericTitles.some((re) => re.test(rawTitle)) ? rawTitle : "";
+  const rawAuthor = String(video.author || "").trim();
+  const genericAuthors = ["importado por link", "arquivo local", "link externo", "external link"];
+  const author = rawAuthor && !genericAuthors.includes(rawAuthor.toLowerCase()) ? rawAuthor : "";
+  return [title, author].filter(Boolean).join(" — ").slice(0, 220);
+}
+
 /**
  * Transcreve o áudio localmente com faster-whisper. Nunca inventa texto:
  * se falhar, devolve o motivo para ser exibido ao usuário.
@@ -620,7 +635,8 @@ async function runWhisper(
   duration: number,
   job: Job,
   language?: string,
-  video?: Video
+  video?: Video,
+  progressRange: [number, number] = [52, 84]
 ): Promise<{ transcript: Transcript | null; error: string | null; skipped: boolean }> {
   if (video?.options?.skip_transcription) {
     return { transcript: null, error: null, skipped: true };
@@ -637,14 +653,50 @@ async function runWhisper(
     if (prev) prev.controller.abort();
     activeTranscriptions.set(video.id, entry);
   }
+  const [rangeStart, rangeEnd] = progressRange;
+  let lastEmitMs = 0;
   try {
     const transcript = await transcribeWithWhisper(mediaPath, duration, {
       language,
+      initialPrompt: buildWhisperInitialPrompt(video),
       signal: controller.signal,
       onStage: (stage) => {
         if (entry.skipped) return;
-        if (stage === "extracting-audio") setJob(job, 50, "extraindo o áudio");
-        else setJob(job, 60, "transcrevendo o áudio (Whisper)");
+        if (stage === "extracting-audio") {
+          jobTranscriptionTelemetry.set(job.id, {
+            startedAt: now(),
+            audioFrac: 0,
+            duration: Math.max(10, duration || 60),
+            phase: "extracting",
+          });
+          setJob(job, Math.max(15, rangeStart - 2), "extraindo o áudio");
+        } else {
+          jobTranscriptionTelemetry.set(job.id, {
+            startedAt: now(),
+            audioFrac: 0,
+            duration: Math.max(10, duration || 60),
+            phase: "transcribing",
+          });
+          setJob(job, rangeStart, "transcrevendo o áudio (Whisper)");
+        }
+      },
+      onProgress: (pct, _audioSec, totalSec) => {
+        if (entry.skipped) return;
+        const prev = jobTranscriptionTelemetry.get(job.id);
+        const startedAt = prev?.phase === "transcribing" ? prev.startedAt : now();
+        const audioFrac = Math.min(0.995, Math.max(0.01, pct / 100));
+        jobTranscriptionTelemetry.set(job.id, {
+          startedAt,
+          audioFrac,
+          duration: totalSec || duration || 60,
+          phase: "transcribing",
+        });
+        const mapped = Math.round(rangeStart + (pct / 100) * Math.max(1, rangeEnd - rangeStart));
+        const msNow = Date.now();
+        if (mapped > job.progress || msNow - lastEmitMs >= 1500) {
+          lastEmitMs = msNow;
+          setJob(job, Math.max(job.progress, mapped), `transcrevendo o áudio (${Math.round(pct)}%)`);
+        }
       },
       onLog: (msg, level) => {
         appendLog(video, job, "transcribe", msg, level || "info");
@@ -661,6 +713,7 @@ async function runWhisper(
     appendLog(video, job, "transcribe", `faster-whisper failed: ${errMsg}`, "warn", true);
     return { transcript: null, error: errMsg, skipped: false };
   } finally {
+    jobTranscriptionTelemetry.delete(job.id);
     if (video?.id && activeTranscriptions.get(video.id) === entry) {
       activeTranscriptions.delete(video.id);
     }
@@ -707,17 +760,25 @@ export function estimateJobEtaSeconds(
   }
 
   const dur = Math.max(30, Number(mediaDurationSec || 180));
+  const trTel = jobTranscriptionTelemetry.get(job.id);
+  if (trTel) {
+    const trElapsed = Math.max(0, now() - trTel.startedAt);
+    const postRem = p >= 90 ? 1 : 5;
+    if (trTel.phase === "transcribing" && trTel.audioFrac >= 0.02) {
+      const whisperRem = Math.round((trElapsed * (1 - trTel.audioFrac)) / trTel.audioFrac);
+      return Math.max(1, Math.min(900, whisperRem + postRem));
+    }
+    const baselineWhisper = hasWhisperCached() ? Math.min(360, Math.max(12, Math.round(dur * 0.25))) : 8;
+    return Math.max(4, Math.min(900, Math.round(baselineWhisper - Math.min(trElapsed, baselineWhisper - 4)) + postRem));
+  }
+
   const dlEst = Math.min(45, Math.max(8, Math.round(dur * 0.08)));
   const trEst = hasWhisperCached() ? Math.min(360, Math.max(12, Math.round(dur * 0.25))) : 8;
   const selEst = 6;
   const baselineTotal = dlEst + trEst + selEst;
 
   const progressRem = Math.max(1, Math.round(baselineTotal * ((100 - p) / 100)));
-  if (p >= 55 && elapsed >= 5) {
-    const dynRem = Math.round((elapsed * (100 - p)) / Math.max(p, 15));
-    return Math.max(1, Math.min(420, Math.round(dynRem * 0.5 + progressRem * 0.5)));
-  }
-  return Math.max(1, Math.min(420, progressRem));
+  return Math.max(1, Math.min(420, Math.round(Math.max(2, progressRem - Math.min(elapsed * 0.25, progressRem * 0.4)))));
 }
 
 export function findLatestVideoJob(videoId: string): Job | undefined {
@@ -820,6 +881,7 @@ export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
         error: v.error,
+        error_detail: v.error_detail ?? null,
         warning: v.warning ?? null,
       };
     }
@@ -862,6 +924,7 @@ export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string
     progress: completed && job.status === "done" ? 100 : job.progress,
     message: job.message,
     error: job.error,
+    error_detail: job.error_detail ?? null,
     elapsed_seconds: elapsed,
     estimated_remaining_seconds: estimateJobEtaSeconds(job, mediaDur, entityStatus),
     created_at: job.created_at,
@@ -913,6 +976,7 @@ export async function waitForVideo(
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
         error: v.error,
+        error_detail: v.error_detail ?? null,
         warning: v.warning ?? null,
         ...p,
       },
@@ -965,7 +1029,8 @@ async function transcribeMedia(
     appendLog(video, job, "transcribe", "Skipping transcription as requested", "info", true);
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
-  const w = await runWhisper(mediaPath, duration, job, undefined, video);
+  const range: [number, number] = video?.options?.save_as_draft ? [52, 96] : [52, 84];
+  const w = await runWhisper(mediaPath, duration, job, undefined, video, range);
   if (w.skipped || video?.options?.skip_transcription) {
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
@@ -1353,14 +1418,156 @@ async function downloadSubsWithYtDlp(
   }
 }
 
+class DownloadMediaError extends Error {
+  detail: string;
+  constructor(summary: string, detail: string) {
+    super(summary);
+    this.name = "DownloadMediaError";
+    this.detail = detail;
+  }
+}
+
+export function translateDownloadError(raw: string): string {
+  const txt = String(raw || "").replace(/\s+/g, " ").trim();
+  if (!txt) return "Não foi possível baixar o vídeo: erro desconhecido.";
+  if (/Private video|This video is private/i.test(txt)) {
+    return "Vídeo privado — não é possível baixar sem acesso autorizado.";
+  }
+  if (/members-only|Join this channel/i.test(txt)) {
+    return "Vídeo exclusivo para membros — configure cookies.txt de uma conta com acesso.";
+  }
+  if (/Sign in to confirm your age|age-restricted|confirm your age/i.test(txt)) {
+    return "Vídeo com restrição de idade — configure seus cookies.txt em Configurações > Cookies do YouTube.";
+  }
+  if (/Sign in to confirm|not a bot|Use --cookies/i.test(txt)) {
+    return "O YouTube exigiu verificação/login (anti-bot) — configure ou atualize seus cookies.txt em Configurações.";
+  }
+  if (/not available in your country|unavailable in your country|geo-restricted|blocked it in your country/i.test(txt)) {
+    return "Vídeo bloqueado na região do servidor.";
+  }
+  if (/HTTP Error 404|404: Not Found/i.test(txt)) {
+    return "Vídeo não encontrado (erro 404). Verifique se o link está correto.";
+  }
+  if (/Video unavailable|This video is unavailable|has been removed|terminated/i.test(txt)) {
+    return "Vídeo indisponível ou removido na plataforma de origem.";
+  }
+  if (/HTTP Error 403|Forbidden/i.test(txt)) {
+    return "Acesso negado ao baixar o vídeo (HTTP 403) — tente atualizar seus cookies.txt.";
+  }
+  if (/HTTP Error 429|Too Many Requests/i.test(txt)) {
+    return "Limite de requisições excedido na plataforma (HTTP 429); tente novamente em instantes.";
+  }
+  if (/Unsupported URL/i.test(txt)) {
+    return "Link não suportado para download direto.";
+  }
+  if (/max-filesize|File is larger/i.test(txt)) {
+    return "O vídeo ultrapassa o tamanho máximo permitido para download no servidor.";
+  }
+  return `Não foi possível baixar o vídeo: ${txt.slice(0, 240)}`;
+}
+
+export function validateAndSanitizeAnalysisOptions(
+  raw: Record<string, unknown>,
+  base: AnalysisOptions = {}
+): AnalysisOptions {
+  const out: AnalysisOptions = { ...base };
+
+  if (raw.selection !== undefined && raw.selection !== null) {
+    const sel = String(raw.selection);
+    if (sel !== "manual" && sel !== "ai") {
+      throw new Error(`selection inválido: "${sel}" (use "manual" ou "ai")`);
+    }
+    if (raw.save_as_draft !== undefined && raw.save_as_draft !== null) {
+      const wantDraft = Boolean(raw.save_as_draft);
+      if ((sel === "ai" && wantDraft) || (sel === "manual" && !wantDraft)) {
+        throw new Error("parâmetros conflitantes: não combine selection com um save_as_draft oposto");
+      }
+    }
+    out.save_as_draft = sel === "manual";
+  } else if (raw.save_as_draft !== undefined && raw.save_as_draft !== null) {
+    out.save_as_draft = Boolean(raw.save_as_draft);
+  }
+
+  if (raw.skip_transcription !== undefined && raw.skip_transcription !== null) {
+    out.skip_transcription = Boolean(raw.skip_transcription);
+  }
+
+  if (raw.focus !== undefined && raw.focus !== null) {
+    const focus = String(raw.focus);
+    if (!["viral", "humor", "podcast", "dicas", "polemicas", "custom"].includes(focus)) {
+      throw new Error(`focus inválido: "${focus}" (use viral, humor, podcast, dicas, polemicas ou custom)`);
+    }
+    out.focus = focus;
+  }
+
+  if (raw.custom_prompt !== undefined && raw.custom_prompt !== null) {
+    out.custom_prompt = String(raw.custom_prompt).slice(0, 600);
+  }
+
+  if (raw.trim_start !== undefined && raw.trim_start !== null) {
+    const ts = Number(raw.trim_start);
+    if (!Number.isFinite(ts) || ts < 0) {
+      throw new Error("trim_start não pode ser negativo");
+    }
+    out.trim_start = ts;
+  }
+
+  if (raw.trim_end !== undefined && raw.trim_end !== null) {
+    const te = Number(raw.trim_end);
+    const ts = out.trim_start ?? 0;
+    if (!Number.isFinite(te) || te <= ts) {
+      throw new Error(`trim_end (${te}s) precisa ser maior que trim_start (${ts}s)`);
+    }
+    out.trim_end = te;
+  }
+
+  if (raw.min_len !== undefined && raw.min_len !== null) {
+    const ml = Number(raw.min_len);
+    if (!Number.isFinite(ml) || ml < 5 || ml > 600) {
+      throw new Error(`parâmetro inválido: min_len precisa estar entre 5 e 600 segundos (recebido: ${raw.min_len})`);
+    }
+    out.min_len = ml;
+  }
+
+  if (raw.max_len !== undefined && raw.max_len !== null) {
+    const mx = Number(raw.max_len);
+    if (!Number.isFinite(mx) || mx < 5 || mx > 600) {
+      throw new Error(`parâmetro inválido: max_len precisa estar entre 5 e 600 segundos (recebido: ${raw.max_len})`);
+    }
+    out.max_len = mx;
+  }
+
+  const effMin = out.min_len ?? 20;
+  const effMax = out.max_len ?? 90;
+  if (effMin > effMax) {
+    throw new Error(`parâmetros inválidos: min_len (${effMin}s) não pode ser maior que max_len (${effMax}s)`);
+  }
+
+  if (raw.max_clips !== undefined && raw.max_clips !== null) {
+    const mc = Number(raw.max_clips);
+    if (!Number.isFinite(mc) || !Number.isInteger(mc) || mc < 1 || mc > 20) {
+      throw new Error(`parâmetro inválido: max_clips precisa ser um inteiro entre 1 e 20 (recebido: ${raw.max_clips})`);
+    }
+    out.max_clips = mc;
+  }
+
+  const renderOpts = sanitizeClipOptions(raw, out);
+  Object.assign(out, renderOpts);
+  return out;
+}
+
 async function downloadMediaWithYtDlp(
   url: string,
   destPath: string,
   userId?: number,
   onLog?: (text: string, level?: "info" | "warn") => void
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; errorDetail?: string }> {
   if (!(await hasYtDlp())) {
-    return { ok: false, error: "yt-dlp não está instalado no servidor" };
+    return {
+      ok: false,
+      error: "yt-dlp não está instalado no servidor",
+      errorDetail: "yt-dlp binary not found in PATH",
+    };
   }
   assertSafeExternalUrl(url);
 
@@ -1389,6 +1596,7 @@ async function downloadMediaWithYtDlp(
   }
 
   let lastReason = "erro desconhecido";
+  let lastRawDetail = "";
   for (let i = 0; i < strategies.length; i++) {
     const strat = strategies[i];
     const usingCookies = strat.useCookies && hasCookies;
@@ -1422,10 +1630,12 @@ async function downloadMediaWithYtDlp(
         return { ok: true };
       }
       lastReason = `o yt-dlp (${strat.label}) terminou mas não gerou o arquivo`;
+      lastRawDetail = lastReason;
       onLog?.(lastReason, "warn");
     } catch (err) {
       const stderr = (err as { stderr?: string }).stderr || "";
       lastReason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
+      lastRawDetail = stderr ? stderr.trim().slice(-800) : lastReason;
       log.warn("download", `yt-dlp (${strat.label}) falhou para ${url}`, lastReason);
       onLog?.(`yt-dlp (${strat.label}) failed: ${lastReason}`, "warn");
 
@@ -1440,7 +1650,11 @@ async function downloadMediaWithYtDlp(
     }
   }
 
-  return { ok: false, error: lastReason };
+  return {
+    ok: false,
+    error: translateDownloadError(lastRawDetail || lastReason),
+    errorDetail: (lastRawDetail || lastReason).slice(0, 800),
+  };
 }
 
 export function addVideoUrl(
@@ -1450,6 +1664,7 @@ export function addVideoUrl(
   preloadedMeta?: Partial<MediaProbe>
 ): { video_id: string; job_id: string } {
   ensureDirs();
+  const validatedOptions = validateAndSanitizeAnalysisOptions(options as Record<string, unknown>);
   const vid = newId();
   const jid = newId();
   const ts = now();
@@ -1475,10 +1690,11 @@ export function addVideoUrl(
     thumbnail_path: null,
     path: null,
     has_real_media: false,
-    options,
+    options: validatedOptions,
     status: "queued",
     analysis_engine: "pending",
     error: null,
+    error_detail: null,
     logs: [],
     created_at: ts,
   };
@@ -1491,6 +1707,7 @@ export function addVideoUrl(
     progress: 10,
     message: "preparando o download",
     error: null,
+    error_detail: null,
     logs: [],
     created_at: ts,
     updated_at: ts,
@@ -1501,7 +1718,7 @@ export function addVideoUrl(
     video,
     job,
     "probe",
-    `Queued link analysis (${options.save_as_draft ? "mode=MCP draft" : `focus=${options.focus || "viral"}`})`,
+    `Queued link analysis (${validatedOptions.save_as_draft ? "mode=MCP draft" : `focus=${validatedOptions.focus || "viral"}`})`,
     "info",
     true
   );
@@ -1517,6 +1734,7 @@ export async function addVideoFile(
   options: AnalysisOptions = {}
 ): Promise<{ video_id: string; job_id: string }> {
   ensureDirs();
+  const validatedOptions = validateAndSanitizeAnalysisOptions(options as Record<string, unknown>);
   const vid = newId();
   const jid = newId();
   const ts = now();
@@ -1543,10 +1761,11 @@ export async function addVideoFile(
     thumbnail_path: hasThumb ? thumbPath : null,
     path: dest,
     has_real_media: true,
-    options,
+    options: validatedOptions,
     status: "queued",
     analysis_engine: "pending",
     error: null,
+    error_detail: null,
     logs: [],
     created_at: ts,
   };
@@ -1559,6 +1778,7 @@ export async function addVideoFile(
     progress: 20,
     message: "preparando a transcrição",
     error: null,
+    error_detail: null,
     logs: [],
     created_at: ts,
     updated_at: ts,
@@ -1602,9 +1822,13 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
     video.status = "draft";
     video.analysis_engine = "pending";
     video.error = null;
+    video.error_detail = null;
     job.status = "done";
-    setJob(job, 100, "rascunho salvo para MCP");
+    job.progress = 100;
+    job.message = "rascunho salvo para MCP";
+    job.updated_at = now();
     appendLog(video, job, "done", "Saved as MCP draft — ready for AI tools via MCP", "info", true);
+    saveStore();
     emitStateChange(`video:${video.id}`, `job:${job.id}`);
     return;
   }
@@ -1624,9 +1848,11 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
   video.status = "ready";
   video.analysis_engine = res.engine;
   video.error = null;
+  video.error_detail = null;
   job.status = "done";
-  setJob(job, 100, "pronto");
-  saveStore();
+  job.progress = 100;
+  job.message = "pronto";
+  job.updated_at = now();
   appendLog(
     video,
     job,
@@ -1635,17 +1861,28 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
     "info",
     true
   );
+  saveStore();
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
 function failAnalysis(video: Video, job: Job, err: unknown): void {
+  const summary = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
+  const detail =
+    err instanceof DownloadMediaError
+      ? err.detail.slice(0, 800)
+      : err instanceof Error
+        ? err.message.slice(0, 800)
+        : String(err).slice(0, 800);
   video.status = "failed";
-  video.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
+  video.error = summary;
+  video.error_detail = detail;
   job.status = "failed";
-  job.error = video.error;
+  job.error = summary;
+  job.error_detail = detail;
   job.updated_at = now();
   log.error("analyze", `vídeo ${video.id} falhou`, err);
-  appendLog(video, job, "error", video.error, "error", true);
+  appendLog(video, job, "error", detail && detail !== summary ? `${summary} [${detail}]` : summary, "error", true);
+  saveStore();
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
@@ -1703,15 +1940,20 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
       appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info", true);
     }
     let downloadError: string | undefined;
+    let downloadDetail: string | undefined;
     if (!downloaded) {
       const dl = await downloadMediaWithYtDlp(url, directPath, video.user_id, (msg, level) => {
         appendLog(video, job, "download", msg, level || "info");
       });
       downloaded = dl.ok;
       downloadError = dl.error;
+      downloadDetail = dl.errorDetail;
     }
     if (!downloaded) {
-      throw new Error(`não foi possível baixar o vídeo: ${downloadError || "erro desconhecido"}`);
+      throw new DownloadMediaError(
+        downloadError || "não foi possível baixar o vídeo: erro desconhecido",
+        downloadDetail || downloadError || "unknown download error"
+      );
     }
 
     const localInfo = await probeLocalMedia(directPath);
@@ -1841,20 +2083,26 @@ async function processTranscribeJob(videoId: string, jobId: string, language?: s
   video.options = { ...(video.options || {}), skip_transcription: false };
   video.status = "transcribing";
   job.status = "running";
-  setJob(job, 45, "extraindo o áudio");
+  setJob(job, 40, "extraindo o áudio");
   try {
-    const w = await runWhisper(video.path, video.duration || 60, job, language, video);
+    const w = await runWhisper(video.path, video.duration || 60, job, language, video, [45, 96]);
     if (w.skipped || video.options.skip_transcription) {
+      video.status = previousStatus;
       job.status = "done";
-      setJob(job, 100, "transcrição pulada");
+      job.progress = 100;
+      job.message = "transcrição pulada";
+      job.updated_at = now();
       appendLog(video, job, "done", "Re-transcription skipped by user", "info", true);
       return;
     }
     if (!w.transcript) throw new Error(w.error || "falha na transcrição");
     db.transcripts.set(videoId, w.transcript);
     video.warning = null;
+    video.status = previousStatus;
     job.status = "done";
-    setJob(job, 100, "pronto");
+    job.progress = 100;
+    job.message = "pronto";
+    job.updated_at = now();
     appendLog(
       video,
       job,
@@ -1864,13 +2112,18 @@ async function processTranscribeJob(videoId: string, jobId: string, language?: s
       true
     );
   } catch (err) {
-    video.warning = `transcrição local falhou: ${err instanceof Error ? err.message : String(err)}`;
+    video.status = previousStatus; // cortes e demais dados continuam intactos
+    const errMsg = err instanceof Error ? err.message : String(err);
+    video.warning = `transcrição local falhou: ${errMsg}`;
     job.status = "failed";
     job.error = video.warning;
+    job.error_detail = errMsg.slice(0, 800);
     job.updated_at = now();
     appendLog(video, job, "error", video.warning, "error", true);
   } finally {
-    video.status = previousStatus; // cortes e demais dados continuam intactos
+    if (video.status === "transcribing") {
+      video.status = previousStatus;
+    }
     saveStore();
     emitStateChange(`video:${videoId}`, `job:${jobId}`);
   }
@@ -1886,17 +2139,29 @@ function buildTimeWindowCuts(
       ? Math.min(duration, opts.trim_end)
       : duration;
   const span = Math.max(5, endCap - start);
-  const minLen = Math.max(5, Number(opts.min_len ?? 20));
-  const rawMax = Number(opts.max_len ?? 60);
-  const targetLen = Math.max(minLen, Math.min(rawMax, span));
+  const rawMin = Math.max(5, Number(opts.min_len ?? 20));
+  const rawMax = Math.max(5, Number(opts.max_len ?? 60));
+  const minLen = Math.min(rawMin, rawMax);
+  const maxLen = Math.max(rawMin, rawMax);
+  const targetLen = Math.max(5, Math.min(maxLen, span));
   const maxClips = Math.min(20, Math.max(1, Number(opts.max_clips ?? 8)));
 
   const out: SelectedClip[] = [];
   let cursor = start;
   let idx = 1;
   while (cursor + 5 <= endCap && out.length < maxClips) {
-    const segEnd = Math.min(endCap, cursor + targetLen);
-    if (segEnd - cursor < 5) break;
+    let segEnd = Math.min(endCap, cursor + targetLen);
+    const segLen = segEnd - cursor;
+    if (segLen < 5) break;
+    if (segLen < minLen && out.length > 0) {
+      const prev = out[out.length - 1];
+      if (segEnd - prev.start <= maxLen) {
+        prev.end = Math.round(segEnd * 100) / 100;
+        prev.description = `Recorte de ${Math.round(prev.start)}s a ${Math.round(prev.end)}s`;
+        break;
+      }
+      if (segLen < Math.max(5, minLen * 0.5)) break;
+    }
     out.push({
       start: Math.round(cursor * 100) / 100,
       end: Math.round(segEnd * 100) / 100,
@@ -1910,6 +2175,30 @@ function buildTimeWindowCuts(
     idx++;
   }
   return out;
+}
+
+export function getClipDurationWarnings(clips: Clip[], video: Video): string[] {
+  const rawMin = typeof video.options?.min_len === "number" ? video.options.min_len : null;
+  const rawMax = typeof video.options?.max_len === "number" ? video.options.max_len : null;
+  if (rawMin === null && rawMax === null) return [];
+  const minLen = rawMin !== null && rawMax !== null ? Math.min(rawMin, rawMax) : rawMin;
+  const maxLen = rawMin !== null && rawMax !== null ? Math.max(rawMin, rawMax) : rawMax;
+
+  const warnings: string[] = [];
+  clips.forEach((c, idx) => {
+    const dur = Math.round((c.end - c.start) * 100) / 100;
+    if (minLen !== null && dur < minLen) {
+      warnings.push(
+        `corte ${idx + 1} ("${c.title}"): duração de ${dur}s ficou abaixo de min_len (${minLen}s)`
+      );
+    }
+    if (maxLen !== null && dur > maxLen) {
+      warnings.push(
+        `corte ${idx + 1} ("${c.title}"): duração de ${dur}s ficou acima de max_len (${maxLen}s)`
+      );
+    }
+  });
+  return warnings;
 }
 
 export function saveManualClips(
@@ -1937,14 +2226,24 @@ export function saveManualClips(
 
   // 1) Valida e monta TUDO antes de alterar qualquer dado: uma entrada inválida
   //    não pode apagar os cortes que já existiam.
-  const maxDur = Math.max(video.duration || 0, 1);
+  const durLimit = video.duration && video.duration > 0 ? video.duration : null;
   const prepared: Clip[] = [];
   clipsInput.forEach((item, idx) => {
-    const start = Math.max(0, Number(item.start));
-    const end = Math.min(maxDur, Number(item.end));
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 2) {
+    const rawStart = Number(item.start);
+    const rawEnd = Number(item.end);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) {
+      throw new Error(`corte ${idx + 1}: o fim precisa ser maior que o início`);
+    }
+    if (rawStart < 0 || (durLimit !== null && rawEnd > durLimit + 0.5)) {
       throw new Error(
-        `cada corte precisa ter start < end com pelo menos 2 segundos (corte ${idx + 1}, duração do vídeo: ${Math.round(maxDur)}s)`
+        `corte ${idx + 1}: os tempos precisam estar dentro da duração do vídeo (0 a ${durLimit !== null ? Number(durLimit.toFixed(2)) : "?"}s)`
+      );
+    }
+    const start = rawStart;
+    const end = durLimit !== null ? Math.min(durLimit, rawEnd) : rawEnd;
+    if (end - start < 2) {
+      throw new Error(
+        `corte ${idx + 1}: cada corte precisa ter pelo menos 2 segundos (recebido: ${(end - start).toFixed(2)}s)`
       );
     }
     const tags = Array.isArray(item.hashtags)
@@ -1954,13 +2253,13 @@ export function saveManualClips(
     prepared.push({
       id: newId(),
       video_id: videoId,
-      title: String(item.title || "Corte selecionado").slice(0, 100),
-      description: String(item.description || "").slice(0, 300),
+      title: truncateClean(String(item.title || "Corte selecionado"), 100) || "Corte selecionado",
+      description: truncateClean(String(item.description || ""), 320),
       hashtags: tags,
       start: Math.round(start * 100) / 100,
       end: Math.round(end * 100) / 100,
       score: Math.round(Math.max(1, Math.min(10, Number(item.score ?? 8.5))) * 10) / 10,
-      reason: String(item.reason || `gerado via ${engine}`).slice(0, 200),
+      reason: truncateClean(String(item.reason || `gerado via ${engine}`), 240),
       created_at: now(),
     });
   });
@@ -1977,6 +2276,7 @@ export function saveManualClips(
   video.analysis_engine = engine;
   video.ai_label = opts.aiLabel ?? null;
   video.error = null;
+  video.error_detail = null;
   saveStore();
   emitStateChange(`video:${videoId}`);
   return listClips(videoId, opts.sort ?? "score");
@@ -1987,18 +2287,22 @@ export async function generateClipsForVideo(
   overrideOpts?: AnalysisOptions,
   forceEngine?: "gemini" | "heuristic",
   onLog?: (text: string, level?: "info" | "warn") => void
-): Promise<{ clips: Clip[]; engine: "ai" | "gemini" | "heuristic" }> {
+): Promise<{
+  clips: Clip[];
+  engine: "ai" | "gemini" | "heuristic";
+  ai_error: string | null;
+  warning: string | null;
+}> {
   const video = db.videos.get(videoId);
   if (!video) throw new Error("vídeo não encontrado");
   if (IN_PROGRESS.includes(video.status)) {
     throw new Error(`o vídeo ainda está sendo processado (status: ${video.status}); aguarde terminar`);
   }
 
-  const opts: AnalysisOptions = {
-    ...video.options,
-    ...overrideOpts,
-    save_as_draft: false,
-  };
+  const opts = validateAndSanitizeAnalysisOptions(
+    { ...(overrideOpts || {}), save_as_draft: false } as Record<string, unknown>,
+    video.options
+  );
   video.options = opts;
 
   const tr: Transcript = db.transcripts.get(videoId) || {
@@ -2017,25 +2321,46 @@ export async function generateClipsForVideo(
     `Selecting clips (transcript=${tr.segments.length} segments, source=${tr.source}, target=${opts.min_len ?? 20}-${opts.max_len ?? 75}s, focus=${opts.focus || "viral"})`
   );
 
+  const prevTrWarning =
+    video.warning && /transcri|whisper|youtube/i.test(video.warning)
+      ? video.warning
+          .split(" · ")
+          .filter((part) => /transcri|whisper|youtube/i.test(part))
+          .join(" · ")
+      : null;
+
   let found: SelectedClip[] = [];
   let engine: "ai" | "gemini" | "heuristic" = "heuristic";
   let aiLabel: string | null = null;
+  let aiError: string | null = null;
+  let aiWarning: string | null = null;
 
   if (forceEngine !== "heuristic" && isAiConfigured(video.user_id) && tr.segments.length > 0) {
+    const cfg = resolveAiConfig(video.user_id);
     try {
-      const cfg = resolveAiConfig(video.user_id);
       logSelect(`Calling ${cfg?.provider_name || "AI"} (${cfg?.model || ""}) to rank and title best clips...`);
       const res = await selectClipsWithAI(tr, video, opts, video.user_id);
       found = res.clips;
       engine = res.provider === "gemini" ? "gemini" : "ai";
       aiLabel = res.engineLabel;
-      logSelect(`${res.engineLabel} selected ${found.length} clips`);
+      if (found.length === 0) {
+        aiError = "a IA respondeu mas não retornou cortes válidos dentro dos critérios";
+        aiWarning = `${cfg?.provider_name || "IA"} não retornou cortes válidos; cortes gerados no modo automático.`;
+        logSelect(`AI returned 0 valid clips; falling back to local heuristic`, "warn");
+      } else {
+        logSelect(`${res.engineLabel} selected ${found.length} clips`);
+      }
     } catch (err) {
       log.warn("ai", "seleção de cortes falhou; usando heurística local", err);
-      const reason = err instanceof Error ? err.message : String(err);
-      logSelect(`AI failed (${reason}); falling back to local heuristic`, "warn");
+      aiError = err instanceof Error ? err.message : String(err);
+      aiWarning = `${cfg?.provider_name || "IA"} falhou (${aiError}); cortes gerados no modo automático.`;
+      logSelect(`AI failed (${aiError}); falling back to local heuristic`, "warn");
       found = [];
     }
+  } else if (forceEngine !== "heuristic" && isAiConfigured(video.user_id) && tr.segments.length === 0) {
+    aiError = "sem transcrição disponível para enviar à IA";
+    aiWarning = "Sem transcrição para enviar à IA; cortes gerados automaticamente.";
+    logSelect("No transcript available for AI; using fallback", "warn");
   }
 
   if (engine === "heuristic" || found.length === 0) {
@@ -2059,11 +2384,12 @@ export async function generateClipsForVideo(
     }
   }
 
+  video.warning = [prevTrWarning, aiWarning].filter(Boolean).join(" · ") || null;
   const saved = saveManualClips(videoId, found, engine, { aiLabel });
   if (!onLog) {
     appendLog(video, undefined, "done", `Saved ${saved.length} clips (${aiLabel || engine})`, "info", true);
   }
-  return { clips: saved, engine };
+  return { clips: saved, engine, ai_error: aiError, warning: video.warning ?? null };
 }
 
 export function listClips(
@@ -2168,7 +2494,8 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
   }
   const clipVideo = db.videos.get(c.video_id);
   if (start < 0 || (clipVideo?.duration && end > clipVideo.duration + 0.5)) {
-    throw new Error("os tempos precisam estar dentro da duração do vídeo");
+    const durStr = clipVideo?.duration ? ` (0 a ${Number(clipVideo.duration.toFixed(2))}s)` : "";
+    throw new Error(`os tempos precisam estar dentro da duração do vídeo${durStr}`);
   }
   const rawOptions =
     body.options && typeof body.options === "object" && !Array.isArray(body.options)

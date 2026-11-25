@@ -17,13 +17,14 @@ palavras. Quando isso acontece, a transcrição é repetida sem o filtro VAD.
 import argparse
 import json
 import sys
+import time
 
 
 def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
-def run_transcription(model, audio_path, language, beam, vad):
+def run_transcription(model, audio_path, language, beam, vad, initial_prompt=None):
     kwargs = dict(
         beam_size=beam,
         word_timestamps=True,
@@ -34,12 +35,22 @@ def run_transcription(model, audio_path, language, beam, vad):
         kwargs["vad_parameters"] = dict(min_silence_duration_ms=500)
     if language:
         kwargs["language"] = language
+    if initial_prompt and initial_prompt.strip():
+        kwargs["initial_prompt"] = initial_prompt.strip()[:220]
 
     segments_iter, info = model.transcribe(audio_path, **kwargs)
+    total_dur = float(getattr(info, "duration", 0.0) or 0.0)
+    last_prog_at = 0.0
 
     segments = []
     word_count = 0
     for seg in segments_iter:
+        now_t = time.monotonic()
+        seg_end = float(seg.end)
+        if total_dur > 0 and (now_t - last_prog_at >= 0.8 or seg_end >= total_dur - 0.5):
+            log(f"PROGRESS {round(seg_end, 2)} {round(total_dur, 2)}")
+            last_prog_at = now_t
+
         text = (seg.text or "").strip()
         if not text:
             continue
@@ -59,7 +70,7 @@ def run_transcription(model, audio_path, language, beam, vad):
         segments.append(
             {
                 "start": round(float(seg.start), 3),
-                "end": round(float(seg.end), 3),
+                "end": round(seg_end, 3),
                 "text": text,
                 "words": words,
             }
@@ -75,6 +86,7 @@ def main() -> int:
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--beam", type=int, default=5)
     ap.add_argument("--model-dir", default=None)
+    ap.add_argument("--initial-prompt", default=None)
     args = ap.parse_args()
 
     try:
@@ -95,13 +107,17 @@ def main() -> int:
     )
 
     log("transcrevendo com filtro VAD")
-    segments, word_count, info = run_transcription(model, args.audio, language, args.beam, True)
+    segments, word_count, info = run_transcription(
+        model, args.audio, language, args.beam, True, args.initial_prompt
+    )
     used_vad = True
 
     if word_count == 0:
         # Música alta ou áudio contínuo: o VAD descartou tudo. Repete sem o filtro.
         log("VAD removeu todas as palavras; repetindo sem VAD")
-        segments, word_count, info = run_transcription(model, args.audio, language, args.beam, False)
+        segments, word_count, info = run_transcription(
+            model, args.audio, language, args.beam, False, args.initial_prompt
+        )
         used_vad = False
 
     out = {
