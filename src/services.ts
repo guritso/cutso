@@ -554,7 +554,7 @@ async function hasYtDlp(): Promise<boolean> {
 
 function buildYtDlpBaseArgs(
   userId?: number,
-  opts: { quiet?: boolean; useCookies?: boolean; extractorArgs?: string; potUrl?: string } = {}
+  opts: { quiet?: boolean; useCookies?: boolean; extractorArgs?: string; potUrl?: string; ipv4?: boolean; verbose?: boolean } = {}
 ): string[] {
   const args = [
     "--no-playlist",
@@ -564,6 +564,8 @@ function buildYtDlpBaseArgs(
     "ejs:github",
   ];
   if (opts.quiet) args.push("--no-warnings");
+  if (opts.verbose && !opts.quiet) args.push("-v");
+  if (opts.ipv4) args.push("-4");
   if (opts.potUrl) {
     args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${opts.potUrl}`);
   }
@@ -583,8 +585,15 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
   const pot = await checkPotProvider();
   const potUrl = pot.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const attempts: Array<{ useCookies: boolean; potUrl?: string }> = potUrl
-    ? [{ useCookies: false, potUrl }, ...(hasCookies ? [{ useCookies: true, potUrl }] : [])]
+  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+  const attempts: Array<{ useCookies: boolean; potUrl?: string; ipv4?: boolean; extractorArgs?: string }> = potUrl
+    ? [
+        { useCookies: false, potUrl },
+        ...(isYouTube
+          ? [{ useCookies: false, potUrl, ipv4: true, extractorArgs: "youtube:player_client=mweb,tv_simply,web_safari" }]
+          : []),
+        ...(hasCookies ? [{ useCookies: true, potUrl, ipv4: true }] : []),
+      ]
     : [{ useCookies: true }];
 
   for (const att of attempts) {
@@ -592,7 +601,13 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
       const args = [
         "--dump-single-json",
         "--no-download",
-        ...buildYtDlpBaseArgs(userId, { quiet: true, useCookies: att.useCookies, potUrl: att.potUrl }),
+        ...buildYtDlpBaseArgs(userId, {
+          quiet: true,
+          useCookies: att.useCookies,
+          potUrl: att.potUrl,
+          ipv4: att.ipv4,
+          extractorArgs: att.extractorArgs,
+        }),
         url,
       ];
       const { stdout } = await execFileAsync("yt-dlp", args, {
@@ -1891,19 +1906,28 @@ async function downloadSubsWithYtDlp(
   const potUrl = pot.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
   const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
-  const strategies: Array<{ useCookies: boolean; extractorArgs?: string; potUrl?: string }> = potUrl
+  const strategies: Array<{ useCookies: boolean; extractorArgs?: string; potUrl?: string; ipv4?: boolean }> = potUrl
     ? [{ useCookies: false, potUrl }]
     : [{ useCookies: true }];
   if (isYouTube) {
+    if (potUrl) {
+      strategies.push({
+        useCookies: false,
+        potUrl,
+        ipv4: true,
+        extractorArgs: "youtube:player_client=mweb,tv_simply,web_safari",
+      });
+    }
     if (hasCookies) {
-      if (potUrl) strategies.push({ useCookies: true, potUrl });
+      if (potUrl) strategies.push({ useCookies: true, potUrl, ipv4: true });
       strategies.push({
         useCookies: true,
         potUrl,
-        extractorArgs: "youtube:player_client=tv,web_safari,mweb,web",
+        ipv4: true,
+        extractorArgs: "youtube:player_client=mweb,tv,web_safari,web",
       });
     }
-    strategies.push({ useCookies: false, extractorArgs: "youtube:player_client=android_vr,tv_simply,web" });
+    strategies.push({ useCookies: false, potUrl, ipv4: true, extractorArgs: "youtube:player_client=android_vr,tv_simply,web" });
   }
 
   const cleanupSubs = () => {
@@ -1936,6 +1960,7 @@ async function downloadSubsWithYtDlp(
               useCookies: strat.useCookies,
               extractorArgs: strat.extractorArgs,
               potUrl: strat.potUrl,
+              ipv4: strat.ipv4,
             }),
             "-o",
             outTpl,
@@ -2132,24 +2157,42 @@ async function downloadMediaWithYtDlp(
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
   const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
 
-  const strategies: Array<{ useCookies: boolean; extractorArgs?: string; potUrl?: string; label: string }> = potUrl
+  const strategies: Array<{
+    useCookies: boolean;
+    extractorArgs?: string;
+    potUrl?: string;
+    ipv4?: boolean;
+    label: string;
+  }> = potUrl
     ? [{ useCookies: false, potUrl, label: "pot-token" }]
     : [{ useCookies: true, label: "default" }];
 
-  if (potUrl && hasCookies) {
-    strategies.push({ useCookies: true, potUrl, label: "cookies-fallback" });
-  }
   if (isYouTube) {
+    if (potUrl) {
+      strategies.push({
+        useCookies: false,
+        potUrl,
+        ipv4: true,
+        extractorArgs: "youtube:player_client=mweb,tv_simply,web_safari",
+        label: "pot-mweb-ipv4",
+      });
+    }
+    if (potUrl && hasCookies) {
+      strategies.push({ useCookies: true, potUrl, ipv4: true, label: "cookies-fallback" });
+    }
     if (hasCookies) {
       strategies.push({
         useCookies: true,
         potUrl,
-        extractorArgs: "youtube:player_client=tv,web_safari,mweb,web",
+        ipv4: true,
+        extractorArgs: "youtube:player_client=mweb,tv,web_safari,web",
         label: "youtube-cookies-fallback",
       });
     }
     strategies.push({
       useCookies: false,
+      potUrl,
+      ipv4: true,
       extractorArgs: "youtube:player_client=android_vr,tv_simply,web",
       label: "youtube-android_vr-fallback",
     });
@@ -2165,7 +2208,7 @@ async function downloadMediaWithYtDlp(
     const strat = strategies[i];
     const usingCookies = strat.useCookies && hasCookies;
     onLog?.(
-      `yt-dlp: starting download (${strat.label}, <=1080p, max ${maxFileSize}, pot=${strat.potUrl ? "yes" : "no"}, cookies=${usingCookies ? "yes" : "no"})`
+      `yt-dlp: starting download (${strat.label}, <=1080p, max ${maxFileSize}, pot=${strat.potUrl ? "yes" : "no"}, cookies=${usingCookies ? "yes" : "no"}${strat.ipv4 ? ", ipv4" : ""})`
     );
     try {
       fs.rmSync(destPath, { force: true });
@@ -2183,6 +2226,8 @@ async function downloadMediaWithYtDlp(
             useCookies: strat.useCookies,
             extractorArgs: strat.extractorArgs,
             potUrl: strat.potUrl,
+            ipv4: strat.ipv4,
+            verbose: Boolean(strat.potUrl),
           }),
           "-o",
           destPath,
@@ -2205,6 +2250,15 @@ async function downloadMediaWithYtDlp(
         throw new ShutdownInterruptedError();
       }
       const stderr = (err as { stderr?: string }).stderr || "";
+      const potDebug = stderr
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => /\[pot[:\]]|PO Token Providers:|bgutil/i.test(l))
+        .slice(0, 4)
+        .join(" | ");
+      if (potDebug) {
+        onLog?.(`yt-dlp (${strat.label}) [pot]: ${potDebug}`, "info");
+      }
       lastReason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
       lastRawDetail = stderr ? stderr.trim().slice(-800) : lastReason;
       log.warn("download", `yt-dlp (${strat.label}) failed for ${url}`, lastReason);
