@@ -37,7 +37,7 @@ loadStore();
 services.startScheduler();
 
 const app = express();
-app.set("trust proxy", 1);
+app.set("trust proxy", true);
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
@@ -787,7 +787,7 @@ app.get("/api/oauth/inspect", currentUser, (req: AuthedRequest, res) => {
 app.post("/api/oauth/approve", currentUser, (req: AuthedRequest, res) => {
   try {
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
-    res.json(approveOAuthAuthorization(req.uid!, body));
+    res.json(approveOAuthAuthorization(req.uid!, body, auth.getRequestOrigin(req)));
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "OAuth authorization failed" });
   }

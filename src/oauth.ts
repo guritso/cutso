@@ -112,7 +112,7 @@ export function validateAuthorizeRequest(
   if (response_type !== "code") {
     throw new Error("Invalid response_type (expected: code)");
   }
-  if (!client_id || client_id.length > 120) {
+  if (!client_id || client_id.length > 512) {
     throw new Error("Missing or invalid client_id");
   }
   if (!isValidOAuthRedirectUri(redirect_uri)) {
@@ -152,8 +152,8 @@ export function validateAuthorizeRequest(
     code_challenge,
     code_challenge_method: code_challenge ? "S256" : "",
     state,
-    scope: scope.slice(0, 200),
-    resource: resource.slice(0, 300),
+    scope: scope.slice(0, 500),
+    resource: resource.slice(0, 500),
   };
 }
 
@@ -170,7 +170,8 @@ function pruneExpiredCodes(): void {
 
 export function approveOAuthAuthorization(
   userId: number,
-  raw: Record<string, unknown>
+  raw: Record<string, unknown>,
+  issuer?: string
 ): { redirect_to: string } {
   const validated = validateAuthorizeRequest(raw);
   pruneExpiredCodes();
@@ -192,6 +193,9 @@ export function approveOAuthAuthorization(
   target.searchParams.set("code", code);
   if (validated.state) {
     target.searchParams.set("state", validated.state);
+  }
+  if (issuer) {
+    target.searchParams.set("iss", issuer);
   }
   return { redirect_to: target.toString() };
 }
@@ -215,6 +219,14 @@ function setPublicOAuthCors(res: Response, methods = "GET, POST, OPTIONS"): void
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Protocol-Version");
 }
 
+function safeDecodeComponent(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 function parseClientAuth(req: Request): { clientId: string; clientSecret: string } {
   let clientId = String(req.body?.client_id || "").trim();
   let clientSecret = String(req.body?.client_secret || "");
@@ -225,8 +237,8 @@ function parseClientAuth(req: Request): { clientId: string; clientSecret: string
       const decoded = Buffer.from(authHeader.slice(6).trim(), "base64").toString("utf-8");
       const sep = decoded.indexOf(":");
       if (sep !== -1) {
-        const basicId = decodeURIComponent(decoded.slice(0, sep));
-        const basicSecret = decodeURIComponent(decoded.slice(sep + 1));
+        const basicId = safeDecodeComponent(decoded.slice(0, sep));
+        const basicSecret = safeDecodeComponent(decoded.slice(sep + 1));
         if (!clientId) clientId = basicId;
         if (!clientSecret) clientSecret = basicSecret;
       }
@@ -255,7 +267,7 @@ export function mountOAuthRoutes(app: Express): void {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
         bearer_methods_supported: ["header"],
-        scopes_supported: ["mcp:tools", "mcp:resources"],
+        scopes_supported: ["mcp:tools", "mcp:resources", "offline_access"],
       });
     });
   }
@@ -265,6 +277,8 @@ export function mountOAuthRoutes(app: Express): void {
     "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-authorization-server/mcp",
     "/.well-known/openid-configuration",
+    "/mcp/.well-known/oauth-authorization-server",
+    "/mcp/.well-known/openid-configuration",
   ];
   for (const p of authServerPaths) {
     app.options(p, (_req, res) => {
@@ -284,7 +298,8 @@ export function mountOAuthRoutes(app: Express): void {
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
         code_challenge_methods_supported: ["S256"],
-        scopes_supported: ["mcp:tools", "mcp:resources"],
+        scopes_supported: ["mcp:tools", "mcp:resources", "offline_access"],
+        authorization_response_iss_parameter_supported: true,
       });
     });
   }
@@ -338,6 +353,10 @@ export function mountOAuthRoutes(app: Express): void {
     });
     saveStore();
 
+    const scope =
+      String(body.scope || "mcp:tools mcp:resources offline_access").trim().slice(0, 500) ||
+      "mcp:tools mcp:resources offline_access";
+
     res.status(201).json({
       client_id: clientId,
       ...(plainSecret ? { client_secret: plainSecret, client_secret_expires_at: 0 } : {}),
@@ -347,6 +366,7 @@ export function mountOAuthRoutes(app: Express): void {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: authMethod,
+      scope,
     });
   });
 

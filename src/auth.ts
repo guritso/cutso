@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { PUBLIC_URL, SECRET_KEY } from "./config.js";
+import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL, SECRET_KEY } from "./config.js";
 import { allocUserId, db, now, saveStore } from "./store.js";
 
 export const COOKIE = "cutso_session";
@@ -196,20 +196,136 @@ export function publicRenderUrl(renderId: string, baseOrigin?: string): string |
   return `${origin}/public/render/${tok}.mp4`;
 }
 
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h || h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (!h.includes(".")) return true;
+  if (/\.(local|internal|lan|localhost|test)$/i.test(h)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ipv4) return false;
+  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  );
+}
+
+function headerFirst(val: string | string[] | undefined): string {
+  return String(Array.isArray(val) ? val[0] : val || "")
+    .split(",")[0]
+    .trim();
+}
+
+function detectHttpsScheme(
+  headers: Record<string, string | string[] | undefined>,
+  reqProtocol: string | undefined,
+  rawHost: string
+): "https" | "http" {
+  const cfVisitor = headerFirst(headers["cf-visitor"]);
+  if (cfVisitor) {
+    try {
+      const parsed = JSON.parse(cfVisitor) as { scheme?: string };
+      if (String(parsed.scheme || "").toLowerCase() === "https") return "https";
+    } catch {
+      if (/https/i.test(cfVisitor)) return "https";
+    }
+  }
+
+  const forwarded = String(headers.forwarded || "");
+  if (forwarded) {
+    const m = forwarded.match(/\bproto=(https|http)\b/i);
+    if (m && m[1].toLowerCase() === "https") return "https";
+  }
+
+  const xfpList = String(headers["x-forwarded-proto"] || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (xfpList.includes("https")) return "https";
+
+  if (
+    headerFirst(headers["x-forwarded-ssl"]).toLowerCase() === "on" ||
+    headerFirst(headers["front-end-https"]).toLowerCase() === "on" ||
+    headerFirst(headers["x-url-scheme"]).toLowerCase() === "https" ||
+    headerFirst(headers["x-scheme"]).toLowerCase() === "https"
+  ) {
+    return "https";
+  }
+
+  if (headerFirst(headers["x-forwarded-port"]) === "443") return "https";
+  if (String(reqProtocol || "").toLowerCase() === "https") return "https";
+
+  const hostOnly = rawHost.replace(/:\d+$/, "").toLowerCase();
+  for (const hName of ["origin", "referer"] as const) {
+    const val = headerFirst(headers[hName]);
+    if (!val) continue;
+    try {
+      const u = new URL(val);
+      if (u.protocol === "https:" && u.hostname.toLowerCase() === hostOnly) {
+        return "https";
+      }
+    } catch {
+      // ignore invalid origin/referer
+    }
+  }
+
+  // Public FQDN behind a reverse proxy (Cloudflare/Traefik/Nginx) without explicit non-443 port:
+  // inner HTTP hops often overwrite X-Forwarded-Proto to "http", so infer HTTPS for standard public URLs.
+  const portMatch = rawHost.match(/:(\d{1,5})$/);
+  const explicitPort = portMatch ? portMatch[1] : "";
+  const hasProxyHint = Boolean(
+    headers["cf-ray"] ||
+      headers["cf-connecting-ip"] ||
+      headers["x-forwarded-for"] ||
+      headers["x-forwarded-host"] ||
+      headers["x-real-ip"] ||
+      headers.forwarded ||
+      headers.via
+  );
+  if (
+    rawHost &&
+    !isLocalOrPrivateHost(hostOnly) &&
+    (!explicitPort || explicitPort === "443") &&
+    hasProxyHint
+  ) {
+    return "https";
+  }
+
+  return "http";
+}
+
 export function getRequestOrigin(req: {
   headers: Record<string, string | string[] | undefined>;
   protocol?: string;
 }): string {
-  const rawProto = String(req.headers["x-forwarded-proto"] || req.protocol || "http")
-    .split(",")[0]
-    .trim()
-    .toLowerCase();
-  const proto = rawProto === "https" ? "https" : "http";
   const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
     .split(",")[0]
     .trim();
-  if (rawHost && /^[a-z0-9.-]+(:\d{1,5})?$/i.test(rawHost)) {
-    return `${proto}://${rawHost}`;
+
+  if (HAS_EXPLICIT_PUBLIC_URL) {
+    try {
+      const pub = new URL(PUBLIC_URL);
+      if (!rawHost || rawHost.replace(/:\d+$/, "").toLowerCase() === pub.hostname.toLowerCase()) {
+        return PUBLIC_URL;
+      }
+    } catch {
+      return PUBLIC_URL;
+    }
+  }
+
+  if (rawHost && (/^[a-z0-9.-]+(:\d{1,5})?$/i.test(rawHost) || /^\[[0-9a-f:]+\](:\d{1,5})?$/i.test(rawHost))) {
+    const proto = detectHttpsScheme(req.headers, req.protocol, rawHost);
+    const normalizedHost =
+      proto === "https"
+        ? rawHost.replace(/:443$/, "")
+        : rawHost.replace(/:80$/, "");
+    return `${proto}://${normalizedHost}`;
   }
   return PUBLIC_URL;
 }

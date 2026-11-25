@@ -1446,6 +1446,11 @@ function setMcpCorsHeaders(req: Request, res: Response): void {
       u.hostname === "claude.ai" ||
       u.hostname.endsWith(".claude.ai") ||
       u.hostname === "chatgpt.com" ||
+      u.hostname.endsWith(".chatgpt.com") ||
+      u.hostname === "platform.openai.com" ||
+      u.hostname.endsWith(".openai.com") ||
+      u.hostname.endsWith(".oaistatic.com") ||
+      u.hostname.endsWith(".oaiusercontent.com") ||
       u.hostname === "localhost" ||
       u.hostname === "127.0.0.1";
     if (allowed) {
@@ -1943,12 +1948,17 @@ export function mountMcpRoutes(app: Express): void {
       sessionToolsHash.set(sid, MCP_TOOLS_HASH);
       cleanupUserMcpSessions(authCtx.userId);
       saveStore();
+      const supportedVersions = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
+      const requestedVersion = String(params.protocolVersion || "").trim();
+      const negotiatedVersion = supportedVersions.has(requestedVersion)
+        ? requestedVersion
+        : "2025-11-25";
       res.setHeader("Mcp-Session-Id", sid);
       res.json({
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: "2025-11-25",
+          protocolVersion: negotiatedVersion,
           capabilities: {
             tools: { listChanged: true },
             resources: { listChanged: false },

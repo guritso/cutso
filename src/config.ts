@@ -27,6 +27,7 @@ export const COOKIES_FILE = process.env.CUTSO_COOKIES || "";
 
 export const SECRET_KEY = process.env.CUTSO_SECRET_KEY || "";
 export const PORT = 3000;
+export const HAS_EXPLICIT_PUBLIC_URL = Boolean((process.env.CUTSO_PUBLIC_URL || "").trim());
 export const PUBLIC_URL = (
   process.env.CUTSO_PUBLIC_URL || `http://localhost:${PORT}`
 ).replace(/\/+$/, "");
