@@ -92,12 +92,12 @@ def main() -> int:
     try:
         from faster_whisper import WhisperModel
     except ImportError:
-        log("faster-whisper não está instalado (pip install faster-whisper)")
+        log("faster-whisper is not installed (pip install faster-whisper)")
         return 3
 
     language = None if args.language in ("", "auto", None) else args.language
 
-    log(f"carregando modelo '{args.model}' (cpu, int8)")
+    log(f"loading model '{args.model}' (cpu, int8)")
     model = WhisperModel(
         args.model,
         device="cpu",
@@ -106,15 +106,15 @@ def main() -> int:
         download_root=args.model_dir,
     )
 
-    log("transcrevendo com filtro VAD")
+    log("transcribing with VAD filter")
     segments, word_count, info = run_transcription(
         model, args.audio, language, args.beam, True, args.initial_prompt
     )
     used_vad = True
 
     if word_count == 0:
-        # Música alta ou áudio contínuo: o VAD descartou tudo. Repete sem o filtro.
-        log("VAD removeu todas as palavras; repetindo sem VAD")
+        # Loud music or continuous audio: VAD may drop all words. Retry without VAD.
+        log("VAD removed all words; retrying without VAD")
         segments, word_count, info = run_transcription(
             model, args.audio, language, args.beam, False, args.initial_prompt
         )
@@ -136,5 +136,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:  # noqa: BLE001
-        log(f"erro na transcrição: {exc}")
+        log(f"transcription error: {exc}")
         sys.exit(1)

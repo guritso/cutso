@@ -34,12 +34,12 @@ export async function hasWhisper(): Promise<boolean> {
   if (Date.now() - lastCheckAt < 30_000 && availableCache === false) return false;
   lastCheckAt = Date.now();
   try {
-    if (!fs.existsSync(SCRIPT_PATH)) throw new Error(`script não encontrado: ${SCRIPT_PATH}`);
+    if (!fs.existsSync(SCRIPT_PATH)) throw new Error(`script not found: ${SCRIPT_PATH}`);
     await execFileAsync(PYTHON_BIN, ["-c", "import faster_whisper"], { timeout: 20_000 });
     availableCache = true;
   } catch (err) {
     availableCache = false;
-    log.warn("whisper", "faster-whisper indisponível", err);
+    log.warn("whisper", "faster-whisper unavailable", err);
   }
   return availableCache;
 }
@@ -62,7 +62,7 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
 
 export class TranscriptionSkippedError extends Error {
   constructor() {
-    super("transcrição pulada pelo usuário");
+    super("transcription skipped by user");
     this.name = "AbortError";
   }
 }
@@ -84,10 +84,10 @@ async function extractAudio(mediaPath: string, wavPath: string, signal?: AbortSi
       throw new TranscriptionSkippedError();
     }
     const stderr = (err as { stderr?: string }).stderr || "";
-    throw new Error(`falha ao extrair o áudio: ${lastLine(stderr) || (err as Error).message}`);
+    throw new Error(`failed to extract audio: ${lastLine(stderr) || (err as Error).message}`);
   }
   if (!fs.existsSync(wavPath) || fs.statSync(wavPath).size < 2000) {
-    throw new Error("o vídeo não tem trilha de áudio utilizável");
+    throw new Error("video has no usable audio track");
   }
 }
 
@@ -115,7 +115,7 @@ export function parseWhisperOutput(stdout: string, fallbackDuration: number): Tr
   try {
     raw = JSON.parse(stdout) as RawResult;
   } catch {
-    throw new Error("saída inválida do Whisper (JSON não pôde ser lido)");
+    throw new Error("invalid Whisper output (JSON could not be parsed)");
   }
   const num = (v: unknown): number | null => {
     const n = Number(v);
@@ -196,7 +196,7 @@ function runPython(
       }
       // Ignore pure carriage-return percentage bars without informative text
       if (/^[\d.%|\s/[\]:-]+$/.test(clean)) return;
-      const lvl = /falh|erro|sem vad|retry|warn/i.test(clean) ? "warn" : "info";
+      const lvl = /fail|error|without vad|retry|warn/i.test(clean) ? "warn" : "info";
       onLog?.(`whisper: ${clean.slice(0, 240)}`, lvl);
     };
 
@@ -222,11 +222,11 @@ function runPython(
         return;
       }
       if (timedOut) {
-        reject(new Error(`a transcrição excedeu o tempo limite de ${Math.round(timeoutMs / 1000)}s`));
+        reject(new Error(`transcription exceeded timeout of ${Math.round(timeoutMs / 1000)}s`));
         return;
       }
       if (code !== 0) {
-        reject(new Error(lastLine(err) || `whisper terminou com código ${code}`));
+        reject(new Error(lastLine(err) || `whisper exited with code ${code}`));
         return;
       }
       resolve({ stdout: Buffer.concat(out).toString("utf-8"), stderr: err });
@@ -303,13 +303,13 @@ export function transcribeWithWhisper(
       const words = tr.segments.reduce((n, s) => n + s.words.length, 0);
       const took = Math.round((Date.now() - started) / 1000);
       const summary = `faster-whisper: ${tr.segments.length} segments, ${words} words, lang=${tr.language}, ${took}s${
-        stderr.includes("sem VAD") ? " (retried without VAD)" : ""
+        stderr.includes("without VAD") ? " (retried without VAD)" : ""
       }`;
       opts.onLog?.(summary);
       log.info(
         "whisper",
-        `ok: ${tr.segments.length} trechos, ${words} palavras, idioma=${tr.language}, ${took}s${
-          stderr.includes("sem VAD") ? " (repetido sem VAD)" : ""
+        `ok: ${tr.segments.length} segments, ${words} words, language=${tr.language}, ${took}s${
+          stderr.includes("without VAD") ? " (retried without VAD)" : ""
         }`
       );
       return tr;

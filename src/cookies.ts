@@ -9,7 +9,7 @@ function userCookiesPath(userId: number): string {
   const safeUid = Math.max(1, Math.floor(Number(userId) || 1));
   const target = path.resolve(base, `cookies_u${safeUid}.txt`);
   if (!target.startsWith(base + path.sep)) {
-    throw new Error("caminho de cookies inválido");
+    throw new Error("invalid cookies path");
   }
   return target;
 }
@@ -69,7 +69,7 @@ function parseCookieInput(rawText: string): { netscape: string; parsed: ParsedCo
 
   if (parsed.length === 0) {
     throw new Error(
-      "nenhum cookie válido encontrado (use formato Netscape cookies.txt ou cabeçalho Cookie: nome=valor; ...)"
+      "no valid cookies found (use Netscape cookies.txt format or Cookie: name=value; ... header)"
     );
   }
 

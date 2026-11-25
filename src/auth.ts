@@ -54,14 +54,14 @@ export class AuthError extends Error {
 export function register(email: string, password: string): number {
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail.includes("@") || password.length < 8) {
-    throw new AuthError(400, "e-mail inválido ou senha com menos de 8 caracteres");
+    throw new AuthError(400, "Invalid email or password under 8 characters");
   }
   if (!registrationOpen()) {
-    throw new AuthError(403, "cadastro fechado neste servidor");
+    throw new AuthError(403, "Registration is disabled on this server");
   }
   for (const u of db.users.values()) {
     if (u.email === cleanEmail) {
-      throw new AuthError(400, "e-mail já cadastrado");
+      throw new AuthError(400, "Email is already registered");
     }
   }
   const id = allocUserId();

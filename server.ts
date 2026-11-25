@@ -72,7 +72,7 @@ app.use("/api", (req, res, next) => {
     next();
     return;
   }
-  res.status(403).json({ detail: "requisição bloqueada pela verificação de origem" });
+  res.status(403).json({ detail: "request blocked by origin check" });
 });
 
 const upload = multer({ dest: UPLOADS_DIR });
@@ -92,7 +92,7 @@ function currentUser(req: AuthedRequest, res: Response, next: NextFunction): voi
   const token = bearerToken || queryToken || cookieToken;
   const uid = auth.readToken(token);
   if (uid === null) {
-    res.status(401).json({ detail: "faça login" });
+    res.status(401).json({ detail: "please sign in" });
     return;
   }
   req.uid = uid;
@@ -102,7 +102,7 @@ function currentUser(req: AuthedRequest, res: Response, next: NextFunction): voi
 function ownVideo(videoId: string, uid: number): Video {
   const v = db.videos.get(videoId);
   if (!v || v.user_id !== uid) {
-    const err = new Error("vídeo não encontrado") as Error & { status?: number };
+    const err = new Error("video not found") as Error & { status?: number };
     err.status = 404;
     throw err;
   }
@@ -112,7 +112,7 @@ function ownVideo(videoId: string, uid: number): Video {
 function ownClip(clipId: string, uid: number): Clip {
   const c = db.clips.get(clipId);
   if (!c) {
-    const err = new Error("corte não encontrado") as Error & { status?: number };
+    const err = new Error("clip not found") as Error & { status?: number };
     err.status = 404;
     throw err;
   }
@@ -123,7 +123,7 @@ function ownClip(clipId: string, uid: number): Clip {
 function ownRender(renderId: string, uid: number): Render {
   const r = db.renders.get(renderId);
   if (!r) {
-    const err = new Error("render não encontrado") as Error & { status?: number };
+    const err = new Error("render not found") as Error & { status?: number };
     err.status = 404;
     throw err;
   }
@@ -217,7 +217,7 @@ app.post("/api/auth/login", (req, res) => {
   const password = String(req.body?.password || "");
   const uid = auth.login(email, password);
   if (uid === null) {
-    res.status(401).json({ detail: "e-mail ou senha incorretos" });
+    res.status(401).json({ detail: "incorrect email or password" });
     return;
   }
   const token = auth.makeToken(uid);
@@ -245,14 +245,14 @@ app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
   res.json(u ? { id: u.id, email: u.email } : {});
 });
 
-// ---------- vídeos ----------
+// ---------- videos ----------
 
 app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   try {
     services.assertSafeExternalUrl(url);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "link inválido" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid URL" });
     return;
   }
   const meta = await services.probeUrlMetadata(url, req.uid);
@@ -264,7 +264,7 @@ app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
   try {
     services.assertSafeExternalUrl(url);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "link inválido" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid URL" });
     return;
   }
   const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
@@ -272,13 +272,13 @@ app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
   try {
     res.json(services.addVideoUrl(url, req.uid!, options, meta));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "parâmetros inválidos" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid parameters" });
   }
 });
 
 app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: AuthedRequest, res) => {
   if (!req.file) {
-    res.status(400).json({ detail: "arquivo ausente" });
+    res.status(400).json({ detail: "missing file" });
     return;
   }
   try {
@@ -294,7 +294,7 @@ app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: A
     const out = await services.addVideoFile(req.file.path, title, req.uid!, options);
     res.json(out);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "falha no upload" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "upload failed" });
   } finally {
     fs.rmSync(req.file.path, { force: true });
   }
@@ -348,7 +348,7 @@ app.get("/api/videos/:videoId/thumb.jpg", currentUser, (req: AuthedRequest, res)
 app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
   if (!v.path || !fs.existsSync(v.path)) {
-    res.status(404).json({ detail: "arquivo indisponível" });
+    res.status(404).json({ detail: "file unavailable" });
     return;
   }
   res.sendFile(path.resolve(v.path));
@@ -365,7 +365,7 @@ app.post("/api/videos/:videoId/transcribe", currentUser, (req: AuthedRequest, re
     const language = typeof req.body?.language === "string" ? req.body.language : undefined;
     res.json(services.startTranscription(v.id, req.uid!, { language }));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao transcrever" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "transcription failed" });
   }
 });
 
@@ -374,7 +374,7 @@ app.post("/api/videos/:videoId/skip-transcription", currentUser, (req: AuthedReq
   try {
     res.json(services.skipTranscription(v.id, req.uid!));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao pular transcrição" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "could not skip transcription" });
   }
 });
 
@@ -386,7 +386,7 @@ app.put("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res
   if (replacements && replacements.length > 0) {
     const existing = db.transcripts.get(v.id);
     if (!existing || existing.segments.length === 0) {
-      res.status(400).json({ detail: "transcrição vazia; não há palavras para substituir" });
+      res.status(400).json({ detail: "transcript is empty; no words to replace" });
       return;
     }
     const patched = services.patchTranscriptSegments(existing, replacements);
@@ -425,7 +425,7 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
       warning: out.warning,
     });
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao gerar cortes" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "error generating clips" });
   }
 });
 
@@ -435,14 +435,14 @@ app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
-// ---------- cortes e renders ----------
+// ---------- clips and renders ----------
 
 app.patch("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
   const c = ownClip(String(req.params.clipId), req.uid!);
   try {
     res.json(services.updateClip(c, (req.body || {}) as Record<string, unknown>));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao salvar corte" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "error saving clip" });
   }
 });
 
@@ -457,7 +457,7 @@ app.post("/api/clips/:clipId/render", currentUser, (req: AuthedRequest, res) => 
   try {
     res.json(services.startRender(c.id, req.uid!, req.body || {}));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "erro ao renderizar" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "error rendering clip" });
   }
 });
 
@@ -490,11 +490,11 @@ app.get("/api/renders", currentUser, (req: AuthedRequest, res) => {
 app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) => {
   const r = ownRender(String(req.params.renderId), req.uid!);
   if (r.status !== "completed" || !r.path || !fs.existsSync(r.path)) {
-    res.status(404).json({ detail: "render ainda não está pronto" });
+    res.status(404).json({ detail: "render is not ready yet" });
     return;
   }
   const c = db.clips.get(r.clip_id);
-  const name = ((c?.title || "corte").replace(/\//g, "-").slice(0, 60)) + ".mp4";
+  const name = ((c?.title || "clip").replace(/\//g, "-").slice(0, 60)) + ".mp4";
   if (req.query.download === "true") {
     res.download(path.resolve(r.path), name);
     return;
@@ -511,14 +511,14 @@ app.delete("/api/renders/:renderId", currentUser, (req: AuthedRequest, res) => {
 app.get("/api/jobs/:jobId", currentUser, (req: AuthedRequest, res) => {
   const j = db.jobs.get(String(req.params.jobId));
   if (!j || j.user_id !== req.uid) {
-    res.status(404).json({ detail: "tarefa não encontrada" });
+    res.status(404).json({ detail: "job not found" });
     return;
   }
   const snap = services.getJobSnapshot(j.id, req.uid!, auth.getRequestOrigin(req));
   res.json({ ...j, ...snap });
 });
 
-// ---------- contas e agendamento ----------
+// ---------- accounts and scheduling ----------
 
 app.get("/api/providers", (_req, res) => {
   res.json(describeProviders());
@@ -542,14 +542,14 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
   const { provider, network, label, credentials } = req.body || {};
   const p = getProvider(String(provider || ""));
   if (!p) {
-    res.status(400).json({ detail: "provedor desconhecido" });
+    res.status(400).json({ detail: "unknown provider" });
     return;
   }
   const credsObj = (credentials && typeof credentials === "object" ? { ...credentials } : {}) as Record<string, string>;
   try {
     p.validateCredentials(credsObj);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "credenciais inválidas" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid credentials" });
     return;
   }
 
@@ -563,7 +563,7 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
       resolvedNetwork = [...new Set(synced.channels.map((c) => c.identifier))].join(", ");
     } catch (err) {
       res.status(400).json({
-        detail: err instanceof Error ? err.message : "não foi possível sincronizar os canais do Postso",
+        detail: err instanceof Error ? err.message : "could not sync Postso channels",
       });
       return;
     }
@@ -587,11 +587,11 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
 app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest, res) => {
   const acc = db.accounts.get(String(req.params.accountId));
   if (!acc || acc.user_id !== req.uid) {
-    res.status(404).json({ detail: "conta não encontrada" });
+    res.status(404).json({ detail: "account not found" });
     return;
   }
   if (acc.provider !== "postiz") {
-    res.status(400).json({ detail: "sincronização disponível apenas para Postso / Postiz" });
+    res.status(400).json({ detail: "sync is only available for Postso / Postiz" });
     return;
   }
   try {
@@ -605,7 +605,7 @@ app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest
     res.json({ ok: true, channels: synced.channels });
   } catch (err) {
     res.status(400).json({
-      detail: err instanceof Error ? err.message : "falha ao sincronizar canais do Postso",
+      detail: err instanceof Error ? err.message : "failed to sync Postso channels",
     });
   }
 });
@@ -623,12 +623,12 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
   const { render_id, account_id, title, description, scheduled_at, channel_ids } = req.body || {};
   const r = ownRender(String(render_id || ""), req.uid!);
   if (r.status !== "completed") {
-    res.status(400).json({ detail: "renderize o corte antes de agendar" });
+    res.status(400).json({ detail: "render the clip before scheduling" });
     return;
   }
   const acc = db.accounts.get(String(account_id || ""));
   if (!acc || acc.user_id !== req.uid) {
-    res.status(404).json({ detail: "conta não encontrada" });
+    res.status(404).json({ detail: "account not found" });
     return;
   }
 
@@ -640,7 +640,7 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
       ? acc.channels.filter((c) => reqIds.includes(c.id))
       : acc.channels;
     if (matched.length === 0) {
-      res.status(400).json({ detail: "selecione ao menos um canal do Postso" });
+      res.status(400).json({ detail: "select at least one Postso channel" });
       return;
     }
     selectedChannels = matched.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
@@ -712,7 +712,7 @@ app.put("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
     const info = saveUserCookies(req.uid!, raw);
     res.json(info);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "cookies inválidos" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid cookies" });
   }
 });
 
@@ -730,7 +730,7 @@ app.put("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
     const info = saveUserAiConfig(req.uid!, req.body || {});
     res.json(info);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "configuração de IA inválida" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid AI configuration" });
   }
 });
 
@@ -739,7 +739,7 @@ app.post("/api/settings/ai/test", currentUser, async (req: AuthedRequest, res) =
     const result = await testUserAiConfig(req.uid!, req.body || {});
     res.json(result);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "falha ao testar API de IA" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "failed to test AI API" });
   }
 });
 
@@ -759,7 +759,7 @@ app.get("/api/settings/mcp", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/settings/mcp/tokens", currentUser, (req: AuthedRequest, res) => {
-  const label = String(req.body?.label || "Cliente MCP");
+  const label = String(req.body?.label || "MCP Client");
   res.json(createMcpToken(req.uid!, label));
 });
 
@@ -780,7 +780,7 @@ app.get("/api/oauth/inspect", currentUser, (req: AuthedRequest, res) => {
     const info = validateAuthorizeRequest(req.query as Record<string, unknown>);
     res.json({ ok: true, ...info });
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "parâmetros OAuth inválidos" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid OAuth parameters" });
   }
 });
 
@@ -789,7 +789,7 @@ app.post("/api/oauth/approve", currentUser, (req: AuthedRequest, res) => {
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     res.json(approveOAuthAuthorization(req.uid!, body));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "falha ao autorizar OAuth" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "OAuth authorization failed" });
   }
 });
 
@@ -798,7 +798,7 @@ app.post("/api/oauth/deny", currentUser, (req: AuthedRequest, res) => {
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     res.json(denyOAuthAuthorization(body));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "redirect_uri inválido" });
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid redirect_uri" });
   }
 });
 
@@ -807,7 +807,7 @@ mountMcpRoutes(app);
 
 // Error handler for helper throws (e.g. ownVideo/ownClip 404)
 app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
-  res.status(err.status || 500).json({ detail: err.message || "erro interno" });
+  res.status(err.status || 500).json({ detail: err.message || "internal error" });
 });
 
 // Static frontend

@@ -30,7 +30,7 @@ export function createMcpToken(userId: number, label: string): {
   db.mcpTokens.set(id, {
     id,
     user_id: userId,
-    label: label.trim().slice(0, 60) || "Cliente MCP",
+    label: label.trim().slice(0, 60) || "MCP Client",
     prefix,
     token_hash: sha256(raw),
     last_used_at: null,
@@ -53,13 +53,113 @@ export function listMcpTokens(userId: number) {
     }));
 }
 
+const sessionAliases = new Map<string, string>();
+
+function normalizeMcpClientKey(
+  userId: number,
+  tokenId: string | null,
+  tokenLabel: string,
+  clientName: string
+): string {
+  const tokPart = tokenId || `label:${String(tokenLabel || "Web Session").trim().toLowerCase()}`;
+  const cliPart = String(clientName || "MCP Client").trim().toLowerCase();
+  return `${userId}::${tokPart}::${cliPart}`;
+}
+
+function purgeSessionState(sessionId: string): void {
+  db.mcpSessions.delete(sessionId);
+  sessionToolsHash.delete(sessionId);
+  for (const [alias, target] of sessionAliases.entries()) {
+    if (alias === sessionId || target === sessionId) {
+      sessionAliases.delete(alias);
+    }
+  }
+  for (const [streamId, entry] of sseStreams.entries()) {
+    if (entry.sessionId === sessionId) {
+      try {
+        entry.res.end();
+      } catch {
+        // ignore closed stream
+      }
+      sseStreams.delete(streamId);
+    }
+  }
+}
+
+function resolveSessionId(rawSid: string): string {
+  let cur = rawSid;
+  for (let i = 0; i < 6; i++) {
+    const next = sessionAliases.get(cur);
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function aliasSessionId(oldSid: string, newSid: string): void {
+  if (!oldSid || !newSid || oldSid === newSid) return;
+  sessionAliases.set(oldSid, newSid);
+  for (const [k, v] of sessionAliases.entries()) {
+    if (v === oldSid) sessionAliases.set(k, newSid);
+  }
+  for (const entry of sseStreams.values()) {
+    if (entry.sessionId === oldSid) {
+      entry.sessionId = newSid;
+    }
+  }
+  sessionToolsHash.delete(oldSid);
+}
+
+function cleanupUserMcpSessions(userId?: number): boolean {
+  let changed = false;
+
+  // 1) Remove orphaned sessions tied to deleted/rotated tokens
+  for (const [sid, sess] of [...db.mcpSessions.entries()]) {
+    if (userId !== undefined && sess.user_id !== userId) continue;
+    if (sess.token_id && sess.token_id !== "env" && !db.mcpTokens.has(sess.token_id)) {
+      purgeSessionState(sid);
+      changed = true;
+    }
+  }
+
+  // 2) Deduplicate sessions by (user_id, token_id/label, client_name), keeping newest last_seen
+  const grouped = new Map<string, McpSession[]>();
+  for (const sess of db.mcpSessions.values()) {
+    if (userId !== undefined && sess.user_id !== userId) continue;
+    const key = normalizeMcpClientKey(sess.user_id, sess.token_id, sess.token_label, sess.client_name);
+    const list = grouped.get(key) || [];
+    list.push(sess);
+    grouped.set(key, list);
+  }
+  for (const list of grouped.values()) {
+    if (list.length <= 1) continue;
+    list.sort((a, b) => b.last_seen - a.last_seen || b.connected_at - a.connected_at);
+    const keeper = list[0];
+    const earliestConnected = Math.min(...list.map((s) => s.connected_at || keeper.connected_at));
+    keeper.connected_at = earliestConnected;
+    for (let i = 1; i < list.length; i++) {
+      const dup = list[i];
+      db.mcpSessions.delete(dup.id);
+      aliasSessionId(dup.id, keeper.id);
+      changed = true;
+    }
+  }
+
+  if (sessionAliases.size > 1000) {
+    const excess = [...sessionAliases.keys()].slice(0, sessionAliases.size - 1000);
+    for (const k of excess) sessionAliases.delete(k);
+  }
+
+  return changed;
+}
+
 export function revokeMcpToken(userId: number, tokenId: string): boolean {
   const tok = db.mcpTokens.get(tokenId);
   if (!tok || tok.user_id !== userId) return false;
   db.mcpTokens.delete(tokenId);
-  for (const [sid, sess] of db.mcpSessions.entries()) {
+  for (const [sid, sess] of [...db.mcpSessions.entries()]) {
     if (sess.user_id === userId && sess.token_id === tokenId) {
-      db.mcpSessions.delete(sid);
+      purgeSessionState(sid);
     }
   }
   for (const [rid, rt] of db.oauthRefreshTokens.entries()) {
@@ -72,15 +172,20 @@ export function revokeMcpToken(userId: number, tokenId: string): boolean {
 }
 
 export function listMcpSessions(userId: number): McpSession[] {
+  if (cleanupUserMcpSessions(userId)) {
+    saveStore();
+  }
   return [...db.mcpSessions.values()]
     .filter((s) => s.user_id === userId)
     .sort((a, b) => b.last_seen - a.last_seen);
 }
 
 export function disconnectMcpSession(userId: number, sessionId: string): boolean {
-  const sess = db.mcpSessions.get(sessionId);
+  const resolved = resolveSessionId(sessionId);
+  const sess = db.mcpSessions.get(resolved) || db.mcpSessions.get(sessionId);
   if (!sess || sess.user_id !== userId) return false;
-  db.mcpSessions.delete(sessionId);
+  purgeSessionState(sess.id);
+  if (resolved !== sessionId) purgeSessionState(sessionId);
   saveStore();
   return true;
 }
@@ -121,7 +226,7 @@ function authenticateMcpRequest(req: Request): McpAuthContext | null {
 
   const sessionUid = auth.readToken(raw);
   if (sessionUid !== null) {
-    return { userId: sessionUid, tokenId: null, tokenLabel: "Sessão Web" };
+    return { userId: sessionUid, tokenId: null, tokenLabel: "Web Session" };
   }
 
   return null;
@@ -173,7 +278,7 @@ function resolveUserTaskRecord(uid: number, taskId: string, reqOrigin?: string):
   pruneExpiredTasks();
   const existing = mcpTasks.get(taskId);
   if (existing) {
-    if (existing.userId !== uid) throw new Error("tarefa não encontrada");
+    if (existing.userId !== uid) throw new Error("task not found");
     if (reqOrigin) existing.reqOrigin = reqOrigin;
     return existing;
   }
@@ -200,7 +305,7 @@ function resolveUserTaskRecord(uid: number, taskId: string, reqOrigin?: string):
       cancelled: false,
     };
   }
-  throw new Error("tarefa MCP não encontrada");
+  throw new Error("MCP task not found");
 }
 
 function inspectMcpTaskState(rec: McpTaskRecord): {
@@ -222,7 +327,7 @@ function inspectMcpTaskState(rec: McpTaskRecord): {
       task: {
         taskId: rec.taskId,
         status: "cancelled",
-        statusMessage: "tarefa cancelada pelo cliente",
+        statusMessage: "task cancelled by client",
         createdAt: rec.createdAt,
         lastUpdatedAt: rec.lastUpdatedAt,
         ttl: rec.ttl,
@@ -254,7 +359,7 @@ function inspectMcpTaskState(rec: McpTaskRecord): {
       task: {
         taskId: rec.taskId,
         status: "completed",
-        statusMessage: "concluído (100%)",
+        statusMessage: "completed (100%)",
         createdAt: rec.createdAt,
         lastUpdatedAt: rec.lastUpdatedAt,
         ttl: rec.ttl,
@@ -273,8 +378,8 @@ function inspectMcpTaskState(rec: McpTaskRecord): {
     const status: McpTaskStatus = failed ? "failed" : completed ? "completed" : "working";
     const progress = Number(snap.progress ?? (completed ? 100 : 10));
     const eta = typeof snap.estimated_remaining_seconds === "number" ? snap.estimated_remaining_seconds : null;
-    const msgBase = String(snap.error || snap.message || (status === "completed" ? "concluído" : "processando"));
-    const etaSuffix = !completed && eta && eta > 0 ? ` · ~${eta}s restantes` : "";
+    const msgBase = String(snap.error || snap.message || (status === "completed" ? "completed" : "processing"));
+    const etaSuffix = !completed && eta && eta > 0 ? ` · ~${eta}s remaining` : "";
     rec.lastUpdatedAt = new Date((Number(snap.updated_at) || now()) * 1000).toISOString();
     return {
       task: {
@@ -296,7 +401,7 @@ function inspectMcpTaskState(rec: McpTaskRecord): {
     task: {
       taskId: rec.taskId,
       status: "failed",
-      statusMessage: "tarefa expirada ou não encontrada",
+      statusMessage: "task expired or not found",
       createdAt: rec.createdAt,
       lastUpdatedAt: rec.lastUpdatedAt,
       ttl: rec.ttl,
@@ -311,7 +416,7 @@ const MCP_TOOLS = [
   {
     name: "list_drafts",
     description:
-      "Lista os vídeos salvos como rascunho (save_as_draft). Inclui os que ainda estão sendo baixados/transcritos (campo status; só use ready_for_clips=true para gerar ou salvar cortes), com configurações de duração, foco e estilo.",
+      "Lists videos saved as drafts (selection='manual' / save_as_draft). Includes videos still downloading or transcribing (check status; only videos with ready_for_clips=true can accept saved/generated clips), along with duration, focus, and style settings.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -322,18 +427,18 @@ const MCP_TOOLS = [
   {
     name: "list_videos",
     description:
-      "Lista os vídeos do workspace. Por padrão oculta vídeos com status 'failed' (passe status='failed' ou include_failed=true para vê-los).",
+      "Lists workspace videos. Hides 'failed' videos by default (pass status='failed' or include_failed=true to include them).",
     inputSchema: {
       type: "object",
       properties: {
         status: {
           type: "string",
           enum: ["queued", "downloading", "transcribing", "selecting", "draft", "ready", "failed"],
-          description: "Filtro opcional de status (queued, downloading, transcribing, selecting, draft, ready, failed).",
+          description: "Optional status filter (queued, downloading, transcribing, selecting, draft, ready, failed).",
         },
         include_failed: {
           type: "boolean",
-          description: "Se true, inclui vídeos com status 'failed' quando 'status' não é informado (padrão: false).",
+          description: "If true, includes 'failed' videos when 'status' is omitted (default: false).",
         },
       },
       additionalProperties: false,
@@ -343,15 +448,15 @@ const MCP_TOOLS = [
   {
     name: "get_video_config_and_transcript",
     description:
-      "Obtém metadados do vídeo, analysis_engine real, configurações (trim_start, trim_end, focus, min_len, max_len, mode, caption_style, show_credits, skip_transcription) e a transcrição completa com timestamps.",
+      "Fetches video metadata, active analysis_engine, settings (trim_start, trim_end, focus, min_len, max_len, mode, caption_style, show_credits, skip_transcription), and the full timestamped transcript.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo ou rascunho." },
+        video_id: { type: "string", description: "Video or draft ID." },
         sort: {
           type: "string",
           enum: ["score", "chronological"],
-          description: "Ordenação de existing_clips: 'score' (nota, padrão) ou 'chronological' (ordem no vídeo).",
+          description: "Sort order for existing_clips: 'score' (default) or 'chronological'.",
         },
       },
       required: ["video_id"],
@@ -362,38 +467,38 @@ const MCP_TOOLS = [
   {
     name: "add_video_url",
     description:
-      "Importa um link de vídeo (YouTube ou MP4 direto). Use selection='manual' (padrão seguro — salva como rascunho sem gastar IA, para escolher via MCP com save_ai_clips) ou selection='ai' para gerar cortes automaticamente. Retorna job_id e video_id; opcionalmente passe wait_seconds (1-60) ou use wait_for_video / get_job_status / MCP Tasks.",
+      "Imports a video URL (YouTube or direct MP4). Use selection='manual' (safe default — saves as draft without calling AI so you can curate clips via save_ai_clips) or selection='ai' to automatically select clips after transcription. Returns job_id and video_id; optionally pass wait_seconds (1-60) or monitor via wait_for_video / get_job_status / MCP Tasks.",
     inputSchema: {
       type: "object",
       properties: {
-        url: { type: "string", description: "URL http(s) do vídeo." },
+        url: { type: "string", description: "Video http(s) URL." },
         selection: {
           type: "string",
           enum: ["manual", "ai"],
-          description: "Modo de escolha dos cortes: 'manual' (padrão seguro: salva rascunho para MCP sem chamar IA) ou 'ai' (dispara seleção automática após transcrever).",
+          description: "Clip selection mode: 'manual' (safe default: saves draft for MCP without calling AI) or 'ai' (triggers automatic clip selection after transcription).",
         },
         save_as_draft: {
           type: "boolean",
-          description: "Parâmetro legado (prefira 'selection'): true equivale a selection='manual' (padrão) e false a selection='ai'.",
+          description: "Legacy parameter (prefer 'selection'): true equals selection='manual' (default) and false equals selection='ai'.",
         },
-        skip_transcription: { type: "boolean", description: "Se true, pula a transcrição de áudio (ideal para vídeos sem fala)." },
+        skip_transcription: { type: "boolean", description: "If true, skips audio transcription (ideal for speech-free videos)." },
         focus: { type: "string", enum: ["viral", "humor", "podcast", "dicas", "polemicas", "custom"] },
         custom_prompt: { type: "string" },
-        min_len: { type: "number", description: "Duração mínima de cada corte em segundos (5 a 600; precisa ser <= max_len)." },
-        max_len: { type: "number", description: "Duração máxima de cada corte em segundos (5 a 600; precisa ser >= min_len)." },
-        max_clips: { type: "number", description: "Quantidade máxima de clipes (inteiro de 1 a 20)." },
+        min_len: { type: "number", description: "Minimum clip duration in seconds (5 to 600; must be <= max_len)." },
+        max_len: { type: "number", description: "Maximum clip duration in seconds (5 to 600; must be >= min_len)." },
+        max_clips: { type: "number", description: "Maximum number of clips (integer 1 to 20)." },
         mode: { type: "string", enum: ["fill", "blur"] },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
         caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
         uppercase: { type: "boolean" },
-        show_title: { type: "boolean", description: "Exibir o título do clipe queimado no vídeo." },
-        title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título no vídeo." },
-        title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (vídeo todo) ou start (apenas no começo)." },
-        title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa de fundo horizontal (ponta a ponta) atrás do título: none, dark ou accent." },
-        show_credits: { type: "boolean", description: "Exibir créditos discretos no rodapé do vídeo." },
-        credits_text: { type: "string", description: "Texto customizado dos créditos (opcional; padrão usa o autor do vídeo)." },
-        wait_seconds: { type: "number", description: "Opcional (0 a 60s): se > 0, aguarda na própria chamada até concluir ou atingir esse limite (padrão: 0)." },
+        show_title: { type: "boolean", description: "Burn the clip title onto the rendered video." },
+        title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Vertical position of the burned-in title." },
+        title_duration: { type: "string", enum: ["always", "start"], description: "Title visibility duration: always (full clip) or start (intro only)." },
+        title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Edge-to-edge horizontal banner behind the title: none, dark, or accent." },
+        show_credits: { type: "boolean", description: "Display subtle attribution credits in the bottom footer of the video." },
+        credits_text: { type: "string", description: "Custom credits text (optional; defaults to video author)." },
+        wait_seconds: { type: "number", description: "Optional (0 to 60s): if > 0, waits inline until completion or timeout (default: 0)." },
       },
       required: ["url"],
       additionalProperties: false,
@@ -402,7 +507,7 @@ const MCP_TOOLS = [
   },
   {
     name: "delete_video",
-    description: "Exclui um vídeo/rascunho e todos os seus cortes, renders e arquivos no servidor.",
+    description: "Deletes a video/draft along with all of its clips, renders, and server files.",
     inputSchema: {
       type: "object",
       properties: {
@@ -415,19 +520,19 @@ const MCP_TOOLS = [
   {
     name: "save_ai_clips",
     description:
-      "Salva os cortes escolhidos diretamente pela IA conectada ao MCP em um vídeo/rascunho e altera o status do projeto para 'ready'. Valida os tempos dentro de 0..duração e devolve 'warnings' se algum corte ficar fora de min_len/max_len. ATENÇÃO: por padrão SUBSTITUI todos os cortes existentes do vídeo; use append=true para manter os atuais. Use sort='chronological' para devolver na ordem do vídeo.",
+      "Saves clips selected via MCP to a video/draft and sets project status to 'ready'. Validates timestamps within 0..duration and returns 'warnings' if any clip falls outside min_len/max_len. NOTE: by default REPLACES all existing clips on the video; pass append=true to keep existing clips. Use sort='chronological' to return clips in timeline order.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo/rascunho." },
+        video_id: { type: "string", description: "Video/draft ID." },
         append: {
           type: "boolean",
-          description: "Se true, adiciona aos cortes existentes em vez de substituí-los (padrão: false).",
+          description: "If true, appends to existing clips instead of replacing them (default: false).",
         },
         sort: {
           type: "string",
           enum: ["score", "chronological"],
-          description: "Ordem dos clipes retornados: 'score' (nota, padrão) ou 'chronological' (ordem cronológica).",
+          description: "Order of returned clips: 'score' (default) or 'chronological'.",
         },
         clips: {
           type: "array",
@@ -435,13 +540,13 @@ const MCP_TOOLS = [
           items: {
             type: "object",
             properties: {
-              start: { type: "number", description: "Início em segundos." },
-              end: { type: "number", description: "Fim em segundos." },
-              title: { type: "string", description: "Título curto do corte." },
-              description: { type: "string", description: "Descrição/legenda do post." },
+              start: { type: "number", description: "Start time in seconds." },
+              end: { type: "number", description: "End time in seconds." },
+              title: { type: "string", description: "Short clip title." },
+              description: { type: "string", description: "Post caption/description." },
               hashtags: { type: "array", items: { type: "string" } },
-              score: { type: "number", description: "Nota de 1 a 10." },
-              reason: { type: "string", description: "Justificativa editorial." },
+              score: { type: "number", description: "Score from 1 to 10." },
+              reason: { type: "string", description: "Editorial rationale." },
             },
             required: ["start", "end", "title"],
             additionalProperties: false,
@@ -456,11 +561,11 @@ const MCP_TOOLS = [
   {
     name: "generate_clips_with_ai",
     description:
-      "Dispara a geração automática de cortes para um vídeo/rascunho a partir da transcrição existente, usando a IA configurada no servidor ou, se não existir/falhar, o motor heurístico local. Substitui os cortes atuais.",
+      "Runs automatic clip selection from the existing transcript using the server-configured AI provider or falling back to the local heuristic engine. Replaces existing clips.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo ou rascunho." },
+        video_id: { type: "string", description: "Video or draft ID." },
         focus: { type: "string", enum: ["viral", "humor", "podcast", "dicas", "polemicas", "custom"] },
         custom_prompt: { type: "string" },
         min_len: { type: "number" },
@@ -476,14 +581,14 @@ const MCP_TOOLS = [
   {
     name: "transcribe_video",
     description:
-      "Refaz a transcrição do áudio de um vídeo já baixado usando faster-whisper (local, com tempo por palavra). Roda em segundo plano retornando job_id — acompanhe por wait_for_job, wait_for_video ou get_job_status.",
+      "Re-runs local audio transcription with faster-whisper (with word-level timestamps). Runs in background returning job_id — track via wait_for_job, wait_for_video, or get_job_status.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo ou rascunho." },
+        video_id: { type: "string", description: "Video or draft ID." },
         language: {
           type: "string",
-          description: "Idioma do áudio: 'auto' (padrão, detecta sozinho) ou um código como pt, en, es.",
+          description: "Audio language: 'auto' (default, auto-detect) or a language code such as en, pt, es.",
         },
       },
       required: ["video_id"],
@@ -494,11 +599,11 @@ const MCP_TOOLS = [
   {
     name: "skip_transcription",
     description:
-      "Pula imediatamente a transcrição de áudio em andamento (Whisper) ou marca o vídeo para não transcrever (vídeos sem fala), liberando o fluxo para concluir ou salvar cortes.",
+      "Immediately cancels an in-progress Whisper transcription or marks the video to skip transcription (for speech-free videos) so workflow can proceed.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo em processamento ou fila." },
+        video_id: { type: "string", description: "Queued or processing video ID." },
       },
       required: ["video_id"],
       additionalProperties: false,
@@ -507,19 +612,19 @@ const MCP_TOOLS = [
   {
     name: "update_transcript",
     description:
-      "Corrige palavras erradas do Whisper (ex.: 'Keek' -> 'Heat') preservando os timestamps exatos por palavra para as legendas queimadas, ou substitui o texto completo da transcrição.",
+      "Fixes misheard Whisper words (e.g., 'Keek' -> 'Heat') while preserving exact word-level timestamps for burned-in captions, or replaces the full transcript text.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo." },
+        video_id: { type: "string", description: "Video ID." },
         replacements: {
           type: "array",
-          description: "Lista de substituições (case-insensitive) preservando tempos exatos do Whisper.",
+          description: "List of case-insensitive find/replace rules preserving exact Whisper timestamps.",
           items: {
             type: "object",
             properties: {
-              find: { type: "string", description: "Palavra ou expressão errada (ex.: 'Keek', 'his assist')." },
-              replace: { type: "string", description: "Forma correta (ex.: 'Heat', 'physicists')." },
+              find: { type: "string", description: "Incorrect word or phrase (e.g., 'Keek', 'his assist')." },
+              replace: { type: "string", description: "Corrected word or phrase (e.g., 'Heat', 'physicists')." },
             },
             required: ["find", "replace"],
             additionalProperties: false,
@@ -527,7 +632,7 @@ const MCP_TOOLS = [
         },
         text: {
           type: "string",
-          description: "Texto completo substituto (opcional; usado apenas quando 'replacements' não é enviado).",
+          description: "Full replacement transcript text (optional; used only when 'replacements' is omitted).",
         },
       },
       required: ["video_id"],
@@ -536,7 +641,7 @@ const MCP_TOOLS = [
   },
   {
     name: "list_clips",
-    description: "Lista os cortes gerados/salvos de um vídeo, ordenados por nota ou em ordem cronológica.",
+    description: "Lists clips for a video, sorted by score or chronologically.",
     inputSchema: {
       type: "object",
       properties: {
@@ -544,7 +649,7 @@ const MCP_TOOLS = [
         sort: {
           type: "string",
           enum: ["score", "chronological"],
-          description: "Ordenação: 'score' (nota, padrão) ou 'chronological' (início no vídeo).",
+          description: "Sort order: 'score' (default) or 'chronological'.",
         },
       },
       required: ["video_id"],
@@ -554,7 +659,7 @@ const MCP_TOOLS = [
   },
   {
     name: "update_clip",
-    description: "Edita início, fim, título, descrição, hashtags e configurações individuais de render/legenda/título/créditos de um corte.",
+    description: "Updates start/end timestamps, title, description, hashtags, and per-clip render/caption/title/credits settings.",
     inputSchema: {
       type: "object",
       properties: {
@@ -583,11 +688,11 @@ const MCP_TOOLS = [
   },
   {
     name: "delete_clip",
-    description: "Exclui um único corte e seus renders associados sem apagar o vídeo nem os demais cortes.",
+    description: "Deletes a single clip and its renders without deleting the parent video or other clips.",
     inputSchema: {
       type: "object",
       properties: {
-        clip_id: { type: "string", description: "ID do corte a excluir." },
+        clip_id: { type: "string", description: "ID of the clip to delete." },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -596,24 +701,24 @@ const MCP_TOOLS = [
   {
     name: "render_clip",
     description:
-      "Renderiza um corte em MP4 vertical 9:16 (1080x1920) com legendas/título/créditos queimados via FFmpeg. Passe wait_seconds (ex.: 45) se quiser aguardar na própria chamada e já receber public_url quando concluir, ou acompanhe via wait_for_job / get_job_status / MCP Tasks.",
+      "Renders a clip as a 9:16 vertical MP4 (1080x1920) with FFmpeg-burned captions, title, and credits. Pass wait_seconds (e.g. 45) to wait inline and receive public_url immediately on completion, or monitor via wait_for_job / get_job_status / MCP Tasks.",
     inputSchema: {
       type: "object",
       properties: {
         clip_id: { type: "string" },
         mode: { type: "string", enum: ["fill", "blur"] },
-        crop_x: { type: "number", description: "Posição horizontal 0.0 (esquerda) a 1.0 (direita)." },
+        crop_x: { type: "number", description: "Horizontal crop alignment from 0.0 (left) to 1.0 (right)." },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
-        caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"], description: "Tamanho da legenda: sm, md, lg ou xl." },
+        caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"], description: "Caption size: sm, md, lg, or xl." },
         uppercase: { type: "boolean" },
-        show_title: { type: "boolean", description: "Exibir o título do clipe queimado no vídeo." },
-        title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Posição do título: top, center ou bottom." },
-        title_duration: { type: "string", enum: ["always", "start"], description: "Duração do título: always (sempre) ou start (só no começo)." },
-        title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Faixa horizontal de fundo do título (ponta a ponta): none, dark ou accent." },
-        show_credits: { type: "boolean", description: "Exibir créditos discretos no rodapé do vídeo." },
-        credits_text: { type: "string", description: "Texto dos créditos (opcional; padrão usa o autor do vídeo)." },
-        wait_seconds: { type: "number", description: "Opcional (0 a 60s): aguarda na própria chamada o render finalizar para devolver o resultado pronto (padrão: 0)." },
+        show_title: { type: "boolean", description: "Burn the clip title onto the video." },
+        title_position: { type: "string", enum: ["top", "center", "bottom"], description: "Title vertical placement: top, center, or bottom." },
+        title_duration: { type: "string", enum: ["always", "start"], description: "Title duration: always (entire clip) or start (opening only)." },
+        title_background: { type: "string", enum: ["none", "dark", "accent"], description: "Edge-to-edge horizontal title background bar: none, dark, or accent." },
+        show_credits: { type: "boolean", description: "Display subtle credits in the bottom footer." },
+        credits_text: { type: "string", description: "Custom credits text (optional; defaults to video author)." },
+        wait_seconds: { type: "number", description: "Optional (0 to 60s): waits inline for render completion and returns the final result (default: 0)." },
       },
       required: ["clip_id"],
       additionalProperties: false,
@@ -624,11 +729,11 @@ const MCP_TOOLS = [
   {
     name: "get_job_status",
     description:
-      "Consulta o status, progresso (0 a 100) e estimativa de tempo restante (estimated_remaining_seconds) de qualquer job_id (retornado por add_video_url, transcribe_video ou render_clip).",
+      "Returns the status, progress (0 to 100), and estimated_remaining_seconds for any job_id (returned by add_video_url, transcribe_video, or render_clip).",
     inputSchema: {
       type: "object",
       properties: {
-        job_id: { type: "string", description: "ID do job retornado por add_video_url, transcribe_video ou render_clip." },
+        job_id: { type: "string", description: "Job ID returned by add_video_url, transcribe_video, or render_clip." },
       },
       required: ["job_id"],
       additionalProperties: false,
@@ -638,16 +743,16 @@ const MCP_TOOLS = [
   {
     name: "wait_for_video",
     description:
-      "Long-poll eficiente (sem sleep): aguarda no servidor até o vídeo mudar de estado ou concluir (ready/draft/failed), ou até timeout_seconds (1 a 60s, padrão 45s). Retorna status, progress (0-100) e estimated_remaining_seconds.",
+      "Efficient server-side long-poll (no sleep needed): waits until the video changes state or finishes (ready/draft/failed), or until timeout_seconds (1 to 60s, default 45s). Returns status, progress (0-100), and estimated_remaining_seconds.",
     inputSchema: {
       type: "object",
       properties: {
-        video_id: { type: "string", description: "ID do vídeo em processamento." },
-        timeout_seconds: { type: "number", description: "Tempo máximo de espera nesta chamada (1 a 60s, padrão 45s)." },
+        video_id: { type: "string", description: "Processing video ID." },
+        timeout_seconds: { type: "number", description: "Maximum wait time for this call in seconds (1 to 60s, default 45s)." },
         wait_until: {
           type: "string",
           enum: ["terminal", "stage_change"],
-          description: "'terminal' (padrão: aguarda ficar ready/draft/failed) ou 'stage_change' (retorna assim que avançar de etapa).",
+          description: "'terminal' (default: wait for ready/draft/failed) or 'stage_change' (return as soon as status advances).",
         },
       },
       required: ["video_id"],
@@ -658,12 +763,12 @@ const MCP_TOOLS = [
   {
     name: "wait_for_job",
     description:
-      "Long-poll eficiente (sem sleep) para qualquer job_id (especialmente render_clip ou transcribe_video): aguarda no servidor até concluir (done/failed) ou atingir timeout_seconds (1 a 60s, padrão 45s). Inclui progress (0-100), ETA e public_url quando pronto.",
+      "Efficient server-side long-poll (no sleep needed) for any job_id (especially render_clip or transcribe_video): waits until done/failed or timeout_seconds (1 to 60s, default 45s). Includes progress (0-100), ETA, and public_url when ready.",
     inputSchema: {
       type: "object",
       properties: {
-        job_id: { type: "string", description: "ID do job." },
-        timeout_seconds: { type: "number", description: "Tempo máximo de espera nesta chamada (1 a 60s, padrão 45s)." },
+        job_id: { type: "string", description: "Job ID." },
+        timeout_seconds: { type: "number", description: "Maximum wait time for this call in seconds (1 to 60s, default 45s)." },
       },
       required: ["job_id"],
       additionalProperties: false,
@@ -673,7 +778,7 @@ const MCP_TOOLS = [
   {
     name: "get_render_status",
     description:
-      "Consulta o status, progress (0 a 100), estimativa de tempo restante e metadados de um render MP4. Quando concluído e o servidor está em HTTPS, inclui public_url assinada imediatamente.",
+      "Returns the status, progress (0 to 100), estimated remaining time, and metadata for an MP4 render. Includes a signed public_url when completed on HTTPS.",
     inputSchema: {
       type: "object",
       properties: {
@@ -686,7 +791,7 @@ const MCP_TOOLS = [
   },
   {
     name: "list_renders",
-    description: "Lista os vídeos renderizados em Exportados (opcionalmente filtrando por video_id ou clip_id).",
+    description: "Lists rendered MP4 files in Exports (optionally filtered by video_id or clip_id).",
     inputSchema: {
       type: "object",
       properties: {
@@ -699,7 +804,7 @@ const MCP_TOOLS = [
   },
   {
     name: "delete_render",
-    description: "Exclui um vídeo renderizado (MP4 e registro em Exportados).",
+    description: "Deletes a rendered video (MP4 file and Exports record).",
     inputSchema: {
       type: "object",
       properties: {
@@ -711,7 +816,7 @@ const MCP_TOOLS = [
   },
   {
     name: "list_accounts",
-    description: "Lista contas de redes sociais e webhooks conectadas pelo usuário.",
+    description: "Lists connected social accounts and webhooks.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -721,7 +826,7 @@ const MCP_TOOLS = [
   {
     name: "schedule_post",
     description:
-      "Publica imediatamente ou agenda um corte renderizado em uma conta conectada. Agendamentos futuros ficam na fila da Agenda do Cutso (status 'scheduled', result null) e são enviados ao provedor/Postso somente no horário programado.",
+      "Publishes immediately or schedules a rendered clip to a connected account. Future scheduled posts stay in Cutso's Schedule queue (status 'scheduled', result null) and are sent to the provider/Postiz only at the scheduled time.",
     inputSchema: {
       type: "object",
       properties: {
@@ -731,12 +836,12 @@ const MCP_TOOLS = [
         description: { type: "string" },
         scheduled_at: {
           type: "number",
-          description: "Timestamp Unix em segundos (opcional; omite para publicar agora. Se futuro, o Cutso mantém na Agenda até a hora marcada e só então envia ao Postso/rede).",
+          description: "Unix timestamp in seconds (optional; omit to publish now. If in the future, Cutso queues it until the scheduled time).",
         },
         channel_ids: {
           type: "array",
           items: { type: "string" },
-          description: "Opcional para contas Postso: IDs dos canais onde publicar (omite para todos).",
+          description: "Optional for Postiz/Postso accounts: target channel IDs (defaults to all channels).",
         },
       },
       required: ["render_id", "account_id", "title"],
@@ -745,7 +850,7 @@ const MCP_TOOLS = [
   },
   {
     name: "list_posts",
-    description: "Lista posts agendados, publicados ou falhos da Agenda (opcionalmente filtrando por status).",
+    description: "Lists scheduled, published, failed, or cancelled posts (optionally filtered by status).",
     inputSchema: {
       type: "object",
       properties: {
@@ -758,14 +863,14 @@ const MCP_TOOLS = [
   {
     name: "delete_post",
     description:
-      "Gerencia remoção na Agenda: em posts com status 'scheduled', omitir remove=true apenas cancela (muda para status 'cancelled' mantendo histórico); passe remove=true (ou chame em post failed/cancelled) para apagar definitivamente.",
+      "Manages post deletion in Schedule: on 'scheduled' posts, omitting remove=true cancels the post (status becomes 'cancelled' keeping history); pass remove=true (or call on failed/cancelled posts) to delete permanently.",
     inputSchema: {
       type: "object",
       properties: {
         post_id: { type: "string" },
         remove: {
           type: "boolean",
-          description: "Se true, remove definitivamente mesmo se estava 'scheduled' (padrão: false — apenas cancela agendados e remove failed/cancelled).",
+          description: "If true, permanently deletes even if status was 'scheduled' (default: false — cancels scheduled posts and removes failed/cancelled ones).",
         },
       },
       required: ["post_id"],
@@ -783,19 +888,19 @@ async function executeMcpTool(
 ): Promise<Record<string, unknown>> {
   const requireOwnedVideo = (vid: string) => {
     const v = db.videos.get(vid);
-    if (!v || v.user_id !== uid) throw new Error("vídeo não encontrado");
+    if (!v || v.user_id !== uid) throw new Error("video not found");
     return v;
   };
   const requireOwnedClip = (cid: string) => {
     const c = db.clips.get(cid);
-    if (!c) throw new Error("corte não encontrado");
+    if (!c) throw new Error("clip not found");
     requireOwnedVideo(c.video_id);
     return c;
   };
 
   switch (name) {
     case "list_drafts": {
-      // Inclui rascunhos ainda em processamento, para não "sumirem" logo após add_video_url.
+      // Include drafts still processing so they remain visible right after add_video_url.
       const pending = ["queued", "downloading", "transcribing"];
       const drafts = [...db.videos.values()]
         .filter(
@@ -948,7 +1053,7 @@ async function executeMcpTool(
           timeout_seconds: waitSeconds,
           reqOrigin,
           onProgressTick: onProgressTick
-            ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "processando"))
+            ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "processing"))
             : undefined,
         });
         return {
@@ -1053,7 +1158,7 @@ async function executeMcpTool(
       if (replacements && replacements.length > 0) {
         const existing = db.transcripts.get(v.id);
         if (!existing || existing.segments.length === 0) {
-          throw new Error("o vídeo ainda não tem transcrição para corrigir por substituição");
+          throw new Error("video does not have a transcript yet for find-and-replace");
         }
         const patched = services.patchTranscriptSegments(existing, replacements);
         db.transcripts.set(v.id, patched.transcript);
@@ -1078,7 +1183,7 @@ async function executeMcpTool(
           segments_count: tr.segments.length,
         };
       }
-      throw new Error("informe 'replacements' ou 'text' para atualizar a transcrição");
+      throw new Error("provide 'replacements' or 'text' to update the transcript");
     }
 
     case "list_clips": {
@@ -1126,7 +1231,7 @@ async function executeMcpTool(
           timeout_seconds: waitSeconds,
           reqOrigin,
           onProgressTick: onProgressTick
-            ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "renderizando"))
+            ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || "rendering"))
             : undefined,
         });
         const renderObj = (waited.render && typeof waited.render === "object"
@@ -1166,7 +1271,7 @@ async function executeMcpTool(
         timeout_seconds: timeoutSec,
         wait_until: waitUntil,
         onProgressTick: onProgressTick
-          ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || snap.status || "aguardando"))
+          ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || snap.status || "waiting"))
           : undefined,
       });
     }
@@ -1178,7 +1283,7 @@ async function executeMcpTool(
         timeout_seconds: timeoutSec,
         reqOrigin,
         onProgressTick: onProgressTick
-          ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || snap.status || "aguardando"))
+          ? (snap) => onProgressTick(Number(snap.progress ?? 0), String(snap.message || snap.status || "waiting"))
           : undefined,
       });
     }
@@ -1186,7 +1291,7 @@ async function executeMcpTool(
     case "get_render_status": {
       const rid = String(args.render_id || "");
       const r = db.renders.get(rid);
-      if (!r) throw new Error("render não encontrado");
+      if (!r) throw new Error("render not found");
       const clip = requireOwnedClip(r.clip_id);
       const p = services.getRenderProgressInfo(r);
       return {
@@ -1237,7 +1342,7 @@ async function executeMcpTool(
     case "delete_render": {
       const rid = String(args.render_id || "");
       const r = db.renders.get(rid);
-      if (!r) throw new Error("render não encontrado");
+      if (!r) throw new Error("render not found");
       requireOwnedClip(r.clip_id);
       services.deleteRender(r.id);
       return { ok: true, render_id: r.id };
@@ -1260,13 +1365,13 @@ async function executeMcpTool(
 
     case "schedule_post": {
       const r = db.renders.get(String(args.render_id || ""));
-      if (!r) throw new Error("render não encontrado");
+      if (!r) throw new Error("render not found");
       requireOwnedClip(r.clip_id);
-      if (r.status !== "completed") throw new Error("renderize o corte antes de agendar");
+      if (r.status !== "completed") throw new Error("render the clip before scheduling");
       const acc = db.accounts.get(String(args.account_id || ""));
-      if (!acc || acc.user_id !== uid) throw new Error("conta não encontrada");
+      if (!acc || acc.user_id !== uid) throw new Error("account not found");
       if (args.scheduled_at !== undefined && !Number.isFinite(Number(args.scheduled_at))) {
-        throw new Error("scheduled_at precisa ser um timestamp Unix em segundos");
+        throw new Error("scheduled_at must be a Unix timestamp in seconds");
       }
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
       let selectedChannels: Array<{ id: string; identifier: string; name: string }> | undefined;
@@ -1278,7 +1383,7 @@ async function executeMcpTool(
         const matched = reqIds?.length
           ? acc.channels.filter((c) => reqIds.includes(c.id))
           : acc.channels;
-        if (matched.length === 0) throw new Error("nenhum canal válido selecionado");
+        if (matched.length === 0) throw new Error("no valid channel selected");
         selectedChannels = matched.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
         networkLabel = matched.map((c) => c.identifier).join(", ");
       }
@@ -1314,7 +1419,7 @@ async function executeMcpTool(
     case "delete_post": {
       const pid = String(args.post_id || "");
       const p = db.posts.get(pid);
-      if (!p || p.user_id !== uid) throw new Error("post não encontrado");
+      if (!p || p.user_id !== uid) throw new Error("post not found");
       if (p.status === "scheduled" && args.remove !== true) {
         p.status = "cancelled";
         saveStore();
@@ -1326,7 +1431,7 @@ async function executeMcpTool(
     }
 
     default:
-      throw new Error(`Ferramenta desconhecida: ${name}`);
+      throw new Error(`Unknown tool: ${name}`);
   }
 }
 
@@ -1360,7 +1465,7 @@ function setMcpCorsHeaders(req: Request, res: Response): void {
 
 function buildMcpAppHtml(): string {
   return `<!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1467,7 +1572,7 @@ function buildMcpAppHtml(): string {
 </style>
 </head>
 <body>
-<div id="root"><div class="empty">Aguardando dados do Cutso MCP...</div></div>
+<div id="root"><div class="empty">Waiting for Cutso MCP data...</div></div>
 <script>
 (function () {
   var root = document.getElementById("root");
@@ -1508,7 +1613,7 @@ function buildMcpAppHtml(): string {
     var desc = c.description ? '<div class="meta">' + esc(c.description) + "</div>" : "";
     var reason = c.reason ? '<div class="meta">' + esc(c.reason) + "</div>" : "";
     return '<div class="card">' +
-      '<div class="row"><div class="title">' + esc(c.title || "Corte") + '</div>' +
+      '<div class="row"><div class="title">' + esc(c.title || "Clip") + '</div>' +
       '<span class="badge">' + esc(c.score != null ? c.score + "/10" : "-") + "</span></div>" +
       '<div class="meta mono">' + fmt(c.start) + " – " + fmt(c.end) + " (" + Math.max(1, Math.round((c.end || 0) - (c.start || 0))) + "s) · ID " + esc(c.id || "") + "</div>" +
       desc + tags + reason +
@@ -1522,8 +1627,8 @@ function buildMcpAppHtml(): string {
     if (r.size) info.push((r.size / 1e6).toFixed(1) + " MB");
     var player = st === "completed" && r.public_url
       ? '<video controls playsinline preload="metadata" src="' + esc(r.public_url) + '"></video>' +
-        '<button type="button" class="btn" data-open="' + esc(r.public_url) + '">Abrir / Baixar MP4 ↗</button>'
-      : (st === "completed" ? '<div class="meta">Concluído (defina HTTPS/CUTSO_PUBLIC_URL para prévia direta)</div>' : "");
+        '<button type="button" class="btn" data-open="' + esc(r.public_url) + '">Open / Download MP4 ↗</button>'
+      : (st === "completed" ? '<div class="meta">Completed (configure HTTPS/CUTSO_PUBLIC_URL for inline preview)</div>' : "");
     var errHtml = r.error ? '<div class="meta" style="color:var(--bad)">' + esc(r.error) + "</div>" : "";
     return '<div class="card">' +
       '<div class="row"><div class="title">' + esc(r.clip_title || ("Render " + (r.id || ""))) + '</div>' +
@@ -1535,7 +1640,7 @@ function buildMcpAppHtml(): string {
 
   function renderPayload(data) {
     if (!data || typeof data !== "object") {
-      root.innerHTML = '<div class="empty">Nenhum dado estruturado disponível.</div>';
+      root.innerHTML = '<div class="empty">No structured data available.</div>';
       return;
     }
 
@@ -1550,54 +1655,54 @@ function buildMcpAppHtml(): string {
 
     if (Array.isArray(data.drafts) || Array.isArray(data.videos)) {
       var list = data.drafts || data.videos;
-      var label = data.drafts ? "Rascunhos MCP" : "Vídeos do Workspace";
-      root.innerHTML = '<div class="hdr"><span class="brand">✂ Cutso · ' + label + '</span><span class="sub">' + list.length + ' itens</span></div>' +
+      var label = data.drafts ? "MCP Drafts" : "Workspace Videos";
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Cutso · ' + label + '</span><span class="sub">' + list.length + ' items</span></div>' +
         (list.length
           ? '<div class="grid">' + list.map(function (v) {
               var st = v.status || "pending";
               var inProg = st === "queued" || st === "downloading" || st === "transcribing" || st === "selecting";
               return '<div class="card">' +
-                '<div class="row"><div class="title">' + esc(v.title || "Sem título") + '</div>' +
+                '<div class="row"><div class="title">' + esc(v.title || "Untitled") + '</div>' +
                 '<span class="badge ' + badgeCls(st) + '">' + esc(st) + '</span></div>' +
                 '<div class="meta">' + esc(v.author || "") + (v.duration ? " · " + fmt(v.duration) : "") +
-                (v.analysis_engine ? " · motor: " + esc(v.analysis_engine) : "") + '</div>' +
-                '<div class="meta mono">ID: ' + esc(v.video_id) + (v.clips_count != null ? " · " + v.clips_count + " cortes" : "") + '</div>' +
+                (v.analysis_engine ? " · engine: " + esc(v.analysis_engine) : "") + '</div>' +
+                '<div class="meta mono">ID: ' + esc(v.video_id) + (v.clips_count != null ? " · " + v.clips_count + " clips" : "") + '</div>' +
                 (inProg ? progressBarHtml(v) : "") +
               "</div>";
             }).join("") + "</div>"
-          : '<div class="empty">Nenhum item encontrado.</div>');
+          : '<div class="empty">No items found.</div>');
     } else if (data.job_id && (data.kind || data.video || data.render)) {
       var jst = data.status || "running";
       var ent = data.render ? renderRenderCard(Object.assign({ id: data.render.render_id }, data.render)) : "";
-      var vidMeta = data.video ? '<div class="meta">Vídeo: ' + esc(data.video.title || data.video.video_id) + ' (' + esc(data.video.status) + ')</div>' : "";
+      var vidMeta = data.video ? '<div class="meta">Video: ' + esc(data.video.title || data.video.video_id) + ' (' + esc(data.video.status) + ')</div>' : "";
       root.innerHTML = '<div class="hdr"><span class="brand">✂ Cutso · Job ' + esc(data.job_id) + '</span><span class="badge ' + badgeCls(data.completed && jst === "done" ? "completed" : jst) + '">' + esc(jst) + '</span></div>' +
         '<div class="card">' + progressBarHtml(data) + vidMeta + '</div>' + ent;
     } else if (data.video_id && !data.transcript && !Array.isArray(data.clips) && data.progress != null) {
-      root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Vídeo") + '</span><span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + '</span></div>' +
-        '<div class="card"><div class="meta mono">ID: ' + esc(data.video_id) + (data.clips_count != null ? " · " + data.clips_count + " cortes" : "") + '</div>' + progressBarHtml(data) + '</div>';
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Video") + '</span><span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + '</span></div>' +
+        '<div class="card"><div class="meta mono">ID: ' + esc(data.video_id) + (data.clips_count != null ? " · " + data.clips_count + " clips" : "") + '</div>' + progressBarHtml(data) + '</div>';
     } else if (data.transcript && data.video_id) {
       var segs = (data.transcript.segments || []).slice(0, 60);
       var clips = Array.isArray(data.existing_clips) ? data.existing_clips : [];
-      root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Vídeo") + '</span>' +
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Video") + '</span>' +
         '<span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + (data.analysis_engine ? " · " + esc(data.analysis_engine) : "") + '</span></div>' +
         '<div class="meta">' + esc(data.author || "") + (data.duration ? " · " + fmt(data.duration) : "") +
-        " · fonte transcrição: " + esc(data.transcript.source || "none") + " (" + (data.transcript.segments_count || 0) + " trechos)</div>" +
+        " · transcript source: " + esc(data.transcript.source || "none") + " (" + (data.transcript.segments_count || 0) + " segments)</div>" +
         (segs.length ? '<div class="segs">' + segs.map(function (s) {
           return '<div class="seg"><span class="ts">' + fmt(s.start) + '</span><span>' + esc(s.text) + '</span></div>';
         }).join("") + "</div>" : "") +
-        (clips.length ? '<div style="margin-top:10px;font-weight:600">Cortes (' + clips.length + ')</div><div class="grid" style="margin-top:6px">' + clips.map(renderClipCard).join("") + "</div>" : "");
+        (clips.length ? '<div style="margin-top:10px;font-weight:600">Clips (' + clips.length + ')</div><div class="grid" style="margin-top:6px">' + clips.map(renderClipCard).join("") + "</div>" : "");
     } else if (Array.isArray(data.clips)) {
-      var sortTxt = data.sort ? " · ordem: " + esc(data.sort) : "";
-      root.innerHTML = '<div class="hdr"><span class="brand">✂ Cortes (' + data.clips.length + ')</span><span class="sub">' +
-        (data.analysis_engine ? "motor: " + esc(data.analysis_engine) : "") + sortTxt + '</span></div>' +
-        (data.clips.length ? '<div class="grid">' + data.clips.map(renderClipCard).join("") + '</div>' : '<div class="empty">Nenhum corte encontrado.</div>');
+      var sortTxt = data.sort ? " · sort: " + esc(data.sort) : "";
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Clips (' + data.clips.length + ')</span><span class="sub">' +
+        (data.analysis_engine ? "engine: " + esc(data.analysis_engine) : "") + sortTxt + '</span></div>' +
+        (data.clips.length ? '<div class="grid">' + data.clips.map(renderClipCard).join("") + '</div>' : '<div class="empty">No clips found.</div>');
     } else if (Array.isArray(data.renders)) {
-      root.innerHTML = '<div class="hdr"><span class="brand">✂ Exportados (' + data.renders.length + ')</span></div>' +
-        (data.renders.length ? '<div class="grid">' + data.renders.map(renderRenderCard).join("") + '</div>' : '<div class="empty">Nenhum render encontrado.</div>');
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Exports (' + data.renders.length + ')</span></div>' +
+        (data.renders.length ? '<div class="grid">' + data.renders.map(renderRenderCard).join("") + '</div>' : '<div class="empty">No renders found.</div>');
     } else if (data.clip_id && (data.file_url !== undefined || data.public_url !== undefined)) {
       root.innerHTML = '<div class="hdr"><span class="brand">✂ Render MP4</span></div>' + renderRenderCard(data);
     } else if (Array.isArray(data.posts)) {
-      root.innerHTML = '<div class="hdr"><span class="brand">✂ Agenda (' + data.posts.length + ')</span></div>' +
+      root.innerHTML = '<div class="hdr"><span class="brand">✂ Schedule (' + data.posts.length + ')</span></div>' +
         (data.posts.length ? '<div class="grid">' + data.posts.map(function (p) {
           return '<div class="card">' +
             '<div class="row"><div class="title">' + esc(p.title || "Post") + '</div>' +
@@ -1605,7 +1710,7 @@ function buildMcpAppHtml(): string {
             '<div class="meta">' + esc(p.network || p.provider || "") + (p.scheduled_at ? " · " + new Date(p.scheduled_at * 1000).toLocaleString() : "") + '</div>' +
             (p.error ? '<div class="meta" style="color:var(--bad)">' + esc(p.error) + '</div>' : "") +
           "</div>";
-        }).join("") + '</div>' : '<div class="empty">Nenhum post agendado.</div>');
+        }).join("") + '</div>' : '<div class="empty">No scheduled posts.</div>');
     } else {
       root.innerHTML = '<div class="card"><pre class="mono" style="margin:0;white-space:pre-wrap">' + esc(JSON.stringify(data, null, 2)) + "</pre></div>";
     }
@@ -1675,7 +1780,7 @@ function sendMcpUnauthorized(req: Request, res: Response, rpcId: string | number
     return;
   }
   res.status(401).json({
-    error: "Token MCP ausente ou inválido. Conecte via OAuth ou gere um token em Configurações > MCP.",
+    error: "Missing or invalid MCP token. Connect via OAuth or create a token in Settings > MCP.",
   });
 }
 
@@ -1716,7 +1821,8 @@ export function mountMcpRoutes(app: Express): void {
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache");
       res.setHeader("Connection", "keep-alive");
-      const sid = String(req.headers["mcp-session-id"] || "").trim() || null;
+      const rawSid = String(req.headers["mcp-session-id"] || "").trim();
+      const sid = rawSid ? resolveSessionId(rawSid) : null;
       const streamId = newId();
       sseStreams.set(streamId, { userId: authCtx.userId, sessionId: sid, res });
       res.write(
@@ -1754,10 +1860,9 @@ export function mountMcpRoutes(app: Express): void {
       sendMcpUnauthorized(req, res, null, false);
       return;
     }
-    const sid = String(req.headers["mcp-session-id"] || "");
+    const sid = String(req.headers["mcp-session-id"] || "").trim();
     if (sid) {
       disconnectMcpSession(authCtx.userId, sid);
-      sessionToolsHash.delete(sid);
     }
     res.json({ ok: true });
   });
@@ -1770,7 +1875,8 @@ export function mountMcpRoutes(app: Express): void {
       return;
     }
 
-    const incomingSid = String(req.headers["mcp-session-id"] || "").trim();
+    const rawIncomingSid = String(req.headers["mcp-session-id"] || "").trim();
+    const incomingSid = rawIncomingSid ? resolveSessionId(rawIncomingSid) : "";
     const rpc = req.body as {
       jsonrpc?: string;
       id?: string | number | null;
@@ -1787,7 +1893,7 @@ export function mountMcpRoutes(app: Express): void {
         res.status(404).json({
           jsonrpc: "2.0",
           id,
-          error: { code: -32002, message: "Sessão MCP desconectada. Reinicie a conexão." },
+          error: { code: -32002, message: "MCP session disconnected. Please reconnect." },
         });
         return;
       }
@@ -1803,21 +1909,39 @@ export function mountMcpRoutes(app: Express): void {
     if (method === "initialize") {
       const params = rpc.params || {};
       const clientInfo = (params.clientInfo || {}) as { name?: string; version?: string };
-      const sid = `mcp_${newId()}`;
+      const clientName = String(clientInfo.name || "MCP Client").trim().slice(0, 60) || "MCP Client";
+      const key = normalizeMcpClientKey(authCtx.userId, authCtx.tokenId, authCtx.tokenLabel, clientName);
       const ts = now();
+
+      let earliestConnectedAt = ts;
+      const oldMatchingIds: string[] = [];
+      for (const [oldId, s] of [...db.mcpSessions.entries()]) {
+        if (normalizeMcpClientKey(s.user_id, s.token_id, s.token_label, s.client_name) === key) {
+          earliestConnectedAt = Math.min(earliestConnectedAt, s.connected_at || ts);
+          oldMatchingIds.push(oldId);
+          db.mcpSessions.delete(oldId);
+        }
+      }
+
+      const sid = `mcp_${newId()}`;
+      for (const oldId of oldMatchingIds) {
+        aliasSessionId(oldId, sid);
+      }
+
       db.mcpSessions.set(sid, {
         id: sid,
         user_id: authCtx.userId,
         token_id: authCtx.tokenId,
         token_label: authCtx.tokenLabel,
-        client_name: String(clientInfo.name || "Cliente MCP").slice(0, 60),
+        client_name: clientName,
         client_version: String(clientInfo.version || "1.0").slice(0, 30),
         user_agent: String(req.headers["user-agent"] || "").slice(0, 120),
         last_tool: "initialize",
-        connected_at: ts,
+        connected_at: earliestConnectedAt,
         last_seen: ts,
       });
       sessionToolsHash.set(sid, MCP_TOOLS_HASH);
+      cleanupUserMcpSessions(authCtx.userId);
       saveStore();
       res.setHeader("Mcp-Session-Id", sid);
       res.json({
@@ -1873,7 +1997,7 @@ export function mountMcpRoutes(app: Express): void {
     if (method === "tasks/get") {
       try {
         const taskId = String(rpc.params?.taskId || "");
-        if (!taskId) throw new Error("taskId é obrigatório");
+        if (!taskId) throw new Error("taskId is required");
         const rec = resolveUserTaskRecord(authCtx.userId, taskId, auth.getRequestOrigin(req));
         const st = inspectMcpTaskState(rec);
         res.json({
@@ -1894,7 +2018,7 @@ export function mountMcpRoutes(app: Express): void {
           id,
           error: {
             code: -32602,
-            message: err instanceof Error ? err.message : "tarefa não encontrada",
+            message: err instanceof Error ? err.message : "task not found",
           },
         });
       }
@@ -1923,7 +2047,7 @@ export function mountMcpRoutes(app: Express): void {
     if (method === "tasks/cancel") {
       try {
         const taskId = String(rpc.params?.taskId || "");
-        if (!taskId) throw new Error("taskId é obrigatório");
+        if (!taskId) throw new Error("taskId is required");
         const rec = resolveUserTaskRecord(authCtx.userId, taskId, auth.getRequestOrigin(req));
         rec.cancelled = true;
         rec.lastUpdatedAt = new Date().toISOString();
@@ -1941,7 +2065,7 @@ export function mountMcpRoutes(app: Express): void {
         res.json({
           jsonrpc: "2.0",
           id,
-          error: { code: -32602, message: err instanceof Error ? err.message : "tarefa não encontrada" },
+          error: { code: -32602, message: err instanceof Error ? err.message : "task not found" },
         });
       }
       return;
@@ -1950,7 +2074,7 @@ export function mountMcpRoutes(app: Express): void {
     if (method === "tasks/result") {
       try {
         const taskId = String(rpc.params?.taskId || "");
-        if (!taskId) throw new Error("taskId é obrigatório");
+        if (!taskId) throw new Error("taskId is required");
         const reqOrigin = auth.getRequestOrigin(req);
         const rec = resolveUserTaskRecord(authCtx.userId, taskId, reqOrigin);
         if (rec.jobId && db.jobs.has(rec.jobId) && !rec.cancelled) {
@@ -1982,7 +2106,7 @@ export function mountMcpRoutes(app: Express): void {
         res.json({
           jsonrpc: "2.0",
           id,
-          error: { code: -32602, message: err instanceof Error ? err.message : "tarefa não encontrada" },
+          error: { code: -32602, message: err instanceof Error ? err.message : "task not found" },
         });
       }
       return;
@@ -2050,7 +2174,7 @@ export function mountMcpRoutes(app: Express): void {
           });
         } catch (err) {
           const taskId = `task_${newId()}`;
-          const msg = err instanceof Error ? err.message : "erro ao executar tarefa MCP";
+          const msg = err instanceof Error ? err.message : "error running MCP task";
           const rec: McpTaskRecord = {
             taskId,
             userId: authCtx.userId,
@@ -2123,7 +2247,7 @@ export function mountMcpRoutes(app: Express): void {
             content: [
               {
                 type: "text",
-                text: err instanceof Error ? err.message : "erro ao executar ferramenta MCP",
+                text: err instanceof Error ? err.message : "error executing MCP tool",
               },
             ],
             isError: true,
@@ -2142,17 +2266,17 @@ export function mountMcpRoutes(app: Express): void {
             {
               uri: UI_PANEL_URI,
               name: "Cutso Studio Inline",
-              description: "Visualização interativa de clipes, transcrições, renders MP4 e agenda no chat (MCP Apps).",
+              description: "Interactive preview of clips, transcripts, MP4 renders, and schedule in chat (MCP Apps).",
               mimeType: UI_MIME_TYPE,
             },
             {
               uri: "cutso://drafts",
-              name: "Rascunhos aguardando MCP",
+              name: "Drafts waiting for MCP",
               mimeType: "application/json",
             },
             {
               uri: "cutso://videos",
-              name: "Todos os vídeos do workspace",
+              name: "All workspace videos",
               mimeType: "application/json",
             },
           ],
@@ -2207,7 +2331,7 @@ export function mountMcpRoutes(app: Express): void {
     res.status(400).json({
       jsonrpc: "2.0",
       id,
-      error: { code: -32601, message: `Método não suportado: ${method}` },
+      error: { code: -32601, message: `Unsupported method: ${method}` },
     });
   });
 }

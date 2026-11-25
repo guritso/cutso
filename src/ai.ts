@@ -45,7 +45,7 @@ export const AI_PROVIDERS: AiProviderDescriptor[] = [
   },
   {
     id: "custom",
-    name: "Compatível OpenAI (Groq, DeepSeek, etc.)",
+    name: "OpenAI-compatible (Groq, DeepSeek, etc.)",
     default_model: "llama-3.3-70b-versatile",
     models: ["llama-3.3-70b-versatile", "deepseek-chat"],
     needs_base_url: true,
@@ -144,7 +144,7 @@ export function getUserAiPublicInfo(userId?: number) {
 function normalizeProvider(raw: unknown): AiProviderId {
   const p = String(raw || "gemini").trim().toLowerCase() as AiProviderId;
   if (!PROVIDER_BY_ID.has(p)) {
-    throw new Error(`provedor de IA inválido: ${String(raw)}`);
+    throw new Error(`invalid AI provider: ${String(raw)}`);
   }
   return p;
 }
@@ -160,7 +160,7 @@ export function saveUserAiConfig(
   const rawKey = typeof input.api_key === "string" ? input.api_key.trim() : "";
   const apiKey = rawKey || (existing?.provider === provider ? existing.api_key : "");
   if (!apiKey) {
-    throw new Error("informe a chave de API do provedor");
+    throw new Error("enter the provider API key");
   }
 
   const model =
@@ -170,7 +170,7 @@ export function saveUserAiConfig(
   if (provider === "custom") {
     const rawUrl = typeof input.base_url === "string" ? input.base_url.trim().replace(/\/+$/, "") : "";
     if (!rawUrl) {
-      throw new Error("informe a URL base compatível com OpenAI");
+      throw new Error("enter the OpenAI-compatible base URL");
     }
     assertSafeExternalUrl(rawUrl);
     baseUrl = rawUrl;
@@ -274,21 +274,21 @@ export async function testUserAiConfig(
 }
 
 function languageName(code: string | undefined): string {
-  if (!code || code === "und") return "o mesmo idioma da transcrição";
+  if (!code || code === "und") return "the same language as the transcript";
   try {
-    return new Intl.DisplayNames(["pt-BR"], { type: "language" }).of(code) || code;
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code;
   } catch {
     return code;
   }
 }
 
 const FOCUS_LABELS: Record<string, string> = {
-  viral: "ganchos curtos, perguntas diretas, frases de impacto e alta retenção",
-  humor: "momentos engraçados, reações espontâneas e histórias leves",
-  podcast: "blocos completos de pergunta e resposta com contexto fechado",
-  dicas: "explicações práticas, passo a passo e aprendizados aplicáveis",
-  polemicas: "opiniões fortes, contrastes, debates e afirmações ousadas",
-  custom: "trechos alinhados exatamente ao tema pedido pelo usuário",
+  viral: "short hooks, direct questions, punchy lines and high retention",
+  humor: "funny moments, spontaneous reactions and light stories",
+  podcast: "complete Q&A story blocks with self-contained context",
+  dicas: "practical explanations, step-by-step guides and actionable takeaways",
+  polemicas: "strong opinions, contrasts, debates and bold statements",
+  custom: "moments matching the exact topic requested by the user",
 };
 
 interface RawClipCandidate {
@@ -344,7 +344,7 @@ export async function selectClipsWithAI(
 ): Promise<{ clips: SelectedClip[]; provider: AiProviderId; engineLabel: string }> {
   const cfg = resolveAiConfig(userId);
   if (!cfg) {
-    throw new Error("Nenhuma chave de API de IA configurada");
+    throw new Error("No AI API key configured");
   }
 
   const totalDur = Math.max(10, Number(videoMeta.duration || transcript.duration || 120));
@@ -363,7 +363,7 @@ export async function selectClipsWithAI(
     (s) => s.end > trimStart && s.start < trimEnd
   );
   if (relevantSegments.length === 0) {
-    throw new Error("transcrição vazia no trecho selecionado para análise por IA");
+    throw new Error("empty transcript in the selected range for AI analysis");
   }
 
   const formattedTranscript = relevantSegments
@@ -372,22 +372,22 @@ export async function selectClipsWithAI(
     .join("\n");
 
   const systemInstruction =
-    "Você é um editor sênior de vídeos curtos virais (Reels, TikTok, Shorts). Responda estritamente com JSON válido usando timestamps reais da transcrição fornecida.";
+    "You are a senior viral short-form video editor (Reels, TikTok, Shorts). Respond strictly with valid JSON using real timestamps from the provided transcript.";
 
   const prompt = [
-    `Analise a transcrição do vídeo "${videoMeta.title || "Vídeo"}" (${videoMeta.author || "Criador"}) e selecione até ${maxClips} melhores cortes verticais (Reels/Shorts/TikTok).`,
-    `Regras obrigatórias:`,
-    `- Intervalo permitido: apenas entre ${trimStart.toFixed(1)}s e ${trimEnd.toFixed(1)}s.`,
-    `- Duração de cada corte (end - start): entre ${minLen}s e ${maxLen}s (nunca ultrapassar o intervalo).`,
-    `- Os cortes não podem se sobrepor significativamente entre si.`,
-    `- Foco editorial: ${focusDesc}.`,
-    customPrompt ? `- Instrução personalizada do usuário: ${customPrompt}` : "",
-    `- Escreva título, descrição e motivo no idioma da transcrição (${languageName(transcript.language)}), com gancho forte e título curto (até 70 caracteres).`,
-    `- Mantenha description em frase(s) completa(s) de até 240 caracteres e reason em frase completa de até 160 caracteres (nunca corte no meio).`,
-    `- Inclua de 3 a 5 hashtags relevantes no campo hashtags.`,
-    `- Atribua uma nota (score) realista de 1.0 a 10.0.`,
+    `Analyze the transcript of video "${videoMeta.title || "Video"}" (${videoMeta.author || "Creator"}) and select up to ${maxClips} best vertical clips (Reels/Shorts/TikTok).`,
+    `Mandatory rules:`,
+    `- Allowed range: strictly between ${trimStart.toFixed(1)}s and ${trimEnd.toFixed(1)}s.`,
+    `- Duration of each clip (end - start): between ${minLen}s and ${maxLen}s (never exceed the range).`,
+    `- Clips must not significantly overlap with each other.`,
+    `- Editorial focus: ${focusDesc}.`,
+    customPrompt ? `- Custom user instruction: ${customPrompt}` : "",
+    `- Write title, description, and reason in the transcript language (${languageName(transcript.language)}), with a strong hook and short title (up to 70 characters).`,
+    `- Keep description as complete sentence(s) up to 240 characters and reason as a complete sentence up to 160 characters (never cut off mid-sentence).`,
+    `- Include 3 to 5 relevant hashtags in the hashtags field.`,
+    `- Assign a realistic score from 1.0 to 10.0.`,
     ``,
-    `Transcrição com timestamps:`,
+    `Transcript with timestamps:`,
     formattedTranscript,
   ]
     .filter(Boolean)
@@ -415,17 +415,17 @@ export async function selectClipsWithAI(
           items: {
             type: Type.OBJECT,
             properties: {
-              start: { type: Type.NUMBER, description: "Início do corte em segundos." },
-              end: { type: Type.NUMBER, description: "Fim do corte em segundos." },
-              score: { type: Type.NUMBER, description: "Nota de potencial viral de 0 a 10." },
-              title: { type: Type.STRING, description: "Título curto e atrativo no idioma da transcrição." },
-              description: { type: Type.STRING, description: "Legenda pronta para publicação no idioma da transcrição." },
+              start: { type: Type.NUMBER, description: "Clip start in seconds." },
+              end: { type: Type.NUMBER, description: "Clip end in seconds." },
+              score: { type: Type.NUMBER, description: "Viral potential score from 0 to 10." },
+              title: { type: Type.STRING, description: "Short catchy title in the transcript language." },
+              description: { type: Type.STRING, description: "Ready-to-publish caption in the transcript language." },
               hashtags: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
-                description: "Lista de 3 a 5 hashtags começando com #.",
+                description: "List of 3 to 5 hashtags starting with #.",
               },
-              reason: { type: Type.STRING, description: "Motivo editorial da escolha do corte." },
+              reason: { type: Type.STRING, description: "Editorial reason for selecting this clip." },
             },
             required: ["start", "end", "score", "title", "description", "hashtags", "reason"],
           },
@@ -436,7 +436,7 @@ export async function selectClipsWithAI(
   } else if (cfg.provider === "anthropic") {
     const jsonShapePrompt =
       prompt +
-      `\n\nResponda APENAS com um objeto JSON no formato: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
+      `\n\nRespond ONLY with a JSON object in this format: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: {
@@ -466,7 +466,7 @@ export async function selectClipsWithAI(
     const endpoint = resolveOpenAiEndpoint(cfg.provider, cfg.base_url);
     const jsonShapePrompt =
       prompt +
-      `\n\nResponda APENAS com um objeto JSON no formato: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
+      `\n\nRespond ONLY with a JSON object in this format: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
     const headers: Record<string, string> = {
       Authorization: `Bearer ${cfg.api_key}`,
       "Content-Type": "application/json",
@@ -524,10 +524,10 @@ export async function selectClipsWithAI(
       start: Math.round(start * 100) / 100,
       end: Math.round(end * 100) / 100,
       score: Math.round(Math.max(1, Math.min(10, Number(item.score ?? 8))) * 10) / 10,
-      title: truncateClean(String(item.title || "Corte selecionado por IA"), 95),
+      title: truncateClean(String(item.title || "AI-selected clip"), 95),
       description: truncateClean(String(item.description || ""), 320),
       hashtags: tags.length ? tags : ["#cutso", "#shorts"],
-      reason: truncateClean(String(item.reason || `selecionado via ${cfg.provider_name}`), 240),
+      reason: truncateClean(String(item.reason || `selected via ${cfg.provider_name}`), 240),
     });
   }
 

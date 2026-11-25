@@ -110,34 +110,34 @@ export function validateAuthorizeRequest(
   const resource = String(raw.resource || "").trim();
 
   if (response_type !== "code") {
-    throw new Error("response_type inválido (esperado: code)");
+    throw new Error("Invalid response_type (expected: code)");
   }
   if (!client_id || client_id.length > 120) {
-    throw new Error("client_id ausente ou inválido");
+    throw new Error("Missing or invalid client_id");
   }
   if (!isValidOAuthRedirectUri(redirect_uri)) {
-    throw new Error("redirect_uri inválido ou não permitido");
+    throw new Error("Invalid or disallowed redirect_uri");
   }
 
   const registeredClient = db.oauthClients.get(client_id);
   if (registeredClient) {
     if (!registeredClient.redirect_uris.includes(redirect_uri)) {
-      throw new Error("redirect_uri não corresponde ao cliente OAuth registrado");
+      throw new Error("redirect_uri does not match registered OAuth client");
     }
     const requiresPkce = registeredClient.token_endpoint_auth_method === "none";
     if (requiresPkce && !code_challenge) {
-      throw new Error("code_challenge PKCE obrigatório");
+      throw new Error("PKCE code_challenge is required");
     }
     if (code_challenge && code_challenge_method !== "S256") {
-      throw new Error("apenas code_challenge_method=S256 é suportado");
+      throw new Error("Only code_challenge_method=S256 is supported");
     }
   } else {
     // Public / manually configured OAuth client (e.g. Claude custom client_id) must use PKCE S256
     if (!code_challenge || code_challenge.length < 43 || code_challenge.length > 128) {
-      throw new Error("code_challenge PKCE inválido ou ausente");
+      throw new Error("Missing or invalid PKCE code_challenge");
     }
     if (code_challenge_method !== "S256") {
-      throw new Error("apenas code_challenge_method=S256 é suportado");
+      throw new Error("Only code_challenge_method=S256 is supported");
     }
   }
 
@@ -200,7 +200,7 @@ export function denyOAuthAuthorization(raw: Record<string, unknown>): { redirect
   const redirect_uri = String(raw.redirect_uri || "").trim();
   const state = String(raw.state || "");
   if (!isValidOAuthRedirectUri(redirect_uri)) {
-    throw new Error("redirect_uri inválido");
+    throw new Error("Invalid redirect_uri");
   }
   const target = new URL(redirect_uri);
   target.searchParams.set("error", "access_denied");
@@ -318,7 +318,7 @@ export function mountOAuthRoutes(app: Express): void {
 
     const clientId = `cutso_cli_${newId()}`;
     const clientName =
-      String(body.client_name || "Cliente MCP").trim().slice(0, 80) || "Cliente MCP";
+      String(body.client_name || "MCP Client").trim().slice(0, 80) || "MCP Client";
     const createdAt = Math.floor(now());
 
     let plainSecret: string | undefined;
@@ -370,15 +370,15 @@ export function mountOAuthRoutes(app: Express): void {
 
       res.redirect(302, `/#/oauth?${nextParams.toString()}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Parâmetros OAuth inválidos";
+      const msg = err instanceof Error ? err.message : "Invalid OAuth parameters";
       res.status(400).type("html").send(`<!doctype html>
-<html lang="pt-BR">
-<head><meta charset="utf-8"><title>Cutso OAuth — Erro</title></head>
+<html lang="en">
+<head><meta charset="utf-8"><title>Cutso OAuth — Error</title></head>
 <body style="font-family:system-ui,sans-serif;background:#0b0b10;color:#f3f4f6;display:grid;place-items:center;min-height:100vh;margin:0">
   <div style="max-width:460px;padding:28px;border:1px solid #262733;border-radius:14px;background:#14151d">
-    <h2 style="margin:0 0 10px">Autorização OAuth inválida</h2>
+    <h2 style="margin:0 0 10px">Invalid OAuth Authorization</h2>
     <p style="color:#a1a1b5;margin:0 0 16px">${escapeHtml(msg)}</p>
-    <a href="/" style="color:#a78bfa;text-decoration:none">← Voltar ao Cutso</a>
+    <a href="/" style="color:#a78bfa;text-decoration:none">← Back to Cutso</a>
   </div>
 </body>
 </html>`);

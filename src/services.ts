@@ -260,7 +260,7 @@ async function hasYtDlp(): Promise<boolean> {
     ytDlpAvailableCache = true;
   } catch {
     ytDlpAvailableCache = false;
-    log.error("yt-dlp", "yt-dlp não encontrado no PATH: downloads de links (YouTube etc.) vão falhar");
+    log.error("yt-dlp", "yt-dlp not found in PATH: URL downloads (YouTube, etc.) will fail");
   }
   return ytDlpAvailableCache;
 }
@@ -319,7 +319,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
       thumbnail_url: info.thumbnail || null,
     };
   } catch (err) {
-    log.warn("yt-dlp", "falha ao ler metadados", lastLine((err as { stderr?: string }).stderr || "") || err);
+    log.warn("yt-dlp", "failed to read metadata", lastLine((err as { stderr?: string }).stderr || "") || err);
     return null;
   }
 }
@@ -328,7 +328,7 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
   const parsed = assertSafeExternalUrl(url);
   const ytId = extractYouTubeId(url);
   let title = parsed.hostname + parsed.pathname;
-  let author = "Link externo";
+  let author = "External link";
   let duration = 0;
   let duration_detected = false;
   let thumbnail_url: string | null = ytId
@@ -365,7 +365,7 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
           thumbnail_url?: string;
         };
         if (data.title && title === parsed.hostname + parsed.pathname) title = data.title;
-        if (data.author_name && author === "Link externo") author = data.author_name;
+        if (data.author_name && author === "External link") author = data.author_name;
         if (data.thumbnail_url && !thumbnail_url) thumbnail_url = data.thumbnail_url;
         if (!resolution) resolution = "1080p";
       }
@@ -399,7 +399,7 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
       if (player?.title && title === parsed.hostname + parsed.pathname) {
         title = player.title;
       }
-      if (player?.author && author === "Link externo") {
+      if (player?.author && author === "External link") {
         author = player.author;
       }
     }
@@ -490,7 +490,7 @@ async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Tra
       segments,
     };
   } catch (err) {
-    log.warn("captions", "falha ao ler legendas do YouTube", err);
+    log.warn("captions", "failed to read YouTube captions", err);
     return null;
   }
 }
@@ -596,7 +596,7 @@ const jobTranscriptionTelemetry = new Map<
 
 export function skipTranscription(videoId: string, userId: number): { skipped: boolean; status: string } {
   const video = db.videos.get(videoId);
-  if (!video || video.user_id !== userId) throw new Error("vídeo não encontrado");
+  if (!video || video.user_id !== userId) throw new Error("video not found");
   video.options = { ...(video.options || {}), skip_transcription: true };
   const active = activeTranscriptions.get(videoId);
   const job = [...db.jobs.values()]
@@ -608,7 +608,7 @@ export function skipTranscription(videoId: string, userId: number): { skipped: b
   }
   emitStateChange(`video:${videoId}`, ...(job ? [`job:${job.id}`] : []));
   if (job) {
-    setJob(job, Math.max(job.progress || 50, 78), "pulando transcrição...");
+    setJob(job, Math.max(job.progress || 50, 78), "skipping transcription...");
   }
   appendLog(video, job, "transcribe", "Transcription skipped by user", "info", true);
   saveStore();
@@ -621,14 +621,14 @@ function buildWhisperInitialPrompt(video?: Video): string {
   const rawTitle = String(video.title || "").trim();
   const title = rawTitle && !genericTitles.some((re) => re.test(rawTitle)) ? rawTitle : "";
   const rawAuthor = String(video.author || "").trim();
-  const genericAuthors = ["importado por link", "arquivo local", "link externo", "external link"];
+  const genericAuthors = ["imported from url", "importado por link", "local file", "arquivo local", "link externo", "external link"];
   const author = rawAuthor && !genericAuthors.includes(rawAuthor.toLowerCase()) ? rawAuthor : "";
   return [title, author].filter(Boolean).join(" — ").slice(0, 220);
 }
 
 /**
- * Transcreve o áudio localmente com faster-whisper. Nunca inventa texto:
- * se falhar, devolve o motivo para ser exibido ao usuário.
+ * Transcribes audio locally with faster-whisper. Never fabricates text:
+ * if it fails, returns the reason for display.
  */
 async function runWhisper(
   mediaPath: string,
@@ -642,7 +642,7 @@ async function runWhisper(
     return { transcript: null, error: null, skipped: true };
   }
   if (!(await hasWhisper())) {
-    const msg = "faster-whisper não está instalado no servidor";
+    const msg = "faster-whisper is not installed on the server";
     appendLog(video, job, "transcribe", msg, "warn", true);
     return { transcript: null, error: msg, skipped: false };
   }
@@ -669,7 +669,7 @@ async function runWhisper(
             duration: Math.max(10, duration || 60),
             phase: "extracting",
           });
-          setJob(job, Math.max(15, rangeStart - 2), "extraindo o áudio");
+          setJob(job, Math.max(15, rangeStart - 2), "extracting audio");
         } else {
           jobTranscriptionTelemetry.set(job.id, {
             startedAt: now(),
@@ -677,7 +677,7 @@ async function runWhisper(
             duration: Math.max(10, duration || 60),
             phase: "transcribing",
           });
-          setJob(job, rangeStart, "transcrevendo o áudio (Whisper)");
+          setJob(job, rangeStart, "transcribing audio (Whisper)");
         }
       },
       onProgress: (pct, _audioSec, totalSec) => {
@@ -695,7 +695,7 @@ async function runWhisper(
         const msNow = Date.now();
         if (mapped > job.progress || msNow - lastEmitMs >= 1500) {
           lastEmitMs = msNow;
-          setJob(job, Math.max(job.progress, mapped), `transcrevendo o áudio (${Math.round(pct)}%)`);
+          setJob(job, Math.max(job.progress, mapped), `transcribing audio (${Math.round(pct)}%)`);
         }
       },
       onLog: (msg, level) => {
@@ -708,7 +708,7 @@ async function runWhisper(
       appendLog(video, job, "transcribe", "Whisper transcription cancelled (skipped by user)", "info", true);
       return { transcript: null, error: null, skipped: true };
     }
-    log.error("whisper", `falha ao transcrever ${path.basename(mediaPath)}`, err);
+    log.error("whisper", `failed to transcribe ${path.basename(mediaPath)}`, err);
     const errMsg = err instanceof Error ? err.message : String(err);
     appendLog(video, job, "transcribe", `faster-whisper failed: ${errMsg}`, "warn", true);
     return { transcript: null, error: errMsg, skipped: false };
@@ -808,7 +808,7 @@ export function getVideoProgressInfo(v: Video): {
       ? (job?.progress ?? 0)
       : 100
     : (job?.progress ?? (v.status === "queued" ? 10 : v.status === "downloading" ? 25 : v.status === "transcribing" ? 55 : 85));
-  const message = job?.message ?? (v.status === "ready" ? "pronto" : v.status === "draft" ? "rascunho salvo para MCP" : null);
+  const message = job?.message ?? (v.status === "ready" ? "ready" : v.status === "draft" ? "draft saved for MCP" : null);
   const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? v.created_at));
   return {
     progress,
@@ -841,7 +841,7 @@ export function getRenderProgressInfo(r: {
       : r.status === "failed"
         ? (job?.progress ?? 0)
         : (job?.progress ?? (r.status === "processing" ? 35 : 10));
-  const message = job?.message ?? (r.status === "completed" ? "pronto" : r.status === "failed" ? "falhou" : "renderizando");
+  const message = job?.message ?? (r.status === "completed" ? "ready" : r.status === "failed" ? "failed" : "rendering");
   const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? r.created_at));
   return {
     progress,
@@ -855,7 +855,7 @@ export function getRenderProgressInfo(r: {
 
 export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string): Record<string, unknown> {
   const job = db.jobs.get(jobId);
-  if (!job || job.user_id !== userId) throw new Error("tarefa não encontrada");
+  if (!job || job.user_id !== userId) throw new Error("job not found");
   let payload: { video_id?: string; render_id?: string } = {};
   try {
     payload = JSON.parse(job.payload || "{}") as { video_id?: string; render_id?: string };
@@ -944,7 +944,7 @@ export async function waitForVideo(
   } = {}
 ): Promise<Record<string, unknown>> {
   const initialVideo = db.videos.get(videoId);
-  if (!initialVideo || initialVideo.user_id !== userId) throw new Error("vídeo não encontrado");
+  if (!initialVideo || initialVideo.user_id !== userId) throw new Error("video not found");
 
   const startStatus = initialVideo.status;
   const waitUntil = opts.wait_until === "stage_change" ? "stage_change" : "terminal";
@@ -997,7 +997,7 @@ export async function waitForJob(
   } = {}
 ): Promise<Record<string, unknown>> {
   const j = db.jobs.get(jobId);
-  if (!j || j.user_id !== userId) throw new Error("tarefa não encontrada");
+  if (!j || j.user_id !== userId) throw new Error("job not found");
   const timeoutSec = Math.max(1, Math.min(60, Number(opts.timeout_seconds ?? 45) || 45));
 
   const res = await waitForKeyCondition(
@@ -1015,8 +1015,8 @@ export async function waitForJob(
 const IN_PROGRESS = ["queued", "downloading", "transcribing"];
 
 /**
- * Transcrição sempre vem do áudio (Whisper). As legendas do YouTube só entram
- * como último recurso quando o Whisper não está instalado ou falhou.
+ * Transcription always comes from audio (Whisper). YouTube captions are only used
+ * as a fallback when Whisper is unavailable or failed.
  */
 async function transcribeMedia(
   mediaPath: string,
@@ -1036,9 +1036,9 @@ async function transcribeMedia(
   }
   if (w.transcript) return { transcript: w.transcript, warning: null };
 
-  const warning = `transcrição local falhou: ${w.error}`;
+  const warning = `local transcription failed: ${w.error}`;
   if (captions) {
-    setJob(job, 70, "buscando legendas do YouTube");
+    setJob(job, 70, "fetching YouTube captions");
     appendLog(video, job, "transcribe", "Trying YouTube captions fallback...", "warn", true);
     const yt =
       (await fetchYouTubeTranscript(captions.url, captions.userId)) ||
@@ -1052,7 +1052,7 @@ async function transcribeMedia(
         "info",
         true
       );
-      return { transcript: yt, warning: `${warning} — usando legendas do YouTube` };
+      return { transcript: yt, warning: `${warning} — using YouTube captions` };
     }
     appendLog(video, job, "transcribe", "No YouTube captions available", "warn", true);
   }
@@ -1413,7 +1413,7 @@ async function downloadSubsWithYtDlp(
     }
     return null;
   } catch (err) {
-    log.warn("captions", "yt-dlp não conseguiu baixar legendas", lastLine((err as { stderr?: string }).stderr || "") || err);
+    log.warn("captions", "yt-dlp failed to download captions", lastLine((err as { stderr?: string }).stderr || "") || err);
     return null;
   }
 }
@@ -1429,41 +1429,41 @@ class DownloadMediaError extends Error {
 
 export function translateDownloadError(raw: string): string {
   const txt = String(raw || "").replace(/\s+/g, " ").trim();
-  if (!txt) return "Não foi possível baixar o vídeo: erro desconhecido.";
+  if (!txt) return "Could not download video: unknown error.";
   if (/Private video|This video is private/i.test(txt)) {
-    return "Vídeo privado — não é possível baixar sem acesso autorizado.";
+    return "Private video — cannot download without authorized access.";
   }
   if (/members-only|Join this channel/i.test(txt)) {
-    return "Vídeo exclusivo para membros — configure cookies.txt de uma conta com acesso.";
+    return "Members-only video — configure cookies.txt from an account with access.";
   }
   if (/Sign in to confirm your age|age-restricted|confirm your age/i.test(txt)) {
-    return "Vídeo com restrição de idade — configure seus cookies.txt em Configurações > Cookies do YouTube.";
+    return "Age-restricted video — configure cookies.txt in Settings > YouTube Cookies.";
   }
   if (/Sign in to confirm|not a bot|Use --cookies/i.test(txt)) {
-    return "O YouTube exigiu verificação/login (anti-bot) — configure ou atualize seus cookies.txt em Configurações.";
+    return "YouTube required sign-in/anti-bot verification — configure or update your cookies.txt in Settings.";
   }
   if (/not available in your country|unavailable in your country|geo-restricted|blocked it in your country/i.test(txt)) {
-    return "Vídeo bloqueado na região do servidor.";
+    return "Video is blocked in the server region.";
   }
   if (/HTTP Error 404|404: Not Found/i.test(txt)) {
-    return "Vídeo não encontrado (erro 404). Verifique se o link está correto.";
+    return "Video not found (HTTP 404). Check that the URL is valid.";
   }
   if (/Video unavailable|This video is unavailable|has been removed|terminated/i.test(txt)) {
-    return "Vídeo indisponível ou removido na plataforma de origem.";
+    return "Video is unavailable or was removed on the source platform.";
   }
   if (/HTTP Error 403|Forbidden/i.test(txt)) {
-    return "Acesso negado ao baixar o vídeo (HTTP 403) — tente atualizar seus cookies.txt.";
+    return "Access denied while downloading video (HTTP 403) — try updating your cookies.txt.";
   }
   if (/HTTP Error 429|Too Many Requests/i.test(txt)) {
-    return "Limite de requisições excedido na plataforma (HTTP 429); tente novamente em instantes.";
+    return "Rate limit exceeded on source platform (HTTP 429); try again shortly.";
   }
   if (/Unsupported URL/i.test(txt)) {
-    return "Link não suportado para download direto.";
+    return "Unsupported URL for direct download.";
   }
   if (/max-filesize|File is larger/i.test(txt)) {
-    return "O vídeo ultrapassa o tamanho máximo permitido para download no servidor.";
+    return "Video exceeds the maximum download file size allowed on the server.";
   }
-  return `Não foi possível baixar o vídeo: ${txt.slice(0, 240)}`;
+  return `Could not download video: ${txt.slice(0, 240)}`;
 }
 
 export function validateAndSanitizeAnalysisOptions(
@@ -1475,12 +1475,12 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.selection !== undefined && raw.selection !== null) {
     const sel = String(raw.selection);
     if (sel !== "manual" && sel !== "ai") {
-      throw new Error(`selection inválido: "${sel}" (use "manual" ou "ai")`);
+      throw new Error(`invalid selection: "${sel}" (use "manual" or "ai")`);
     }
     if (raw.save_as_draft !== undefined && raw.save_as_draft !== null) {
       const wantDraft = Boolean(raw.save_as_draft);
       if ((sel === "ai" && wantDraft) || (sel === "manual" && !wantDraft)) {
-        throw new Error("parâmetros conflitantes: não combine selection com um save_as_draft oposto");
+        throw new Error("conflicting parameters: do not combine selection with an opposite save_as_draft");
       }
     }
     out.save_as_draft = sel === "manual";
@@ -1495,7 +1495,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.focus !== undefined && raw.focus !== null) {
     const focus = String(raw.focus);
     if (!["viral", "humor", "podcast", "dicas", "polemicas", "custom"].includes(focus)) {
-      throw new Error(`focus inválido: "${focus}" (use viral, humor, podcast, dicas, polemicas ou custom)`);
+      throw new Error(`invalid focus: "${focus}" (use viral, humor, podcast, dicas, polemicas, or custom)`);
     }
     out.focus = focus;
   }
@@ -1507,7 +1507,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.trim_start !== undefined && raw.trim_start !== null) {
     const ts = Number(raw.trim_start);
     if (!Number.isFinite(ts) || ts < 0) {
-      throw new Error("trim_start não pode ser negativo");
+      throw new Error("trim_start cannot be negative");
     }
     out.trim_start = ts;
   }
@@ -1516,7 +1516,7 @@ export function validateAndSanitizeAnalysisOptions(
     const te = Number(raw.trim_end);
     const ts = out.trim_start ?? 0;
     if (!Number.isFinite(te) || te <= ts) {
-      throw new Error(`trim_end (${te}s) precisa ser maior que trim_start (${ts}s)`);
+      throw new Error(`trim_end (${te}s) must be greater than trim_start (${ts}s)`);
     }
     out.trim_end = te;
   }
@@ -1524,7 +1524,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.min_len !== undefined && raw.min_len !== null) {
     const ml = Number(raw.min_len);
     if (!Number.isFinite(ml) || ml < 5 || ml > 600) {
-      throw new Error(`parâmetro inválido: min_len precisa estar entre 5 e 600 segundos (recebido: ${raw.min_len})`);
+      throw new Error(`invalid parameter: min_len must be between 5 and 600 seconds (got: ${raw.min_len})`);
     }
     out.min_len = ml;
   }
@@ -1532,7 +1532,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.max_len !== undefined && raw.max_len !== null) {
     const mx = Number(raw.max_len);
     if (!Number.isFinite(mx) || mx < 5 || mx > 600) {
-      throw new Error(`parâmetro inválido: max_len precisa estar entre 5 e 600 segundos (recebido: ${raw.max_len})`);
+      throw new Error(`invalid parameter: max_len must be between 5 and 600 seconds (got: ${raw.max_len})`);
     }
     out.max_len = mx;
   }
@@ -1540,13 +1540,13 @@ export function validateAndSanitizeAnalysisOptions(
   const effMin = out.min_len ?? 20;
   const effMax = out.max_len ?? 90;
   if (effMin > effMax) {
-    throw new Error(`parâmetros inválidos: min_len (${effMin}s) não pode ser maior que max_len (${effMax}s)`);
+    throw new Error(`invalid parameters: min_len (${effMin}s) cannot be greater than max_len (${effMax}s)`);
   }
 
   if (raw.max_clips !== undefined && raw.max_clips !== null) {
     const mc = Number(raw.max_clips);
     if (!Number.isFinite(mc) || !Number.isInteger(mc) || mc < 1 || mc > 20) {
-      throw new Error(`parâmetro inválido: max_clips precisa ser um inteiro entre 1 e 20 (recebido: ${raw.max_clips})`);
+      throw new Error(`invalid parameter: max_clips must be an integer between 1 and 20 (got: ${raw.max_clips})`);
     }
     out.max_clips = mc;
   }
@@ -1565,7 +1565,7 @@ async function downloadMediaWithYtDlp(
   if (!(await hasYtDlp())) {
     return {
       ok: false,
-      error: "yt-dlp não está instalado no servidor",
+      error: "yt-dlp is not installed on the server",
       errorDetail: "yt-dlp binary not found in PATH",
     };
   }
@@ -1595,7 +1595,7 @@ async function downloadMediaWithYtDlp(
     });
   }
 
-  let lastReason = "erro desconhecido";
+  let lastReason = "unknown error";
   let lastRawDetail = "";
   for (let i = 0; i < strategies.length; i++) {
     const strat = strategies[i];
@@ -1629,14 +1629,14 @@ async function downloadMediaWithYtDlp(
         onLog?.(`yt-dlp: downloaded ${sizeMb} MB (${strat.label})`);
         return { ok: true };
       }
-      lastReason = `o yt-dlp (${strat.label}) terminou mas não gerou o arquivo`;
+      lastReason = `yt-dlp (${strat.label}) finished without producing an output file`;
       lastRawDetail = lastReason;
       onLog?.(lastReason, "warn");
     } catch (err) {
       const stderr = (err as { stderr?: string }).stderr || "";
       lastReason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
       lastRawDetail = stderr ? stderr.trim().slice(-800) : lastReason;
-      log.warn("download", `yt-dlp (${strat.label}) falhou para ${url}`, lastReason);
+      log.warn("download", `yt-dlp (${strat.label}) failed for ${url}`, lastReason);
       onLog?.(`yt-dlp (${strat.label}) failed: ${lastReason}`, "warn");
 
       const shouldRetry =
@@ -1683,7 +1683,7 @@ export function addVideoUrl(
     user_id: userId,
     source_url: url,
     title,
-    author: preloadedMeta?.author || "Importado por link",
+    author: preloadedMeta?.author || "Imported from URL",
     duration: preloadedMeta?.duration || 180,
     resolution: preloadedMeta?.resolution || null,
     thumbnail_url: preloadedMeta?.thumbnail_url || null,
@@ -1705,7 +1705,7 @@ export function addVideoUrl(
     user_id: userId,
     status: "queued",
     progress: 10,
-    message: "preparando o download",
+    message: "preparing download",
     error: null,
     error_detail: null,
     logs: [],
@@ -1753,8 +1753,8 @@ export async function addVideoFile(
     id: vid,
     user_id: userId,
     source_url: null,
-    title: title || "Vídeo enviado",
-    author: "Arquivo local",
+    title: title || "Uploaded video",
+    author: "Local file",
     duration: media.duration,
     resolution: media.resolution,
     thumbnail_url: null,
@@ -1776,7 +1776,7 @@ export async function addVideoFile(
     user_id: userId,
     status: "queued",
     progress: 20,
-    message: "preparando a transcrição",
+    message: "preparing transcription",
     error: null,
     error_detail: null,
     logs: [],
@@ -1825,7 +1825,7 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
     video.error_detail = null;
     job.status = "done";
     job.progress = 100;
-    job.message = "rascunho salvo para MCP";
+    job.message = "draft saved for MCP";
     job.updated_at = now();
     appendLog(video, job, "done", "Saved as MCP draft — ready for AI tools via MCP", "info", true);
     saveStore();
@@ -1838,7 +1838,7 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
   setJob(
     job,
     85,
-    aiCfg ? `escolhendo cortes com ${aiCfg.provider_name}` : "selecionando melhores trechos"
+    aiCfg ? `selecting clips with ${aiCfg.provider_name}` : "selecting best clips"
   );
   saveStore();
   const res = await generateClipsForVideo(video.id, video.options, undefined, (msg, level) => {
@@ -1851,7 +1851,7 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
   video.error_detail = null;
   job.status = "done";
   job.progress = 100;
-  job.message = "pronto";
+  job.message = "ready";
   job.updated_at = now();
   appendLog(
     video,
@@ -1866,7 +1866,7 @@ async function finishAnalysis(video: Video, job: Job): Promise<void> {
 }
 
 function failAnalysis(video: Video, job: Job, err: unknown): void {
-  const summary = err instanceof Error ? err.message.slice(0, 500) : "falha ao analisar";
+  const summary = err instanceof Error ? err.message.slice(0, 500) : "analysis failed";
   const detail =
     err instanceof DownloadMediaError
       ? err.detail.slice(0, 800)
@@ -1880,7 +1880,7 @@ function failAnalysis(video: Video, job: Job, err: unknown): void {
   job.error = summary;
   job.error_detail = detail;
   job.updated_at = now();
-  log.error("analyze", `vídeo ${video.id} falhou`, err);
+  log.error("analyze", `video ${video.id} failed`, err);
   appendLog(video, job, "error", detail && detail !== summary ? `${summary} [${detail}]` : summary, "error", true);
   saveStore();
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
@@ -1897,7 +1897,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
 
     video.status = "downloading";
     job.status = "running";
-    setJob(job, 15, "preparando o download");
+    setJob(job, 15, "preparing download");
     const hasCookies = Boolean(getUserCookiesFilePath(video.user_id));
     appendLog(
       video,
@@ -1931,8 +1931,8 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
       video.thumbnail_path = thumbPath;
     }
 
-    setJob(job, 25, "baixando o vídeo");
-    // Sem o arquivo de vídeo não há o que cortar nem renderizar: falha explícita.
+    setJob(job, 25, "downloading video");
+    // Without the video file there is nothing to cut or render: fail explicitly.
     const directPath = path.join(vDir, "source.mp4");
     let downloaded = await tryDownloadDirectMedia(url, directPath);
     if (downloaded) {
@@ -1951,7 +1951,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
     }
     if (!downloaded) {
       throw new DownloadMediaError(
-        downloadError || "não foi possível baixar o vídeo: erro desconhecido",
+        downloadError || "could not download video: unknown error",
         downloadDetail || downloadError || "unknown download error"
       );
     }
@@ -1974,7 +1974,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string): Promise<voi
     }
 
     video.status = "transcribing";
-    setJob(job, 50, "extraindo o áudio");
+    setJob(job, 50, "extracting audio");
     appendLog(video, job, "transcribe", "Starting audio extraction & transcription...", "info", true);
     const { transcript, warning } = await transcribeMedia(
       directPath,
@@ -2004,11 +2004,11 @@ async function processAnalyzeFileJob(videoId: string, jobId: string): Promise<vo
   try {
     video.status = "transcribing";
     job.status = "running";
-    setJob(job, 45, "extraindo o áudio");
+    setJob(job, 45, "extracting audio");
     appendLog(video, job, "transcribe", "Starting audio extraction & transcription...", "info", true);
 
     if (!video.path || !fs.existsSync(video.path)) {
-      throw new Error("arquivo de vídeo não encontrado no servidor");
+      throw new Error("video file not found on server");
     }
     const { transcript, warning } = await transcribeMedia(video.path, video.duration || 60, job, undefined, video);
     db.transcripts.set(videoId, transcript);
@@ -2020,29 +2020,29 @@ async function processAnalyzeFileJob(videoId: string, jobId: string): Promise<vo
   }
 }
 
-/** Idioma aceito pelo Whisper: "auto" ou um código tipo pt, en, es (pt-BR vira pt). */
+/** Language accepted by Whisper: "auto" or a code like pt, en, es (pt-BR becomes pt). */
 function normalizeLanguage(raw?: string): string | undefined {
   const v = String(raw ?? "").trim().toLowerCase();
   if (!v || v === "auto") return undefined;
   if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(v)) {
-    throw new Error(`idioma inválido: "${raw}" (use auto, pt, en, es...)`);
+    throw new Error(`invalid language: "${raw}" (use auto, pt, en, es...)`);
   }
   return v.split("-")[0];
 }
 
-/** Refaz a transcrição de um vídeo já baixado (útil para corrigir dados antigos). */
+/** Re-runs transcription for an already downloaded video. */
 export function startTranscription(
   videoId: string,
   userId: number,
   opts: { language?: string } = {}
 ): { job_id: string } {
   const video = db.videos.get(videoId);
-  if (!video || video.user_id !== userId) throw new Error("vídeo não encontrado");
+  if (!video || video.user_id !== userId) throw new Error("video not found");
   if (!video.path || !fs.existsSync(video.path)) {
-    throw new Error("o arquivo de vídeo não está disponível no servidor; importe o vídeo novamente");
+    throw new Error("video file is not available on the server; import the video again");
   }
   if ([...IN_PROGRESS, "selecting"].includes(video.status)) {
-    throw new Error(`o vídeo ainda está sendo processado (status: ${video.status})`);
+    throw new Error(`video is still being processed (status: ${video.status})`);
   }
   const language = normalizeLanguage(opts.language);
 
@@ -2055,7 +2055,7 @@ export function startTranscription(
     user_id: userId,
     status: "queued",
     progress: 10,
-    message: "preparando a transcrição",
+    message: "preparing transcription",
     error: null,
     logs: [],
     created_at: ts,
@@ -2083,25 +2083,25 @@ async function processTranscribeJob(videoId: string, jobId: string, language?: s
   video.options = { ...(video.options || {}), skip_transcription: false };
   video.status = "transcribing";
   job.status = "running";
-  setJob(job, 40, "extraindo o áudio");
+  setJob(job, 40, "extracting audio");
   try {
     const w = await runWhisper(video.path, video.duration || 60, job, language, video, [45, 96]);
     if (w.skipped || video.options.skip_transcription) {
       video.status = previousStatus;
       job.status = "done";
       job.progress = 100;
-      job.message = "transcrição pulada";
+      job.message = "transcription skipped";
       job.updated_at = now();
       appendLog(video, job, "done", "Re-transcription skipped by user", "info", true);
       return;
     }
-    if (!w.transcript) throw new Error(w.error || "falha na transcrição");
+    if (!w.transcript) throw new Error(w.error || "transcription failed");
     db.transcripts.set(videoId, w.transcript);
     video.warning = null;
     video.status = previousStatus;
     job.status = "done";
     job.progress = 100;
-    job.message = "pronto";
+    job.message = "ready";
     job.updated_at = now();
     appendLog(
       video,
@@ -2112,9 +2112,9 @@ async function processTranscribeJob(videoId: string, jobId: string, language?: s
       true
     );
   } catch (err) {
-    video.status = previousStatus; // cortes e demais dados continuam intactos
+    video.status = previousStatus; // keep existing clips and metadata intact
     const errMsg = err instanceof Error ? err.message : String(err);
-    video.warning = `transcrição local falhou: ${errMsg}`;
+    video.warning = `local transcription failed: ${errMsg}`;
     job.status = "failed";
     job.error = video.warning;
     job.error_detail = errMsg.slice(0, 800);
@@ -2157,7 +2157,7 @@ function buildTimeWindowCuts(
       const prev = out[out.length - 1];
       if (segEnd - prev.start <= maxLen) {
         prev.end = Math.round(segEnd * 100) / 100;
-        prev.description = `Recorte de ${Math.round(prev.start)}s a ${Math.round(prev.end)}s`;
+        prev.description = `Clip from ${Math.round(prev.start)}s to ${Math.round(prev.end)}s`;
         break;
       }
       if (segLen < Math.max(5, minLen * 0.5)) break;
@@ -2166,10 +2166,10 @@ function buildTimeWindowCuts(
       start: Math.round(cursor * 100) / 100,
       end: Math.round(segEnd * 100) / 100,
       score: 7.0,
-      title: `Trecho ${idx}`,
-      description: `Recorte de ${Math.round(cursor)}s a ${Math.round(segEnd)}s`,
+      title: `Clip ${idx}`,
+      description: `Clip from ${Math.round(cursor)}s to ${Math.round(segEnd)}s`,
       hashtags: ["#cutso", "#shorts", "#reels"],
-      reason: "divisão automática sem transcrição (edite os tempos ou gere via IA/MCP)",
+      reason: "automatic split without transcript (adjust timestamps or generate via AI/MCP)",
     });
     cursor = segEnd;
     idx++;
@@ -2189,12 +2189,12 @@ export function getClipDurationWarnings(clips: Clip[], video: Video): string[] {
     const dur = Math.round((c.end - c.start) * 100) / 100;
     if (minLen !== null && dur < minLen) {
       warnings.push(
-        `corte ${idx + 1} ("${c.title}"): duração de ${dur}s ficou abaixo de min_len (${minLen}s)`
+        `clip ${idx + 1} ("${c.title}"): duration ${dur}s is below min_len (${minLen}s)`
       );
     }
     if (maxLen !== null && dur > maxLen) {
       warnings.push(
-        `corte ${idx + 1} ("${c.title}"): duração de ${dur}s ficou acima de max_len (${maxLen}s)`
+        `clip ${idx + 1} ("${c.title}"): duration ${dur}s exceeds max_len (${maxLen}s)`
       );
     }
   });
@@ -2216,34 +2216,34 @@ export function saveManualClips(
   opts: { append?: boolean; aiLabel?: string | null; sort?: "score" | "chronological" } = {}
 ): Clip[] {
   const video = db.videos.get(videoId);
-  if (!video) throw new Error("vídeo não encontrado");
+  if (!video) throw new Error("video not found");
   if (IN_PROGRESS.includes(video.status)) {
-    throw new Error(`o vídeo ainda está sendo processado (status: ${video.status}); aguarde terminar`);
+    throw new Error(`video is still being processed (status: ${video.status}); wait for it to finish`);
   }
   if (!Array.isArray(clipsInput) || clipsInput.length === 0) {
-    throw new Error("envie ao menos um corte válido");
+    throw new Error("provide at least one valid clip");
   }
 
-  // 1) Valida e monta TUDO antes de alterar qualquer dado: uma entrada inválida
-  //    não pode apagar os cortes que já existiam.
+  // 1) Validate and build everything before mutating stored clips so invalid input
+  //    never wipes out existing clips.
   const durLimit = video.duration && video.duration > 0 ? video.duration : null;
   const prepared: Clip[] = [];
   clipsInput.forEach((item, idx) => {
     const rawStart = Number(item.start);
     const rawEnd = Number(item.end);
     if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) {
-      throw new Error(`corte ${idx + 1}: o fim precisa ser maior que o início`);
+      throw new Error(`clip ${idx + 1}: end must be greater than start`);
     }
     if (rawStart < 0 || (durLimit !== null && rawEnd > durLimit + 0.5)) {
       throw new Error(
-        `corte ${idx + 1}: os tempos precisam estar dentro da duração do vídeo (0 a ${durLimit !== null ? Number(durLimit.toFixed(2)) : "?"}s)`
+        `clip ${idx + 1}: timestamps must stay within video duration (0 to ${durLimit !== null ? Number(durLimit.toFixed(2)) : "?"}s)`
       );
     }
     const start = rawStart;
     const end = durLimit !== null ? Math.min(durLimit, rawEnd) : rawEnd;
     if (end - start < 2) {
       throw new Error(
-        `corte ${idx + 1}: cada corte precisa ter pelo menos 2 segundos (recebido: ${(end - start).toFixed(2)}s)`
+        `clip ${idx + 1}: each clip must be at least 2 seconds long (got ${(end - start).toFixed(2)}s)`
       );
     }
     const tags = Array.isArray(item.hashtags)
@@ -2253,18 +2253,18 @@ export function saveManualClips(
     prepared.push({
       id: newId(),
       video_id: videoId,
-      title: truncateClean(String(item.title || "Corte selecionado"), 100) || "Corte selecionado",
+      title: truncateClean(String(item.title || "Selected clip"), 100) || "Selected clip",
       description: truncateClean(String(item.description || ""), 320),
       hashtags: tags,
       start: Math.round(start * 100) / 100,
       end: Math.round(end * 100) / 100,
       score: Math.round(Math.max(1, Math.min(10, Number(item.score ?? 8.5))) * 10) / 10,
-      reason: truncateClean(String(item.reason || `gerado via ${engine}`), 240),
+      reason: truncateClean(String(item.reason || `generated via ${engine}`), 240),
       created_at: now(),
     });
   });
 
-  // 2) Só agora grava. Por padrão substitui os cortes do vídeo; com append mantém os atuais.
+  // 2) Persist only after validation succeeds. Replaces clips unless append=true.
   if (!opts.append) {
     for (const [cid, c] of db.clips.entries()) {
       if (c.video_id === videoId) db.clips.delete(cid);
@@ -2294,9 +2294,9 @@ export async function generateClipsForVideo(
   warning: string | null;
 }> {
   const video = db.videos.get(videoId);
-  if (!video) throw new Error("vídeo não encontrado");
+  if (!video) throw new Error("video not found");
   if (IN_PROGRESS.includes(video.status)) {
-    throw new Error(`o vídeo ainda está sendo processado (status: ${video.status}); aguarde terminar`);
+    throw new Error(`video is still being processed (status: ${video.status}); wait for it to finish`);
   }
 
   const opts = validateAndSanitizeAnalysisOptions(
@@ -2344,22 +2344,22 @@ export async function generateClipsForVideo(
       engine = res.provider === "gemini" ? "gemini" : "ai";
       aiLabel = res.engineLabel;
       if (found.length === 0) {
-        aiError = "a IA respondeu mas não retornou cortes válidos dentro dos critérios";
-        aiWarning = `${cfg?.provider_name || "IA"} não retornou cortes válidos; cortes gerados no modo automático.`;
+        aiError = "AI responded but returned no valid clips within the requested criteria";
+        aiWarning = `${cfg?.provider_name || "AI"} returned no valid clips; generated clips using automatic mode.`;
         logSelect(`AI returned 0 valid clips; falling back to local heuristic`, "warn");
       } else {
         logSelect(`${res.engineLabel} selected ${found.length} clips`);
       }
     } catch (err) {
-      log.warn("ai", "seleção de cortes falhou; usando heurística local", err);
+      log.warn("ai", "clip selection failed; using local heuristic", err);
       aiError = err instanceof Error ? err.message : String(err);
-      aiWarning = `${cfg?.provider_name || "IA"} falhou (${aiError}); cortes gerados no modo automático.`;
+      aiWarning = `${cfg?.provider_name || "AI"} failed (${aiError}); generated clips using automatic mode.`;
       logSelect(`AI failed (${aiError}); falling back to local heuristic`, "warn");
       found = [];
     }
   } else if (forceEngine !== "heuristic" && isAiConfigured(video.user_id) && tr.segments.length === 0) {
-    aiError = "sem transcrição disponível para enviar à IA";
-    aiWarning = "Sem transcrição para enviar à IA; cortes gerados automaticamente.";
+    aiError = "no transcript available to send to AI";
+    aiWarning = "No transcript available to send to AI; clips generated automatically.";
     logSelect("No transcript available for AI; using fallback", "warn");
   }
 
@@ -2411,49 +2411,49 @@ export function sanitizeClipOptions(
   if (raw.mode !== undefined && raw.mode !== null) {
     const mode = String(raw.mode);
     if (!["fill", "blur"].includes(mode)) {
-      throw new Error(`mode inválido: "${mode}" (use fill ou blur)`);
+      throw new Error(`invalid mode: "${mode}" (use fill or blur)`);
     }
     out.mode = mode as "fill" | "blur";
   }
   if (raw.caption_style !== undefined && raw.caption_style !== null) {
     const cs = String(raw.caption_style);
     if (!["yellow", "white", "violet"].includes(cs)) {
-      throw new Error(`caption_style inválido: "${cs}" (use yellow, white ou violet)`);
+      throw new Error(`invalid caption_style: "${cs}" (use yellow, white, or violet)`);
     }
     out.caption_style = cs as "yellow" | "white" | "violet";
   }
   if (raw.caption_size !== undefined && raw.caption_size !== null) {
     const csz = String(raw.caption_size);
     if (!["sm", "md", "lg", "xl"].includes(csz)) {
-      throw new Error(`caption_size inválido: "${csz}" (use sm, md, lg ou xl)`);
+      throw new Error(`invalid caption_size: "${csz}" (use sm, md, lg, or xl)`);
     }
     out.caption_size = csz as "sm" | "md" | "lg" | "xl";
   }
   if (raw.title_position !== undefined && raw.title_position !== null) {
     const tp = String(raw.title_position);
     if (!["top", "center", "bottom"].includes(tp)) {
-      throw new Error(`title_position inválido: "${tp}" (use top, center ou bottom)`);
+      throw new Error(`invalid title_position: "${tp}" (use top, center, or bottom)`);
     }
     out.title_position = tp as "top" | "center" | "bottom";
   }
   if (raw.title_duration !== undefined && raw.title_duration !== null) {
     const td = String(raw.title_duration);
     if (!["always", "start"].includes(td)) {
-      throw new Error(`title_duration inválido: "${td}" (use always ou start)`);
+      throw new Error(`invalid title_duration: "${td}" (use always or start)`);
     }
     out.title_duration = td as "always" | "start";
   }
   if (raw.title_background !== undefined && raw.title_background !== null) {
     const tb = String(raw.title_background);
     if (!["none", "dark", "accent"].includes(tb)) {
-      throw new Error(`title_background inválido: "${tb}" (use none, dark ou accent)`);
+      throw new Error(`invalid title_background: "${tb}" (use none, dark, or accent)`);
     }
     out.title_background = tb as "none" | "dark" | "accent";
   }
   if (raw.crop_x !== undefined && raw.crop_x !== null) {
     const cx = Number(raw.crop_x);
     if (!Number.isFinite(cx) || cx < 0 || cx > 1) {
-      throw new Error("crop_x precisa estar entre 0.0 e 1.0");
+      throw new Error("crop_x must be between 0.0 and 1.0");
     }
     out.crop_x = cx;
   }
@@ -2479,9 +2479,9 @@ export function resolveClipCreditsText(video: Video, explicit?: string): string 
   const custom = String(explicit || "").trim().slice(0, 80);
   if (custom) return custom;
   const author = String(video.author || "").trim();
-  const generic = ["importado por link", "arquivo local", "link externo", "external link"];
+  const generic = ["imported from url", "importado por link", "local file", "arquivo local", "link externo", "external link"];
   if (author && !generic.includes(author.toLowerCase())) {
-    return `Créditos: ${author}`.slice(0, 80);
+    return `Credits: ${author}`.slice(0, 80);
   }
   return "";
 }
@@ -2490,12 +2490,12 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
   const start = body.start !== undefined ? Number(body.start) : c.start;
   const end = body.end !== undefined ? Number(body.end) : c.end;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-    throw new Error("o fim precisa ser maior que o início");
+    throw new Error("end must be greater than start");
   }
   const clipVideo = db.videos.get(c.video_id);
   if (start < 0 || (clipVideo?.duration && end > clipVideo.duration + 0.5)) {
-    const durStr = clipVideo?.duration ? ` (0 a ${Number(clipVideo.duration.toFixed(2))}s)` : "";
-    throw new Error(`os tempos precisam estar dentro da duração do vídeo${durStr}`);
+    const durStr = clipVideo?.duration ? ` (0 to ${Number(clipVideo.duration.toFixed(2))}s)` : "";
+    throw new Error(`timestamps must stay within video duration${durStr}`);
   }
   const rawOptions =
     body.options && typeof body.options === "object" && !Array.isArray(body.options)
@@ -2538,13 +2538,12 @@ export function startRender(
   options: Record<string, unknown> = {}
 ): { render_id: string; job_id: string } {
   const clip = db.clips.get(clipId);
-  if (!clip) throw new Error("corte não existe");
+  if (!clip) throw new Error("clip not found");
 
-  // Sem o vídeo original não existe render de verdade (antes gerava imagem estática silenciosa).
   const source = db.videos.get(clip.video_id);
   if (!source || !source.has_real_media || !source.path || !fs.existsSync(source.path)) {
     throw new Error(
-      "o vídeo original não está disponível no servidor (download falhou ou arquivo removido); importe o vídeo novamente antes de renderizar"
+      "original video is not available on the server (download failed or file removed); import the video again before rendering"
     );
   }
   const nextClipOptions = sanitizeClipOptions(options, clip.options);
@@ -2553,10 +2552,10 @@ export function startRender(
     typeof options.max_seconds === "number" && options.max_seconds > 0
       ? Number(options.max_seconds)
       : null;
-  if (dur <= 0) throw new Error("fim precisa ser maior que o início");
+  if (dur <= 0) throw new Error("end must be greater than start");
   if (maxSeconds && dur > maxSeconds) {
     throw new Error(
-      `o corte tem ${dur.toFixed(1)}s e o limite configurado é ${maxSeconds.toFixed(0)}s`
+      `clip is ${dur.toFixed(1)}s long and the configured limit is ${maxSeconds.toFixed(0)}s`
     );
   }
 
@@ -2586,7 +2585,7 @@ export function startRender(
     user_id: userId,
     status: "queued",
     progress: 10,
-    message: "renderizando",
+    message: "rendering",
     error: null,
     created_at: ts,
     updated_at: ts,
@@ -2660,7 +2659,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
 
   r.status = "processing";
   job.status = "running";
-  setJob(job, 15, "renderizando");
+  setJob(job, 15, "rendering");
 
   const out = path.join(RENDERS_DIR, `${renderId}.mp4`);
   ensureDirs();
@@ -2688,7 +2687,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       segments: [],
     };
 
-    if (!video.path) throw new Error("vídeo original não disponível");
+    if (!video.path) throw new Error("original video unavailable");
     const showCredits = opts.show_credits ?? clip.options?.show_credits ?? video.options.show_credits ?? false;
     const creditsText = showCredits
       ? resolveClipCreditsText(video, opts.credits_text ?? clip.options?.credits_text ?? video.options.credits_text)
@@ -2716,7 +2715,7 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
       onProgress: (pct) => {
         const mapped = 15 + Math.round(pct * 0.8);
         if (mapped > job.progress) {
-          setJob(job, mapped, "renderizando");
+          setJob(job, mapped, "rendering");
         }
       },
     });
@@ -2728,14 +2727,14 @@ async function processRenderJob(renderId: string, jobId: string, clip: Clip): Pr
     r.error = null;
     job.status = "done";
     job.progress = 100;
-    job.message = "pronto";
+    job.message = "ready";
     job.updated_at = now();
     saveStore();
     emitStateChange(`render:${renderId}`, `job:${jobId}`);
   } catch (err) {
-    log.error("render", `render ${renderId} falhou`, err);
+    log.error("render", `render ${renderId} failed`, err);
     r.status = "failed";
-    r.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao renderizar";
+    r.error = err instanceof Error ? err.message.slice(0, 500) : "render failed";
     job.status = "failed";
     job.error = r.error;
     job.updated_at = now();
@@ -2756,9 +2755,9 @@ export function startScheduler(): void {
           const acc = db.accounts.get(post.account_id);
           const render = db.renders.get(post.render_id);
           const prov = getProvider(post.provider);
-          if (!acc || !prov) throw new Error("conta ou provedor removido");
+          if (!acc || !prov) throw new Error("account or provider was removed");
           if (!render?.path || !fs.existsSync(render.path)) {
-            throw new Error("arquivo do render não existe mais");
+            throw new Error("rendered file no longer exists");
           }
           const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
           const targets =
@@ -2778,9 +2777,9 @@ export function startScheduler(): void {
           post.result = JSON.stringify(res);
           post.error = null;
         } catch (err) {
-          log.error("scheduler", `post ${post.id} falhou`, err);
+          log.error("scheduler", `post ${post.id} failed`, err);
           post.status = "failed";
-          post.error = err instanceof Error ? err.message.slice(0, 500) : "falha ao publicar";
+          post.error = err instanceof Error ? err.message.slice(0, 500) : "publish failed";
         }
       }
     }

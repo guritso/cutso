@@ -35,13 +35,13 @@ export function assertSafeExternalUrl(rawUrl: string): URL {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error("link inválido");
+    throw new Error("invalid URL");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("informe um link http(s)");
+    throw new Error("enter a valid http(s) URL");
   }
   if (isPrivateOrLocalHost(parsed.hostname)) {
-    throw new Error("endereço de rede privada ou local não permitido");
+    throw new Error("private or local network address not allowed");
   }
   return parsed;
 }

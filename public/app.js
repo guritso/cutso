@@ -152,7 +152,7 @@ function fmtDate(ts) {
 
 function toast(m) {
   const t = $("#toast");
-  t.textContent = m;
+  t.textContent = I18N.tr(String(m ?? ""));
   t.classList.add("show");
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.remove("show"), 3400);
@@ -1437,7 +1437,7 @@ async function viewVideo(id) {
           : ""
       }
       ${v.status === "failed" ? `<div class="err">${esc(v.error)}</div>` : ""}
-      ${v.warning ? `<div class="warn-box"><strong>Aviso:</strong> <span data-no-i18n>${esc(v.warning)}</span></div>` : ""}
+      ${v.warning ? `<div class="warn-box"><strong>Aviso:</strong> <span>${esc(v.warning)}</span></div>` : ""}
     </div>
 
     <details class="card" id="trDetails" data-video-id="${esc(id)}" style="margin-bottom:18px" ${
@@ -3139,6 +3139,7 @@ async function viewSettings(freshToken = null) {
                   <div class="list-item" style="padding:7px 0">
                     <div>
                       <strong>${esc(s.client_name)}</strong>
+                      ${s.token_label && s.token_label !== s.client_name ? `<span class="mut" style="font-size:11.5px;margin-left:6px" data-no-i18n>${esc(s.token_label)}</span>` : ""}
                       <div class="mut" style="font-size:12px"><code class="mono">${esc(s.last_tool || "—")}</code> · ${fmtDate(s.last_seen)}</div>
                     </div>
                     <button class="btn danger sm" data-disc="${s.id}">Desconectar</button>
@@ -3497,6 +3498,9 @@ const autofillObserver = new MutationObserver(() => suppressNonLoginAutofill(doc
 autofillObserver.observe(document.body, { childList: true, subtree: true });
 
 window.addEventListener("hashchange", route);
+window.addEventListener("cutso:langchange", () => {
+  if (location.hash === "#/posts") route();
+});
 fetch("/api/config", { credentials: "same-origin" })
   .then((r) => r.json())
   .then((c) => {

@@ -121,18 +121,18 @@ export function hookScore(first: string, second = ""): [number, string[]] {
   const why: string[] = [];
   if (text.includes("?")) {
     s += 0.45;
-    why.push("pergunta no início");
+    why.push("opening question");
   }
   if (toks.length > 0 && INTERROG.has(toks[0])) {
     s += 0.2;
   }
   if (/\d/.test(text)) {
     s += 0.15;
-    why.push("número no gancho");
+    why.push("number in hook");
   }
   if (toks.some((t) => HOOK_WORDS.has(t))) {
     s += 0.25;
-    why.push("palavra forte no gancho");
+    why.push("strong hook word");
   }
   if (toks.includes("you") || toks.includes("você") || toks.includes("voce")) {
     s += 0.1;
@@ -189,11 +189,11 @@ function scoreWindow(
   const focusDict = focus ? FOCUS_KEYWORDS[focus] : undefined;
   if (focusDict && toks.some((t) => focusDict.has(t))) {
     focusBoost += 0.12;
-    why.push(`foco: ${focus}`);
+    why.push(`focus: ${focus}`);
   }
   if (customTerms && customTerms.size > 0 && toks.some((t) => customTerms.has(t))) {
     focusBoost += 0.18;
-    why.push("corresponde ao tema");
+    why.push("matches custom topic");
   }
 
   const score =
@@ -208,9 +208,9 @@ function scoreWindow(
     0.25 * Math.min(filler * 6, 1);
 
   const rating = Math.max(0.0, Math.min(10.0, 10 * (0.18 + 1.05 * score)));
-  if (endsClean === 1.0) why.push("termina em fim de frase");
+  if (endsClean === 1.0) why.push("ends cleanly at sentence boundary");
   if (wps >= 2.2 && wps <= 3.3) {
-    why.push(`ritmo bom (${wps.toFixed(1)} palavras/s)`);
+    why.push(`good pace (${wps.toFixed(1)} words/s)`);
   }
   return [rating, why];
 }
@@ -355,7 +355,7 @@ export function selectClips(
       title: pickTitle(win),
       description: desc.slice(0, 160),
       hashtags: pickHashtags(text),
-      reason: why.join("; ") || "trecho coeso e completo",
+      reason: why.join("; ") || "cohesive and complete segment",
     };
   });
 

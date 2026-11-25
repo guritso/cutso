@@ -43,7 +43,7 @@ function defaultValidate(fields: ProviderField[], creds: Record<string, unknown>
     .filter((f) => !String(creds[f.key] ?? "").trim())
     .map((f) => f.label);
   if (missing.length > 0) {
-    throw new Error("faltando: " + missing.join(", "));
+    throw new Error("missing: " + missing.join(", "));
   }
 }
 
@@ -84,7 +84,7 @@ const YouTubeProvider: Provider = {
     });
     if (!tokenRes.ok) {
       throw new Error(
-        "YouTube: falha ao renovar token: " + (await tokenRes.text()).slice(0, 200)
+        "YouTube: failed to refresh token: " + (await tokenRes.text()).slice(0, 200)
       );
     }
     const { access_token: tok } = (await tokenRes.json()) as {
@@ -118,7 +118,7 @@ const YouTubeProvider: Provider = {
       throw new Error("YouTube: " + (await initRes.text()).slice(0, 300));
     }
     const uploadUrl = initRes.headers.get("location");
-    if (!uploadUrl) throw new Error("YouTube: URL de upload ausente");
+    if (!uploadUrl) throw new Error("YouTube: missing upload URL");
     const upRes = await fetch(uploadUrl, {
       method: "PUT",
       headers: { "Content-Type": "video/mp4" },
@@ -233,7 +233,7 @@ const InstagramProvider: Provider = {
   async publish(_videoPath, title, description, creds, _network, publicUrl) {
     if (!publicUrl || !publicUrl.startsWith("https://")) {
       throw new Error(
-        "Instagram precisa de CUTSO_PUBLIC_URL em HTTPS acessível pela internet"
+        "Instagram requires a publicly reachable HTTPS CUTSO_PUBLIC_URL"
       );
     }
     const uid = creds.ig_user_id;
@@ -268,12 +268,12 @@ const InstagramProvider: Provider = {
         break;
       }
       if (st.status_code === "ERROR") {
-        throw new Error("Instagram recusou o vídeo: " + JSON.stringify(st));
+        throw new Error("Instagram rejected the video: " + JSON.stringify(st));
       }
       await sleep(5000);
     }
     if (!ready) {
-      throw new Error("Instagram: tempo esgotado processando o vídeo");
+      throw new Error("Instagram: timed out processing video");
     }
     const pubRes = await fetch(`${GRAPH_API}/${uid}/media_publish`, {
       method: "POST",
@@ -404,7 +404,7 @@ const TikTokProvider: Provider = {
         return { id: pid, url: "" };
       }
       if (st.data?.status === "FAILED") {
-        throw new Error("TikTok recusou: " + String(st.data.fail_reason));
+        throw new Error("TikTok rejected: " + String(st.data.fail_reason));
       }
       await sleep(5000);
     }
@@ -427,7 +427,7 @@ export async function syncPostizIntegrations(
   rawApiKey: string
 ): Promise<{ baseUrl: string; channels: PostizChannel[] }> {
   const apiKey = rawApiKey.trim();
-  if (!apiKey) throw new Error("informe a Chave de API do Postso");
+  if (!apiKey) throw new Error("enter the Postso API key");
   const clean = rawBaseUrl.trim().replace(/\/+$/, "");
   assertSafeExternalUrl(clean);
 
@@ -435,7 +435,7 @@ export async function syncPostizIntegrations(
     ? [clean]
     : [clean, `${clean}/api/public/v1`];
 
-  let lastErr = "não foi possível conectar ao Postso";
+  let lastErr = "could not connect to Postso";
   for (const base of candidates) {
     assertSafeExternalUrl(base);
     const res = await fetch(`${base}/integrations`, {
@@ -447,7 +447,7 @@ export async function syncPostizIntegrations(
       continue;
     }
     if (res.status === 401 || res.status === 403) {
-      throw new Error("Chave de API do Postso inválida ou sem permissão");
+      throw new Error("Invalid Postso API key or missing permission");
     }
     if (!res.ok) {
       lastErr = `Postso (${res.status}): ${(await res.text()).slice(0, 200)}`;
@@ -478,7 +478,7 @@ export async function syncPostizIntegrations(
       });
     }
     if (channels.length === 0) {
-      throw new Error("Nenhuma rede conectada encontrada neste workspace do Postso");
+      throw new Error("No connected networks found in this Postso workspace");
     }
     return { baseUrl: base, channels };
   }
@@ -608,7 +608,7 @@ const PostizProvider: Provider = {
           ? [{ id: creds.integration_id, identifier: network || "youtube" }]
           : [];
     if (targets.length === 0) {
-      throw new Error("nenhum canal do Postso selecionado para publicar");
+      throw new Error("no Postso channel selected to publish");
     }
 
     const buf = fs.readFileSync(videoPath);
@@ -628,7 +628,7 @@ const PostizProvider: Provider = {
     }
     const media = (await upRes.json()) as { id?: string; path?: string };
     if (!media?.id || !media?.path) {
-      throw new Error("Postso (upload): resposta sem id/path da mídia");
+      throw new Error("Postso (upload): response missing media id/path");
     }
     const postRes = await fetch(`${base}/posts`, {
       method: "POST",
@@ -701,7 +701,7 @@ const WebhookProvider: Provider = {
   validateCredentials(creds) {
     const url = String(creds.url ?? "");
     if (!url.startsWith("http://") && !url.startsWith("https://")) {
-      throw new Error("informe a URL do webhook");
+      throw new Error("enter the webhook URL");
     }
   },
   async publish(videoPath, title, description, creds, network) {
@@ -725,7 +725,7 @@ const WebhookProvider: Provider = {
     if (res.status >= 300) {
       const txt = await res.text();
       throw new Error(
-        `Webhook respondeu ${res.status}: ${txt.slice(0, 200)}`
+        `Webhook returned ${res.status}: ${txt.slice(0, 200)}`
       );
     }
     return { id: "", url: "", note: `webhook ${res.status}` };

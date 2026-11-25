@@ -467,10 +467,10 @@ export async function renderClip(params: {
   onProgress?: (pct: number) => void;
 }): Promise<{ duration: number; size: number }> {
   const dur = params.end - params.start;
-  if (dur <= 0) throw new Error("fim precisa ser maior que o início");
+  if (dur <= 0) throw new Error("end must be greater than start");
   if (params.maxSeconds && params.maxSeconds > 0 && dur > params.maxSeconds) {
     throw new Error(
-      `o corte tem ${dur.toFixed(1)}s e o limite configurado é ${params.maxSeconds.toFixed(0)}s`
+      `clip is ${dur.toFixed(1)}s long and the configured limit is ${params.maxSeconds.toFixed(0)}s`
     );
   }
 
@@ -510,7 +510,7 @@ export async function renderClip(params: {
 
   // Nunca gera "render de mentira": sem o vídeo original, falha com erro claro.
   if (!params.videoPath || !fs.existsSync(params.videoPath)) {
-    throw new Error("vídeo original não disponível no servidor; importe o vídeo novamente");
+    throw new Error("original video is not available on the server; import the video again");
   }
 
   const vf =
@@ -601,7 +601,7 @@ export async function renderClip(params: {
     });
   } catch (err) {
     const reason = lastLine((err as { stderr?: string }).stderr || "") || (err as Error).message.slice(0, 200);
-    throw new Error(`ffmpeg falhou: ${reason}`);
+    throw new Error(`ffmpeg failed: ${reason}`);
   }
 
   const stat = fs.statSync(params.outPath);
