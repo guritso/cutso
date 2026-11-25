@@ -179,8 +179,8 @@ export interface Transcript {
   language: string;
   duration: number;
   /**
-   * whisper = transcrição local do áudio (faster-whisper) com tempo por palavra.
-   * youtube = legenda do YouTube (só usada se o Whisper não estiver disponível).
+   * youtube = legenda do YouTube (tentada primeiro em links do YouTube).
+   * whisper = transcrição local do áudio (faster-whisper) usada quando não há legenda ou ao re-transcrever.
    * manual  = texto colado pelo usuário.
    * none    = sem transcrição.
    * "audio" e "gemini" existem só em dados antigos.

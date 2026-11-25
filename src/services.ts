@@ -406,8 +406,14 @@ function extractDurationFromWatchHtml(html: string): number {
   return 0;
 }
 
-async function fetchYouTubeWatchHtml(ytId: string, userId?: number): Promise<string | null> {
+async function fetchYouTubeWatchHtml(
+  ytId: string,
+  userId?: number,
+  workerSignal?: AbortSignal
+): Promise<string | null> {
+  if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   const cookieHeader = getYouTubeCookieHeader(userId);
+  const combo = combineAbortSignals(AbortSignal.timeout(9000), workerSignal);
   try {
     const pageRes = await fetch(`https://www.youtube.com/watch?v=${ytId}`, {
       headers: {
@@ -416,25 +422,31 @@ async function fetchYouTubeWatchHtml(ytId: string, userId?: number): Promise<str
         "User-Agent":
           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
       },
-      signal: AbortSignal.timeout(9000),
+      signal: combo.signal,
     });
     if (!pageRes.ok) return null;
     return await pageRes.text();
-  } catch {
+  } catch (err) {
+    if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
     return null;
+  } finally {
+    combo.cleanup();
   }
 }
 
 async function fetchYouTubePlayerJson(
   ytId: string,
-  userId?: number
+  userId?: number,
+  workerSignal?: AbortSignal
 ): Promise<{
   duration: number;
   title?: string;
   author?: string;
   captionTracks?: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
 } | null> {
+  if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   const cookieHeader = getYouTubeCookieHeader(userId);
+  const combo = combineAbortSignals(AbortSignal.timeout(7000), workerSignal);
   try {
     const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
       method: "POST",
@@ -455,7 +467,7 @@ async function fetchYouTubePlayerJson(
           },
         },
       }),
-      signal: AbortSignal.timeout(7000),
+      signal: combo.signal,
     });
     if (!res.ok) return null;
     const json = (await res.json()) as {
@@ -473,8 +485,11 @@ async function fetchYouTubePlayerJson(
       author: json?.videoDetails?.author,
       captionTracks: json?.captions?.playerCaptionsTracklistRenderer?.captionTracks,
     };
-  } catch {
+  } catch (err) {
+    if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
     return null;
+  } finally {
+    combo.cleanup();
   }
 }
 
@@ -650,21 +665,30 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
   return { title, author, duration, duration_detected, resolution, thumbnail_url };
 }
 
-async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Transcript | null> {
+async function fetchYouTubeTranscript(
+  url: string,
+  userId?: number,
+  workerSignal?: AbortSignal
+): Promise<Transcript | null> {
   const ytId = extractYouTubeId(url);
   if (!ytId) return null;
+  if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   try {
-    const html = await fetchYouTubeWatchHtml(ytId, userId);
+    const html = await fetchYouTubeWatchHtml(ytId, userId, workerSignal);
     let duration = html ? extractDurationFromWatchHtml(html) : 0;
     let tracks: Array<{ baseUrl?: string; languageCode?: string; kind?: string }> = [];
 
     const capMatch = html?.match(/"captionTracks":(\[[^\]]+\])/);
     if (capMatch) {
-      tracks = JSON.parse(capMatch[1]) as typeof tracks;
+      try {
+        tracks = JSON.parse(capMatch[1]) as typeof tracks;
+      } catch {
+        tracks = [];
+      }
     }
 
     if (!tracks.length) {
-      const player = await fetchYouTubePlayerJson(ytId, userId);
+      const player = await fetchYouTubePlayerJson(ytId, userId, workerSignal);
       if (player) {
         if (!duration && player.duration > 0) duration = player.duration;
         if (player.captionTracks?.length) tracks = player.captionTracks;
@@ -675,15 +699,18 @@ async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Tra
     const track =
       tracks.find((t) => t.languageCode?.startsWith("pt") && t.kind !== "asr") ||
       tracks.find((t) => t.languageCode?.startsWith("pt")) ||
+      tracks.find((t) => t.languageCode?.startsWith("en") && t.kind !== "asr") ||
       tracks.find((t) => t.languageCode?.startsWith("en")) ||
+      tracks.find((t) => t.kind !== "asr") ||
       tracks[0];
 
     if (!track?.baseUrl) return null;
 
+    const capCombo = combineAbortSignals(AbortSignal.timeout(8000), workerSignal);
     const capRes = await fetch(track.baseUrl, {
       headers: { Cookie: getYouTubeCookieHeader(userId) },
-      signal: AbortSignal.timeout(8000),
-    });
+      signal: capCombo.signal,
+    }).finally(() => capCombo.cleanup());
     if (!capRes.ok) return null;
     const xml = await capRes.text();
 
@@ -693,7 +720,7 @@ async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Tra
     while ((m = re.exec(xml)) !== null) {
       const start = Number(m[1]);
       const dur = Number(m[2]);
-      const text = decodeXmlEntities(m[3]);
+      const text = decodeXmlEntities(m[3].replace(/<[^>]+>/g, " "));
       if (!text) continue;
       const end = start + Math.max(0.2, dur);
       const parts = text.split(/\s+/).filter(Boolean);
@@ -709,6 +736,50 @@ async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Tra
         })),
       });
     }
+
+    // Fallback for timedtext format 3 (<p t="ms" d="ms">...<s>word</s></p>)
+    if (!segments.length && xml.includes("<p ")) {
+      const pRe = /<p\b[^>]*\bt="(\d+)"[^>]*\bd="(\d+)"[^>]*>([\s\S]*?)<\/p>/g;
+      let pm: RegExpExecArray | null;
+      while ((pm = pRe.exec(xml)) !== null) {
+        const start = Number(pm[1]) / 1000;
+        const dur = Math.max(0.2, Number(pm[2]) / 1000);
+        const end = start + dur;
+        const rawInner = pm[3];
+        const text = decodeXmlEntities(rawInner.replace(/<[^>]+>/g, " "));
+        if (!text) continue;
+
+        const words: TranscriptWord[] = [];
+        const sRe = /<s\b(?:[^>]*\bt="(\d+)")?[^>]*>([\s\S]*?)<\/s>/g;
+        let sm: RegExpExecArray | null;
+        const timedTokens: Array<{ start: number; w: string }> = [];
+        while ((sm = sRe.exec(rawInner)) !== null) {
+          const wText = decodeXmlEntities(sm[2]);
+          if (!wText) continue;
+          const offsetSec = sm[1] ? Number(sm[1]) / 1000 : 0;
+          for (const part of wText.split(/\s+/).filter(Boolean)) {
+            timedTokens.push({ start: start + offsetSec, w: part });
+          }
+        }
+
+        if (timedTokens.length > 0) {
+          for (let i = 0; i < timedTokens.length; i++) {
+            const ws = Math.max(start, Math.min(end - 0.05, timedTokens[i].start));
+            const nextS = i + 1 < timedTokens.length ? timedTokens[i + 1].start : end;
+            const we = Math.max(ws + 0.05, Math.min(end, nextS));
+            words.push({ w: timedTokens[i].w, start: ws, end: we });
+          }
+        } else {
+          const parts = text.split(/\s+/).filter(Boolean);
+          const wDur = (end - start) / Math.max(parts.length, 1);
+          parts.forEach((w, i) => {
+            words.push({ w, start: start + i * wDur, end: start + (i + 1) * wDur });
+          });
+        }
+        segments.push({ start, end, text, words });
+      }
+    }
+
     if (!segments.length) return null;
     return {
       language: track.languageCode || "und",
@@ -717,6 +788,9 @@ async function fetchYouTubeTranscript(url: string, userId?: number): Promise<Tra
       segments,
     };
   } catch (err) {
+    if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
+      throw new ShutdownInterruptedError();
+    }
     log.warn("captions", "failed to read YouTube captions", err);
     return null;
   }
@@ -1301,8 +1375,9 @@ export async function waitForJob(
 const IN_PROGRESS = ["queued", "downloading", "transcribing"];
 
 /**
- * Transcription always comes from audio (Whisper). YouTube captions are only used
- * as a fallback when Whisper is unavailable or failed.
+ * For YouTube URLs, tries YouTube captions first (faster and avoids CPU transcription).
+ * Falls back to local Whisper transcription when no YouTube captions are available
+ * (or for non-YouTube sources / local uploads).
  */
 async function transcribeMedia(
   mediaPath: string,
@@ -1319,6 +1394,36 @@ async function transcribeMedia(
     appendLog(video, job, "transcribe", "Skipping transcription as requested", "info", true);
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
+
+  const isYouTube = Boolean(captions && extractYouTubeId(captions.url));
+  if (captions && isYouTube) {
+    setJob(job, 48, "fetching YouTube captions");
+    appendLog(video, job, "transcribe", "Checking YouTube captions first...", "info", true);
+    const yt =
+      (await fetchYouTubeTranscript(captions.url, captions.userId, workerSignal)) ||
+      (await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal));
+    if (workerSignal?.aborted || shuttingDown) {
+      throw new ShutdownInterruptedError();
+    }
+    if (video?.options?.skip_transcription) {
+      appendLog(video, job, "transcribe", "Skipping transcription as requested", "info", true);
+      return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
+    }
+    if (yt && yt.segments.length > 0) {
+      appendLog(
+        video,
+        job,
+        "transcribe",
+        `YouTube captions loaded: ${yt.segments.length} segments (lang=${yt.language}) — skipping Whisper`,
+        "info",
+        true
+      );
+      setJob(job, video?.options?.save_as_draft ? 94 : 84, "YouTube captions loaded");
+      return { transcript: yt, warning: null };
+    }
+    appendLog(video, job, "transcribe", "No YouTube captions available — falling back to local Whisper", "info", true);
+  }
+
   const range: [number, number] = video?.options?.save_as_draft ? [52, 96] : [52, 84];
   const w = await runWhisper(mediaPath, duration, job, undefined, video, range, workerSignal);
   if (w.skipped || video?.options?.skip_transcription) {
@@ -1330,27 +1435,24 @@ async function transcribeMedia(
     throw new ShutdownInterruptedError();
   }
   const warning = `local transcription failed: ${w.error}`;
-  if (captions) {
-    setJob(job, 70, "fetching YouTube captions");
-    appendLog(video, job, "transcribe", "Trying YouTube captions fallback...", "warn", true);
-    const yt =
-      (await fetchYouTubeTranscript(captions.url, captions.userId)) ||
-      (await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId));
+  if (captions && !isYouTube) {
+    setJob(job, 70, "fetching captions");
+    appendLog(video, job, "transcribe", "Trying subtitle download fallback...", "warn", true);
+    const subs = await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal);
     if (workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
     }
-    if (yt) {
+    if (subs && subs.segments.length > 0) {
       appendLog(
         video,
         job,
         "transcribe",
-        `YouTube captions loaded: ${yt.segments.length} segments (lang=${yt.language})`,
+        `Captions loaded: ${subs.segments.length} segments (lang=${subs.language})`,
         "info",
         true
       );
-      return { transcript: yt, warning: `${warning} — using YouTube captions` };
+      return { transcript: subs, warning: `${warning} — using captions` };
     }
-    appendLog(video, job, "transcribe", "No YouTube captions available", "warn", true);
   }
   return { transcript: { language: "und", duration, source: "none", segments: [] }, warning };
 }
@@ -1686,8 +1788,10 @@ async function downloadSubsWithYtDlp(
   url: string,
   vDir: string,
   fallbackDuration: number,
-  userId?: number
+  userId?: number,
+  workerSignal?: AbortSignal
 ): Promise<Transcript | null> {
+  if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   if (!(await hasYtDlp())) return null;
   try {
     assertSafeExternalUrl(url);
@@ -1699,7 +1803,7 @@ async function downloadSubsWithYtDlp(
         "--write-auto-subs",
         "--write-subs",
         "--sub-langs",
-        "pt.*,en.*",
+        "pt.*,en.*,es.*",
         "--sub-format",
         "srv1/vtt",
         ...buildYtDlpBaseArgs(userId),
@@ -1707,15 +1811,14 @@ async function downloadSubsWithYtDlp(
         outTpl,
         url,
       ],
-      { timeout: 30000, maxBuffer: 5 * 1024 * 1024 }
+      { timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
     );
     const files = fs
       .readdirSync(vDir)
       .filter((f) => f.startsWith("subs.") && (f.endsWith(".srv1") || f.endsWith(".vtt")))
       .sort((a, b) => {
-        const aPt = a.includes(".pt") ? 0 : 1;
-        const bPt = b.includes(".pt") ? 0 : 1;
-        return aPt - bPt;
+        const rank = (name: string) => (name.includes(".pt") ? 0 : name.includes(".en") ? 1 : 2);
+        return rank(a) - rank(b);
       });
     for (const f of files) {
       const tr = parseSubtitleFileToTranscript(path.join(vDir, f), fallbackDuration);
@@ -1723,8 +1826,19 @@ async function downloadSubsWithYtDlp(
     }
     return null;
   } catch (err) {
+    if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
+      throw new ShutdownInterruptedError();
+    }
     log.warn("captions", "yt-dlp failed to download captions", lastLine((err as { stderr?: string }).stderr || "") || err);
     return null;
+  } finally {
+    try {
+      for (const f of fs.readdirSync(vDir)) {
+        if (f.startsWith("subs.")) fs.rmSync(path.join(vDir, f), { force: true });
+      }
+    } catch {
+      // ignore cleanup errors
+    }
   }
 }
 
