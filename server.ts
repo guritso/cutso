@@ -141,7 +141,8 @@ function isHttpsRequest(req: Request): boolean {
     req.secure ||
     xfProto === "https" ||
     String(req.headers.origin || "").startsWith("https://") ||
-    String(req.headers.referer || "").startsWith("https://")
+    String(req.headers.referer || "").startsWith("https://") ||
+    auth.getRequestOrigin(req).startsWith("https://")
   );
 }
 

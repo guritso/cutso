@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL, SECRET_KEY } from "./config.js";
+import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL, SECRET_KEY, isLocalOrPrivateHost } from "./config.js";
 import { allocUserId, db, now, saveStore } from "./store.js";
 
 export const COOKIE = "cutso_session";
@@ -196,26 +196,6 @@ export function publicRenderUrl(renderId: string, baseOrigin?: string): string |
   return `${origin}/public/render/${tok}.mp4`;
 }
 
-function isLocalOrPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!h || h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
-  if (!h.includes(".")) return true;
-  if (/\.(local|internal|lan|localhost|test)$/i.test(h)) return true;
-  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!ipv4) return false;
-  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    a >= 224
-  );
-}
-
 function headerFirst(val: string | string[] | undefined): string {
   return String(Array.isArray(val) ? val[0] : val || "")
     .split(",")[0]
@@ -239,7 +219,7 @@ function detectHttpsScheme(
 
   const forwarded = String(headers.forwarded || "");
   if (forwarded) {
-    const m = forwarded.match(/\bproto=(https|http)\b/i);
+    const m = forwarded.match(/\bproto="?(https|http)"?\b/i);
     if (m && m[1].toLowerCase() === "https") return "https";
   }
 
@@ -275,24 +255,15 @@ function detectHttpsScheme(
     }
   }
 
-  // Public FQDN behind a reverse proxy (Cloudflare/Traefik/Nginx) without explicit non-443 port:
-  // inner HTTP hops often overwrite X-Forwarded-Proto to "http", so infer HTTPS for standard public URLs.
+  // Public FQDN on standard port (no explicit port or :443):
+  // Reverse proxies / tunnels (Cloudflare, Traefik, Nginx) may omit proxy headers
+  // or overwrite X-Forwarded-Proto to "http" on inner hops; OAuth/MCP requires https://.
   const portMatch = rawHost.match(/:(\d{1,5})$/);
   const explicitPort = portMatch ? portMatch[1] : "";
-  const hasProxyHint = Boolean(
-    headers["cf-ray"] ||
-      headers["cf-connecting-ip"] ||
-      headers["x-forwarded-for"] ||
-      headers["x-forwarded-host"] ||
-      headers["x-real-ip"] ||
-      headers.forwarded ||
-      headers.via
-  );
   if (
     rawHost &&
     !isLocalOrPrivateHost(hostOnly) &&
-    (!explicitPort || explicitPort === "443") &&
-    hasProxyHint
+    (!explicitPort || explicitPort === "443")
   ) {
     return "https";
   }
@@ -312,7 +283,7 @@ export function getRequestOrigin(req: {
     try {
       const pub = new URL(PUBLIC_URL);
       if (!rawHost || rawHost.replace(/:\d+$/, "").toLowerCase() === pub.hostname.toLowerCase()) {
-        return PUBLIC_URL;
+        return pub.origin;
       }
     } catch {
       return PUBLIC_URL;

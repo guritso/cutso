@@ -26,11 +26,61 @@ export const PYTHON_BIN = process.env.CUTSO_PYTHON || "python3";
 export const COOKIES_FILE = process.env.CUTSO_COOKIES || "";
 
 export const SECRET_KEY = process.env.CUTSO_SECRET_KEY || "";
+export function isLocalOrPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h || h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (!h.includes(".")) return true;
+  if (/\.(local|internal|lan|localhost|test)$/i.test(h)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ipv4) return false;
+  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  );
+}
+
+function normalizePublicUrl(raw: string | undefined, port: number): { explicit: boolean; url: string } {
+  const trimmed = String(raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return { explicit: false, url: `http://localhost:${port}` };
+  }
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  let candidate = trimmed;
+  if (!hasScheme) {
+    const hostPort = trimmed.split("/")[0];
+    const portMatch = hostPort.match(/:(\d{1,5})$/);
+    const explicitPort = portMatch ? portMatch[1] : "";
+    const hostOnly = hostPort.replace(/:\d+$/, "");
+    const useHttp = isLocalOrPrivateHost(hostOnly) || (Boolean(explicitPort) && explicitPort !== "443");
+    candidate = `${useHttp ? "http" : "https"}://${trimmed}`;
+  }
+  try {
+    const u = new URL(candidate);
+    if (
+      u.protocol === "http:" &&
+      !isLocalOrPrivateHost(u.hostname) &&
+      (!u.port || u.port === "443")
+    ) {
+      u.protocol = "https:";
+      if (u.port === "443") u.port = "";
+    }
+    return { explicit: true, url: u.origin };
+  } catch {
+    return { explicit: true, url: candidate.replace(/\/+$/, "") };
+  }
+}
+
 export const PORT = 3000;
-export const HAS_EXPLICIT_PUBLIC_URL = Boolean((process.env.CUTSO_PUBLIC_URL || "").trim());
-export const PUBLIC_URL = (
-  process.env.CUTSO_PUBLIC_URL || `http://localhost:${PORT}`
-).replace(/\/+$/, "");
+const normalizedPublic = normalizePublicUrl(process.env.CUTSO_PUBLIC_URL, PORT);
+export const HAS_EXPLICIT_PUBLIC_URL = normalizedPublic.explicit;
+export const PUBLIC_URL = normalizedPublic.url;
 
 export function ensureDirs(): void {
   for (const dir of [DATA_DIR, VIDEOS_DIR, RENDERS_DIR, UPLOADS_DIR]) {
