@@ -12,7 +12,13 @@ import {
   testUserAiConfig,
 } from "./src/ai.js";
 import { COOKIES_FILE, PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
-import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
+import {
+  checkPotProvider,
+  deleteUserCookies,
+  getUserCookiesFilePath,
+  getYouTubeAccessInfo,
+  saveUserCookies,
+} from "./src/cookies.js";
 import { renderErrorPage, wantsHtmlError } from "./src/errorPage.js";
 import {
   createMcpToken,
@@ -248,7 +254,9 @@ app.get("/api/config", async (req, res) => {
   const uid = auth.readToken(bearerToken || cookieToken);
   const admin = uid !== null && auth.isAdmin(uid);
   const aiInfo = uid !== null ? getUserAiPublicInfo(uid, admin) : null;
-  const whisperAvail = uid !== null ? await hasWhisper() : false;
+  const [whisperAvail, ytAccess] = uid !== null
+    ? await Promise.all([hasWhisper(), getYouTubeAccessInfo(uid, admin)])
+    : [false, null];
   res.json({
     registration_open: auth.registrationOpen(),
     max_reel_seconds: null,
@@ -258,6 +266,9 @@ app.get("/api/config", async (req, res) => {
           gemini_configured: Boolean(aiInfo?.configured),
           ai: aiInfo,
           whisper_available: whisperAvail,
+          cookies_configured: Boolean(getUserCookiesFilePath(uid)),
+          youtube_ready: Boolean(ytAccess?.configured),
+          pot_active: Boolean(ytAccess?.pot_active),
         }
       : {}),
     ...(admin ? { whisper_model: whisperInfo().model } : {}),
@@ -811,26 +822,26 @@ app.get(/^\/public\/render\/([^/]+)\.mp4$/, (req, res) => {
 
 // ---------- configurações (cookies YouTube + MCP) ----------
 
-app.get("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+app.get("/api/settings/cookies", currentUser, async (req: AuthedRequest, res) => {
   noStore(res);
-  res.json(getUserCookiesInfo(req.uid!, auth.isAdmin(req.uid)));
+  res.json(await getYouTubeAccessInfo(req.uid!, auth.isAdmin(req.uid)));
 });
 
-app.put("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+app.put("/api/settings/cookies", currentUser, async (req: AuthedRequest, res) => {
   noStore(res);
   try {
     const raw = String(req.body?.cookies || "");
-    const info = saveUserCookies(req.uid!, raw);
-    res.json(info);
+    saveUserCookies(req.uid!, raw);
+    res.json(await getYouTubeAccessInfo(req.uid!, auth.isAdmin(req.uid)));
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "invalid cookies" });
   }
 });
 
-app.delete("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+app.delete("/api/settings/cookies", currentUser, async (req: AuthedRequest, res) => {
   noStore(res);
   deleteUserCookies(req.uid!);
-  res.json({ ok: true });
+  res.json({ ok: true, ...(await getYouTubeAccessInfo(req.uid!, auth.isAdmin(req.uid))) });
 });
 
 app.get("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
@@ -922,11 +933,26 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedReq
       available: await hasWhisper(),
       model: whisperInfo().model,
     },
+    pot: await checkPotProvider(),
     env_defaults: {
       gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
     },
   });
+});
+
+app.post("/api/admin/pot/test", currentUser, requireAdmin, async (_req: AuthedRequest, res) => {
+  noStore(res);
+  const status = await checkPotProvider(true);
+  if (!status.configured) {
+    res.status(400).json({ detail: "POT provider URL is not configured" });
+    return;
+  }
+  if (!status.available) {
+    res.status(400).json({ detail: status.error || "POT provider unreachable" });
+    return;
+  }
+  res.json({ ok: true, ...status });
 });
 
 app.post("/api/admin/registration", currentUser, requireAdmin, (req: AuthedRequest, res) => {

@@ -1,7 +1,57 @@
 import fs from "node:fs";
 import path from "node:path";
-import { COOKIES_FILE, DATA_DIR, ensureDirs } from "./config.js";
+import { COOKIES_FILE, DATA_DIR, POT_PROVIDER_URL, ensureDirs } from "./config.js";
 import { db, now, saveStore } from "./store.js";
+
+export interface PotProviderStatus {
+  configured: boolean;
+  available: boolean;
+  url: string;
+  latency_ms?: number;
+  error?: string;
+}
+
+let cachedPotStatus: { ts: number; status: PotProviderStatus } | null = null;
+
+export async function checkPotProvider(force = false): Promise<PotProviderStatus> {
+  if (!POT_PROVIDER_URL) {
+    return { configured: false, available: false, url: "" };
+  }
+  const nowMs = Date.now();
+  if (!force && cachedPotStatus && nowMs - cachedPotStatus.ts < 20_000) {
+    return cachedPotStatus.status;
+  }
+  const t0 = Date.now();
+  try {
+    const res = await fetch(`${POT_PROVIDER_URL}/ping`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    const status: PotProviderStatus = res.ok
+      ? {
+          configured: true,
+          available: true,
+          url: POT_PROVIDER_URL,
+          latency_ms: Date.now() - t0,
+        }
+      : {
+          configured: true,
+          available: false,
+          url: POT_PROVIDER_URL,
+          error: `HTTP ${res.status}`,
+        };
+    cachedPotStatus = { ts: nowMs, status };
+    return status;
+  } catch (err) {
+    const status: PotProviderStatus = {
+      configured: true,
+      available: false,
+      url: POT_PROVIDER_URL,
+      error: err instanceof Error ? err.message : "unreachable",
+    };
+    cachedPotStatus = { ts: nowMs, status };
+    return status;
+  }
+}
 
 function userCookiesPath(userId: number): string {
   ensureDirs();
@@ -114,6 +164,8 @@ export function deleteUserCookies(userId: number): void {
 
 export function getUserCookiesInfo(userId: number, includeServerEnv = false): {
   configured: boolean;
+  user_configured: boolean;
+  source: "web" | "env" | "server" | "none";
   cookie_count: number;
   domains: string[];
   updated_at: number | null;
@@ -125,6 +177,8 @@ export function getUserCookiesInfo(userId: number, includeServerEnv = false): {
       if (fs.existsSync(file)) {
         return {
           configured: true,
+          user_configured: true,
+          source: "web",
           cookie_count: meta.cookie_count,
           domains: meta.domains,
           updated_at: meta.updated_at,
@@ -134,19 +188,46 @@ export function getUserCookiesInfo(userId: number, includeServerEnv = false): {
       // fall through
     }
   }
-  if (includeServerEnv && COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
+  if (COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
     return {
       configured: true,
-      cookie_count: 1,
-      domains: ["youtube.com (env)"],
+      user_configured: false,
+      source: includeServerEnv ? "env" : "server",
+      cookie_count: includeServerEnv ? 1 : 0,
+      domains: includeServerEnv ? ["youtube.com (env)"] : [],
       updated_at: null,
     };
   }
   return {
     configured: false,
+    user_configured: false,
+    source: "none",
     cookie_count: 0,
     domains: [],
     updated_at: null,
+  };
+}
+
+export async function getYouTubeAccessInfo(userId: number, includeServerDetails = false) {
+  const [pot, cookies] = await Promise.all([
+    checkPotProvider(),
+    Promise.resolve(getUserCookiesInfo(userId, includeServerDetails)),
+  ]);
+  const potActive = pot.available;
+  let source: "pot" | "pot+web" | "web" | "env" | "server" | "none" = cookies.source;
+  if (potActive) {
+    source = cookies.user_configured ? "pot+web" : "pot";
+  }
+  return {
+    configured: potActive || cookies.configured,
+    user_configured: cookies.user_configured,
+    source,
+    pot_configured: pot.configured,
+    pot_active: potActive,
+    pot_url: includeServerDetails ? pot.url : "",
+    cookie_count: cookies.cookie_count,
+    domains: cookies.domains,
+    updated_at: cookies.updated_at,
   };
 }
 

@@ -25,6 +25,21 @@ export const WHISPER_TIMEOUT = Number(process.env.CUTSO_WHISPER_TIMEOUT || 0);
 export const PYTHON_BIN = process.env.CUTSO_PYTHON || "python3";
 export const COOKIES_FILE = process.env.CUTSO_COOKIES || "";
 
+function normalizePotProviderUrl(raw: string | undefined): string {
+  const trimmed = String(raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/[\s;"'`]/.test(trimmed)) return "";
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    return u.origin;
+  } catch {
+    return "";
+  }
+}
+
+export const POT_PROVIDER_URL = normalizePotProviderUrl(process.env.CUTSO_POT_PROVIDER_URL);
+
 export const SECRET_KEY = process.env.CUTSO_SECRET_KEY || "";
 export function isLocalOrPrivateHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");

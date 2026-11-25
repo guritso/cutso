@@ -890,7 +890,24 @@ function viewConfigure() {
     const focusObj = FOCUS_OPTS.find((x) => x.id === state.focus) || FOCUS_OPTS[0];
     const analyzedMin = Math.max(1, Math.ceil((state.trimEnd - state.trimStart) / 60));
 
+    const youtubeReady = CFG.youtube_ready !== undefined ? CFG.youtube_ready : CFG.cookies_configured !== false;
+    const showCookieAlert = d.kind === "url" && youtubeReady === false;
+    const cookieAlertHtml = showCookieAlert
+      ? `<div class="warn-box" style="margin:0 0 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+           <div>
+             <strong>Acesso ao YouTube não configurado</strong>
+             <div style="margin-top:2px;color:var(--fg)">Sem PO Token ativo no servidor nem <span class="mono">cookies.txt</span>, o download ou a leitura automática da duração podem ser bloqueados pelo YouTube.</div>
+           </div>
+           <a class="btn sm" href="#/settings">Configurar acesso</a>
+         </div>`
+      : !d.duration_detected
+        ? `<div class="warn-box" style="margin:0 0 16px">
+             <strong>Duração automática indisponível neste link</strong> — ajuste a duração total em segundos abaixo antes de gerar os clipes.
+           </div>`
+        : "";
+
     app.innerHTML = `
+      ${cookieAlertHtml}
       <div class="config-layout">
         <div>
           <div class="config-block">
@@ -912,8 +929,8 @@ function viewConfigure() {
             </div>
             ${
               !d.duration_detected
-                ? `<div class="row" style="margin-top:10px">
-                     <span class="mut">Duração automática indisponível sem cookies neste link; ajuste a duração total (s) ou <a href="#/settings" style="color:var(--acc);text-decoration:underline">configure cookies.txt</a>:</span>
+                ? `<div class="warn-box row" style="margin-top:10px;justify-content:space-between">
+                     <span>Duração automática indisponível; ajuste a duração total (s)${d.kind === "url" ? ` ou <a href="#/settings" style="color:inherit;font-weight:600;text-decoration:underline">configure cookies.txt</a>` : ""}:</span>
                      <input id="totalDurInput" class="field num" type="number" min="10" max="36000" value="${state.totalDur}" style="width:110px;padding:6px 10px">
                    </div>`
                 : `<div class="mut" style="margin-top:8px">Duração real detectada: <strong class="num">${fmt(state.totalDur)}</strong> (${state.totalDur} s)</div>`
@@ -3158,6 +3175,17 @@ async function viewSettings(freshToken = null) {
   );
 
   const showCookieBox = !cookies.configured || COOKIE_EDITOR_OPEN;
+  const ytSummaryHtml = !cookies.configured
+    ? `<span class="status-text warn">Não configurado</span> — cole abaixo ou envie cookies.txt (fallback se o servidor não tiver PO Token)`
+    : cookies.source === "pot"
+      ? `<span class="status-text ok">Ativo</span> · <strong>PO Token automático do servidor</strong> <span class="mut">(cookies pessoais opcionais como fallback)</span>`
+      : cookies.source === "pot+web"
+        ? `<span class="status-text ok">Ativo</span> · <strong>PO Token automático + fallback pessoal</strong> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`
+        : cookies.source === "server"
+          ? `<span class="status-text ok">Ativo</span> · <strong>Cookies padrão do servidor</strong> <span class="mut">(cookies pessoais opcionais como fallback)</span>`
+          : cookies.source === "env"
+            ? `<span class="status-text ok">Ativo</span> · <strong>Cookies do servidor</strong> · <span class="mono">.env</span>`
+            : `<span class="status-text ok">Ativo</span> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`;
   const showAiBox = !ai.configured || AI_EDITOR_OPEN;
   const aiProviders = Array.isArray(ai.providers) ? ai.providers : [];
   const activeProv = aiProviders.find((p) => p.id === ai.provider) || aiProviders[0] || {
@@ -3178,34 +3206,37 @@ async function viewSettings(freshToken = null) {
       <div class="compact-card">
         <div class="cookie-row">
           <div>
-            <div style="font-weight:700;font-size:15px">Cookies do YouTube</div>
-            <div class="mut" style="margin-top:2px">
-              ${
-                cookies.configured
-                  ? `<span class="status-text ok">Configurado</span> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`
-                  : `<span class="status-text warn">Não configurado</span> — cole abaixo ou envie cookies.txt`
-              }
-            </div>
+            <div style="font-weight:700;font-size:15px">Acesso ao YouTube</div>
+            <div class="mut" style="margin-top:2px">${ytSummaryHtml}</div>
           </div>
           <div class="row" style="gap:8px">
             ${
               cookies.configured && !COOKIE_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">Colar / Atualizar</button>`
+                ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">${cookies.source === "pot" || cookies.source === "server" || cookies.source === "env" ? "Usar meus cookies (fallback)" : "Alterar"}</button>`
                 : ""
             }
-            <label class="btn ghost sm" style="margin:0;cursor:pointer">
-              Enviar .txt
-              <input type="file" id="cookieFile" accept=".txt" hidden>
-            </label>
-            ${cookies.configured ? `<button class="btn danger sm" type="button" id="delCookies">Remover</button>` : ""}
+            ${
+              cookies.user_configured
+                ? `<button class="btn danger sm" type="button" id="delCookies">Remover</button>`
+                : ""
+            }
           </div>
         </div>
         ${
           showCookieBox
-            ? `<div style="margin-top:10px">
+            ? `<div style="margin-top:12px">
+                 ${
+                   cookies.pot_active
+                     ? `<div class="mut" style="font-size:12px;margin-bottom:8px">O servidor já gera PO Tokens automaticamente. Só adicione seus cookies se precisar baixar vídeos restritos para sua conta.</div>`
+                     : ""
+                 }
                  <textarea class="field mono" id="cookieText" rows="2" placeholder="Cole aqui o cookies.txt ou cabeçalho Cookie: ... (salva automaticamente ao colar)"></textarea>
                  <div class="row" style="margin-top:8px">
                    <button class="btn sm" type="button" id="saveCookies">Salvar cookies</button>
+                   <label class="btn ghost sm" style="margin:0;cursor:pointer">
+                     Enviar .txt
+                     <input type="file" id="cookieFile" accept=".txt" hidden>
+                   </label>
                    ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">Cancelar</button>` : ""}
                  </div>
                </div>`
@@ -3514,6 +3545,7 @@ async function viewSettings(freshToken = null) {
     try {
       await api("/settings/cookies", { method: "PUT", body: { cookies: clean } });
       COOKIE_EDITOR_OPEN = false;
+      await refreshConfig();
       toast("Cookies atualizados no servidor");
       viewSettings();
     } catch (e) {
@@ -3534,11 +3566,13 @@ async function viewSettings(freshToken = null) {
     };
   }
 
-  $("#cookieFile").onchange = async (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    await saveCookiesRaw(await f.text());
-  };
+  if ($("#cookieFile")) {
+    $("#cookieFile").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      await saveCookiesRaw(await f.text());
+    };
+  }
 
   if ($("#cookieText")) {
     $("#cookieText").onpaste = () => {
@@ -3559,6 +3593,7 @@ async function viewSettings(freshToken = null) {
     $("#delCookies").onclick = async () => {
       await api("/settings/cookies", { method: "DELETE" });
       COOKIE_EDITOR_OPEN = false;
+      await refreshConfig();
       toast("Cookies removidos");
       viewSettings();
     };
@@ -3578,6 +3613,7 @@ async function viewAdmin() {
   const reg = data.registration || { open: true, env_locked: false };
   const users = Array.isArray(data.users) ? data.users : [];
   const whisper = data.whisper || {};
+  const pot = data.pot || {};
   const envDefaults = data.env_defaults || {};
 
   app.innerHTML = `
@@ -3643,6 +3679,16 @@ async function viewAdmin() {
 
       <div class="compact-card engine-strip">
         <div><span class="mut">Transcrição:</span> <strong>${whisper.available ? `Whisper local (${esc(whisper.model || "small")})` : "faster-whisper indisponível"}</strong></div>
+        <div class="row" style="gap:8px;align-items:center">
+          <span><span class="mut">PO Token (bgutil):</span> <strong>${
+            !pot.configured
+              ? "Não definido"
+              : pot.available
+                ? `Ativo${pot.latency_ms !== undefined ? ` (${pot.latency_ms} ms)` : ""}`
+                : `Indisponível${pot.error ? ` (${esc(pot.error)})` : ""}`
+          }</strong></span>
+          ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">Testar</button>` : ""}
+        </div>
         <div><span class="mut">Chave Gemini (.env):</span> <strong>${envDefaults.gemini_configured ? "Configurada" : "Não definida"}</strong></div>
         <div><span class="mut">Cookies (.env):</span> <strong>${envDefaults.cookies_configured ? "Configurado" : "Não definido"}</strong></div>
       </div>
@@ -3650,6 +3696,23 @@ async function viewAdmin() {
   `;
 
   wireMaintCard();
+
+  if ($("#testPotBtn")) {
+    $("#testPotBtn").onclick = async () => {
+      const btn = $("#testPotBtn");
+      btn.disabled = true;
+      btn.textContent = "Testando...";
+      try {
+        const res = await api("/admin/pot/test", { method: "POST" });
+        toast(`PO Token OK (${res.latency_ms ?? 0} ms)`);
+        viewAdmin();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = "Testar";
+      }
+    };
+  }
 
   const toggleRegBtn = $("#toggleRegBtn");
   if (toggleRegBtn) {

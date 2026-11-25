@@ -495,7 +495,32 @@
     "Configurada": "Configured",
     "Não definida": "Not set",
     "Não definido": "Not set",
-    "admin access required": "Admin access required"
+    "admin access required": "Admin access required",
+    "Cookies do YouTube não configurados": "YouTube cookies not configured",
+    "Sem": "Without",
+    ", o download ou a leitura automática da duração podem ser bloqueados pelo YouTube neste servidor.": ", downloads or automatic duration detection may be blocked by YouTube on this server.",
+    "Configurar cookies": "Set up cookies",
+    "Duração automática indisponível neste link": "Automatic duration unavailable for this link",
+    "— ajuste a duração total em segundos abaixo antes de gerar os clipes.": "— adjust the total duration in seconds below before generating clips.",
+    "Duração automática indisponível; ajuste a duração total (s)": "Automatic duration unavailable; adjust total duration (s)",
+    "ou": "or",
+    "configure cookies.txt": "set up cookies.txt",
+    "Acesso ao YouTube": "YouTube access",
+    "Acesso ao YouTube não configurado": "YouTube access not configured",
+    "Sem PO Token ativo no servidor nem": "Without an active server PO Token or",
+    ", o download ou a leitura automática da duração podem ser bloqueados pelo YouTube.": ", downloads or automatic duration detection may be blocked by YouTube.",
+    "Configurar acesso": "Configure access",
+    "— cole abaixo ou envie cookies.txt (fallback se o servidor não tiver PO Token)": "— paste below or upload cookies.txt (fallback if the server has no PO Token)",
+    "PO Token automático do servidor": "Automatic server PO Token",
+    "(cookies pessoais opcionais como fallback)": "(personal cookies optional as fallback)",
+    "PO Token automático + fallback pessoal": "Automatic PO Token + personal fallback",
+    "Cookies padrão do servidor": "Default server cookies",
+    "Cookies do servidor": "Server cookies",
+    "Usar meus cookies (fallback)": "Use my cookies (fallback)",
+    "O servidor já gera PO Tokens automaticamente. Só adicione seus cookies se precisar baixar vídeos restritos para sua conta.": "The server already generates PO Tokens automatically. Only add your cookies if you need to download videos restricted to your account.",
+    "PO Token (bgutil):": "PO Token (bgutil):",
+    "POT provider URL is not configured": "POT provider URL is not configured",
+    "POT provider unreachable": "POT provider unreachable"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -564,7 +589,10 @@
     }],
     [/^\((\d+) (vídeo|vídeos) · (\d+) (render|renders)\)$/, function (m) {
       return "(" + m[1] + (m[1] === "1" ? " video" : " videos") + " · " + m[3] + (m[3] === "1" ? " render" : " renders") + ")";
-    }]
+    }],
+    [/^Ativo \((\d+) ms\)$/, function (m) { return "Active (" + m[1] + " ms)"; }],
+    [/^Indisponível \((.+)\)$/, function (m) { return "Unavailable (" + m[1] + ")"; }],
+    [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }]
   ];
 
   // ---- Portuguese dictionary (translates EN backend strings & OAuth view -> PT-BR) ----
@@ -1305,7 +1333,32 @@
     "Configurada": "Configurada",
     "Não definida": "No definida",
     "Não definido": "No definido",
-    "admin access required": "Se requiere acceso de administrador"
+    "admin access required": "Se requiere acceso de administrador",
+    "Cookies do YouTube não configurados": "Cookies de YouTube no configuradas",
+    "Sem": "Sin",
+    ", o download ou a leitura automática da duração podem ser bloqueados pelo YouTube neste servidor.": ", la descarga o lectura automática de duración puede ser bloqueada por YouTube en este servidor.",
+    "Configurar cookies": "Configurar cookies",
+    "Duração automática indisponível neste link": "Duración automática no disponible en este enlace",
+    "— ajuste a duração total em segundos abaixo antes de gerar os clipes.": "— ajusta la duración total en segundos abajo antes de generar los clips.",
+    "Duração automática indisponível; ajuste a duração total (s)": "Duración automática no disponible; ajusta la duración total (s)",
+    "ou": "o",
+    "configure cookies.txt": "configura cookies.txt",
+    "Acesso ao YouTube": "Acceso a YouTube",
+    "Acesso ao YouTube não configurado": "Acceso a YouTube no configurado",
+    "Sem PO Token ativo no servidor nem": "Sin un PO Token activo en el servidor ni",
+    ", o download ou a leitura automática da duração podem ser bloqueados pelo YouTube.": ", la descarga o lectura automática de duración puede ser bloqueada por YouTube.",
+    "Configurar acesso": "Configurar acceso",
+    "— cole abaixo ou envie cookies.txt (fallback se o servidor não tiver PO Token)": "— pega abajo o sube cookies.txt (respaldo si el servidor no tiene PO Token)",
+    "PO Token automático do servidor": "PO Token automático del servidor",
+    "(cookies pessoais opcionais como fallback)": "(cookies personales opcionales como respaldo)",
+    "PO Token automático + fallback pessoal": "PO Token automático + respaldo personal",
+    "Cookies padrão do servidor": "Cookies predeterminadas del servidor",
+    "Cookies do servidor": "Cookies del servidor",
+    "Usar meus cookies (fallback)": "Usar mis cookies (respaldo)",
+    "O servidor já gera PO Tokens automaticamente. Só adicione seus cookies se precisar baixar vídeos restritos para sua conta.": "El servidor ya genera PO Tokens automáticamente. Solo agrega tus cookies si necesitas descargar videos restringidos para tu cuenta.",
+    "PO Token (bgutil):": "PO Token (bgutil):",
+    "POT provider URL is not configured": "La URL del proveedor POT no está configurada",
+    "POT provider unreachable": "Proveedor POT inaccesible"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
@@ -1402,7 +1455,10 @@
     }],
     [/^\((\d+) (vídeo|vídeos) · (\d+) (render|renders)\)$/, function (m) {
       return "(" + m[1] + (m[1] === "1" ? " video" : " videos") + " · " + m[3] + (m[3] === "1" ? " render" : " renders") + ")";
-    }]
+    }],
+    [/^Ativo \((\d+) ms\)$/, function (m) { return "Activo (" + m[1] + " ms)"; }],
+    [/^Indisponível \((.+)\)$/, function (m) { return "No disponible (" + m[1] + ")"; }],
+    [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }]
   ];
 
   var DICTS = { en: EN, pt: PT, es: ES };
