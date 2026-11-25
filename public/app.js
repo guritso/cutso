@@ -180,6 +180,7 @@ async function refreshConfig() {
 async function api(path, opts = {}) {
   const o = {
     credentials: "same-origin",
+    cache: "no-store",
     ...opts,
     headers: {
       "X-Requested-With": "Cutso",
@@ -279,7 +280,9 @@ async function refreshSystemStatus() {
     return;
   }
   try {
-    SYS_STATUS = await api("/system/status");
+    const status = await api("/system/status");
+    if (!ME || !ME.id) return;
+    SYS_STATUS = status;
     renderMaintBanner();
     updateMaintCardInPlace();
     if (SYS_STATUS?.maintenance_mode || SYS_STATUS?.shutting_down || Number(SYS_STATUS?.active_total || 0) > 0) {
@@ -336,11 +339,18 @@ function renderShell(activeRoute, topTitle, backHref = null) {
   `;
 
   $("#out", sidebar).onclick = async () => {
+    const outBtn = $("#out", sidebar);
+    if (outBtn) outBtn.disabled = true;
+    clearTimeout(poll);
+    clearTimeout(maintPoll);
     try {
       await api("/auth/logout", { method: "POST" });
     } catch {}
     ME = null;
+    SYS_STATUS = null;
+    PENDING_DRAFT = null;
     setToken("");
+    renderMaintBanner();
     if (location.hash === "#/login") route();
     else location.hash = "#/login";
   };
@@ -3698,7 +3708,7 @@ window.addEventListener("hashchange", route);
 window.addEventListener("cutso:langchange", () => {
   if (location.hash === "#/posts") route();
 });
-fetch("/api/config", { credentials: "same-origin" })
+fetch("/api/config", { credentials: "same-origin", cache: "no-store" })
   .then((r) => r.json())
   .then((c) => {
     CFG = c;

@@ -82,6 +82,15 @@ interface AuthedRequest extends Request {
   uid?: number;
 }
 
+function noStore(res: Response): void {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("CDN-Cache-Control", "no-store");
+  res.setHeader("Surrogate-Control", "no-store");
+  res.setHeader("Vary", "Cookie, Authorization");
+}
+
 function currentUser(req: AuthedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization;
   const bearerToken =
@@ -93,6 +102,7 @@ function currentUser(req: AuthedRequest, res: Response, next: NextFunction): voi
   const token = bearerToken || queryToken || cookieToken;
   const uid = auth.readToken(token);
   if (uid === null) {
+    noStore(res);
     res.status(401).json({ detail: "please sign in" });
     return;
   }
@@ -175,13 +185,51 @@ function sessionCookieOptions(req: Request): express.CookieOptions {
   };
 }
 
+function clearSessionCookieVariants(res: Response, variants: express.CookieOptions[]): void {
+  for (const opts of variants) {
+    res.clearCookie(auth.COOKIE, { path: "/", ...opts });
+  }
+}
+
+function extractCookieValues(cookieHeader: string | undefined, name: string): string[] {
+  if (!cookieHeader) return [];
+  const out: string[] = [];
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    if (k !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    if (!raw) continue;
+    try {
+      out.push(decodeURIComponent(raw));
+    } catch {
+      out.push(raw);
+    }
+  }
+  return out;
+}
+
 function setSessionCookie(req: Request, res: Response, token: string): void {
-  res.cookie(auth.COOKIE, token, sessionCookieOptions(req));
+  const opts = sessionCookieOptions(req);
+  if ((opts as { partitioned?: boolean }).partitioned) {
+    clearSessionCookieVariants(res, [
+      { httpOnly: true, sameSite: "lax", secure: false },
+      { httpOnly: true, sameSite: "lax", secure: true },
+    ]);
+  } else {
+    clearSessionCookieVariants(res, [
+      { httpOnly: true, sameSite: "none", secure: true },
+      { httpOnly: true, sameSite: "none", secure: true, partitioned: true } as express.CookieOptions,
+    ]);
+  }
+  res.cookie(auth.COOKIE, token, opts);
 }
 
 // ---------- auth ----------
 
 app.get("/api/config", async (req, res) => {
+  noStore(res);
   const authHeader = req.headers.authorization;
   const bearerToken =
     typeof authHeader === "string" && authHeader.startsWith("Bearer ")
@@ -202,10 +250,12 @@ app.get("/api/config", async (req, res) => {
 });
 
 app.get("/api/system/status", currentUser, (_req: AuthedRequest, res) => {
+  noStore(res);
   res.json(services.getSystemStatus());
 });
 
 app.post("/api/system/maintenance", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   if (typeof req.body?.enabled !== "boolean") {
     res.status(400).json({ detail: "enabled must be a boolean" });
     return;
@@ -215,6 +265,7 @@ app.post("/api/system/maintenance", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/auth/register", (req, res) => {
+  noStore(res);
   try {
     const email = String(req.body?.email || "");
     const password = String(req.body?.password || "");
@@ -229,6 +280,7 @@ app.post("/api/auth/register", (req, res) => {
 });
 
 app.post("/api/auth/login", (req, res) => {
+  noStore(res);
   const email = String(req.body?.email || "");
   const password = String(req.body?.password || "");
   const uid = auth.login(email, password);
@@ -242,21 +294,31 @@ app.post("/api/auth/login", (req, res) => {
 });
 
 app.post("/api/auth/logout", (req, res) => {
+  noStore(res);
   const authHeader = req.headers.authorization;
   const bearerToken =
     typeof authHeader === "string" && authHeader.startsWith("Bearer ")
       ? authHeader.slice(7).trim()
       : undefined;
   const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
-  auth.revokeToken(bearerToken || cookieToken);
+  const headerTokens = extractCookieValues(req.headers.cookie, auth.COOKIE);
+  const toRevoke = new Set<string>();
+  if (bearerToken) toRevoke.add(bearerToken);
+  if (cookieToken) toRevoke.add(cookieToken);
+  for (const t of headerTokens) toRevoke.add(t);
+  for (const t of toRevoke) auth.revokeToken(t);
 
-  const opts = sessionCookieOptions(req);
-  delete opts.maxAge;
-  res.clearCookie(auth.COOKIE, opts);
+  clearSessionCookieVariants(res, [
+    { httpOnly: true, sameSite: "lax", secure: false },
+    { httpOnly: true, sameSite: "lax", secure: true },
+    { httpOnly: true, sameSite: "none", secure: true },
+    { httpOnly: true, sameSite: "none", secure: true, partitioned: true } as express.CookieOptions,
+  ]);
   res.json({ ok: true });
 });
 
 app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   const u = db.users.get(req.uid!);
   res.json(u ? { id: u.id, email: u.email } : {});
 });

@@ -274,6 +274,7 @@ export const db = {
   userCookies: new Map<number, UserCookieMeta>(),
   userAiConfigs: new Map<number, UserAiConfig>(),
   sessions: new Map<string, SessionRecord>(),
+  revokedTokens: new Map<string, number>(),
   oauthClients: new Map<string, OAuthClient>(),
   oauthRefreshTokens: new Map<string, OAuthRefreshToken>(),
 };
@@ -305,6 +306,7 @@ interface StoreSnapshot {
   userCookies: Array<[number, UserCookieMeta]>;
   userAiConfigs: Array<[number, UserAiConfig]>;
   sessions: Array<[string, SessionRecord]>;
+  revokedTokens?: Array<[string, number]>;
   oauthClients: Array<[string, OAuthClient]>;
   oauthRefreshTokens: Array<[string, OAuthRefreshToken]>;
 }
@@ -367,6 +369,12 @@ export function loadStore(): void {
         data.sessions.filter(([, s]) => s && typeof s.expires_at === "number" && s.expires_at > ts)
       );
     }
+    if (Array.isArray(data.revokedTokens)) {
+      const ts = now();
+      db.revokedTokens = new Map(
+        data.revokedTokens.filter(([h, exp]) => typeof h === "string" && typeof exp === "number" && exp > ts)
+      );
+    }
     if (Array.isArray(data.oauthClients)) db.oauthClients = new Map(data.oauthClients);
     if (Array.isArray(data.oauthRefreshTokens)) db.oauthRefreshTokens = new Map(data.oauthRefreshTokens);
   } catch {
@@ -399,6 +407,7 @@ export function saveStore(): void {
       userCookies: [...db.userCookies.entries()],
       userAiConfigs: [...db.userAiConfigs.entries()],
       sessions: [...db.sessions.entries()],
+      revokedTokens: [...db.revokedTokens.entries()],
       oauthClients: [...db.oauthClients.entries()],
       oauthRefreshTokens: [...db.oauthRefreshTokens.entries()],
     };

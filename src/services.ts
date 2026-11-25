@@ -446,51 +446,96 @@ async function fetchYouTubePlayerJson(
 } | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   const cookieHeader = getYouTubeCookieHeader(userId);
-  const combo = combineAbortSignals(AbortSignal.timeout(7000), workerSignal);
-  try {
-    const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
-      method: "POST",
-      headers: {
+  const clients: Array<{
+    clientName: string;
+    clientVersion: string;
+    userAgent: string;
+    useCookies: boolean;
+    androidSdkVersion?: number;
+  }> = [
+    {
+      clientName: "WEB",
+      clientVersion: "2.20241120.01.00",
+      userAgent:
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      useCookies: true,
+    },
+    {
+      clientName: "ANDROID",
+      clientVersion: "20.10.38",
+      androidSdkVersion: 30,
+      userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+      useCookies: false,
+    },
+    {
+      clientName: "IOS",
+      clientVersion: "20.10.4",
+      userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+      useCookies: false,
+    },
+  ];
+
+  let fallbackMeta: { duration: number; title?: string; author?: string } | null = null;
+  for (const c of clients) {
+    if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+    const combo = combineAbortSignals(AbortSignal.timeout(7000), workerSignal);
+    try {
+      const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        Cookie: cookieHeader,
-        "User-Agent":
-          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-      },
-      body: JSON.stringify({
-        videoId: ytId,
-        context: {
-          client: {
-            clientName: "WEB",
-            clientVersion: "2.20241120.01.00",
-            hl: "pt",
-            gl: "BR",
+        "User-Agent": c.userAgent,
+      };
+      if (c.useCookies && cookieHeader) headers.Cookie = cookieHeader;
+
+      const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          videoId: ytId,
+          context: {
+            client: {
+              clientName: c.clientName,
+              clientVersion: c.clientVersion,
+              ...(c.androidSdkVersion ? { androidSdkVersion: c.androidSdkVersion } : {}),
+              hl: "pt",
+              gl: "BR",
+            },
           },
-        },
-      }),
-      signal: combo.signal,
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      videoDetails?: { lengthSeconds?: string; title?: string; author?: string };
-      captions?: {
-        playerCaptionsTracklistRenderer?: {
-          captionTracks?: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
+        }),
+        signal: combo.signal,
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        videoDetails?: { lengthSeconds?: string; title?: string; author?: string };
+        captions?: {
+          playerCaptionsTracklistRenderer?: {
+            captionTracks?: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
+          };
         };
       };
-    };
-    const dur = Number(json?.videoDetails?.lengthSeconds || 0);
-    return {
-      duration: dur > 0 ? dur : 0,
-      title: json?.videoDetails?.title,
-      author: json?.videoDetails?.author,
-      captionTracks: json?.captions?.playerCaptionsTracklistRenderer?.captionTracks,
-    };
-  } catch (err) {
-    if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-    return null;
-  } finally {
-    combo.cleanup();
+      const dur = Number(json?.videoDetails?.lengthSeconds || 0);
+      const tracks = json?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      if (!fallbackMeta && (dur > 0 || json?.videoDetails?.title)) {
+        fallbackMeta = {
+          duration: dur > 0 ? dur : 0,
+          title: json?.videoDetails?.title,
+          author: json?.videoDetails?.author,
+        };
+      }
+      if (tracks && tracks.length > 0) {
+        return {
+          duration: dur > 0 ? dur : fallbackMeta?.duration || 0,
+          title: json?.videoDetails?.title || fallbackMeta?.title,
+          author: json?.videoDetails?.author || fallbackMeta?.author,
+          captionTracks: tracks,
+        };
+      }
+    } catch (err) {
+      if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+    } finally {
+      combo.cleanup();
+    }
   }
+  return fallbackMeta;
 }
 
 let ytDlpAvailableCache: boolean | null = null;
@@ -665,6 +710,39 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
   return { title, author, duration, duration_detected, resolution, thumbnail_url };
 }
 
+function extractJsonArrayAfterKey(text: string, key: string): unknown[] | null {
+  const idx = text.indexOf(`"${key}":`);
+  if (idx === -1) return null;
+  const start = text.indexOf("[", idx + key.length + 3);
+  if (start === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length && i - start < 200_000; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === "[") depth++;
+    else if (ch === "]") {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(text.slice(start, i + 1));
+          return Array.isArray(parsed) ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 async function fetchYouTubeTranscript(
   url: string,
   userId?: number,
@@ -678,12 +756,10 @@ async function fetchYouTubeTranscript(
     let duration = html ? extractDurationFromWatchHtml(html) : 0;
     let tracks: Array<{ baseUrl?: string; languageCode?: string; kind?: string }> = [];
 
-    const capMatch = html?.match(/"captionTracks":(\[[^\]]+\])/);
-    if (capMatch) {
-      try {
-        tracks = JSON.parse(capMatch[1]) as typeof tracks;
-      } catch {
-        tracks = [];
+    if (html) {
+      const parsedTracks = extractJsonArrayAfterKey(html, "captionTracks");
+      if (parsedTracks) {
+        tracks = parsedTracks as typeof tracks;
       }
     }
 
@@ -708,7 +784,11 @@ async function fetchYouTubeTranscript(
 
     const capCombo = combineAbortSignals(AbortSignal.timeout(8000), workerSignal);
     const capRes = await fetch(track.baseUrl, {
-      headers: { Cookie: getYouTubeCookieHeader(userId) },
+      headers: {
+        Cookie: getYouTubeCookieHeader(userId),
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
       signal: capCombo.signal,
     }).finally(() => capCombo.cleanup());
     if (!capRes.ok) return null;
@@ -1793,45 +1873,19 @@ async function downloadSubsWithYtDlp(
 ): Promise<Transcript | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   if (!(await hasYtDlp())) return null;
-  try {
-    assertSafeExternalUrl(url);
-    const outTpl = path.join(vDir, "subs.%(ext)s");
-    await execFileAsync(
-      "yt-dlp",
-      [
-        "--skip-download",
-        "--write-auto-subs",
-        "--write-subs",
-        "--sub-langs",
-        "pt.*,en.*,es.*",
-        "--sub-format",
-        "srv1/vtt",
-        ...buildYtDlpBaseArgs(userId),
-        "-o",
-        outTpl,
-        url,
-      ],
-      { timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
-    );
-    const files = fs
-      .readdirSync(vDir)
-      .filter((f) => f.startsWith("subs.") && (f.endsWith(".srv1") || f.endsWith(".vtt")))
-      .sort((a, b) => {
-        const rank = (name: string) => (name.includes(".pt") ? 0 : name.includes(".en") ? 1 : 2);
-        return rank(a) - rank(b);
-      });
-    for (const f of files) {
-      const tr = parseSubtitleFileToTranscript(path.join(vDir, f), fallbackDuration);
-      if (tr && tr.segments.length > 0) return tr;
+  assertSafeExternalUrl(url);
+
+  const hasCookies = Boolean(getUserCookiesFilePath(userId));
+  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+  const strategies: Array<{ useCookies: boolean; extractorArgs?: string }> = [{ useCookies: true }];
+  if (isYouTube) {
+    if (hasCookies) {
+      strategies.push({ useCookies: true, extractorArgs: "youtube:player_client=tv,web_safari,mweb,web" });
     }
-    return null;
-  } catch (err) {
-    if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
-      throw new ShutdownInterruptedError();
-    }
-    log.warn("captions", "yt-dlp failed to download captions", lastLine((err as { stderr?: string }).stderr || "") || err);
-    return null;
-  } finally {
+    strategies.push({ useCookies: false, extractorArgs: "youtube:player_client=android_vr,tv_simply,web" });
+  }
+
+  const cleanupSubs = () => {
     try {
       for (const f of fs.readdirSync(vDir)) {
         if (f.startsWith("subs.")) fs.rmSync(path.join(vDir, f), { force: true });
@@ -1839,6 +1893,55 @@ async function downloadSubsWithYtDlp(
     } catch {
       // ignore cleanup errors
     }
+  };
+
+  try {
+    const outTpl = path.join(vDir, "subs.%(ext)s");
+    for (const strat of strategies) {
+      if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+      cleanupSubs();
+      try {
+        await execFileAsync(
+          "yt-dlp",
+          [
+            "--skip-download",
+            "--write-auto-subs",
+            "--write-subs",
+            "--sub-langs",
+            "pt.*,en.*,es.*",
+            "--sub-format",
+            "srv1/vtt",
+            ...buildYtDlpBaseArgs(userId, {
+              useCookies: strat.useCookies,
+              extractorArgs: strat.extractorArgs,
+            }),
+            "-o",
+            outTpl,
+            url,
+          ],
+          { timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
+        );
+        const files = fs
+          .readdirSync(vDir)
+          .filter((f) => f.startsWith("subs.") && (f.endsWith(".srv1") || f.endsWith(".vtt")))
+          .sort((a, b) => {
+            const rank = (name: string) => (name.includes(".pt") ? 0 : name.includes(".en") ? 1 : 2);
+            return rank(a) - rank(b);
+          });
+        for (const f of files) {
+          const tr = parseSubtitleFileToTranscript(path.join(vDir, f), fallbackDuration);
+          if (tr && tr.segments.length > 0) return tr;
+        }
+      } catch (err) {
+        if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
+          throw new ShutdownInterruptedError();
+        }
+        log.warn("captions", "yt-dlp failed to download captions", lastLine((err as { stderr?: string }).stderr || "") || err);
+      }
+    }
+    return null;
+  } finally {
+    cleanupSubs();
   }
 }
 

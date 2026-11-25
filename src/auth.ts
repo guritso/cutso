@@ -129,14 +129,20 @@ function hashSessionToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+function pruneExpiredSessionState(ts: number): void {
+  for (const [k, s] of db.sessions.entries()) {
+    if (s.expires_at <= ts) db.sessions.delete(k);
+  }
+  for (const [h, exp] of db.revokedTokens.entries()) {
+    if (exp <= ts) db.revokedTokens.delete(h);
+  }
+}
+
 export function makeToken(userId: number): string {
   const token = `cs_${crypto.randomBytes(32).toString("base64url")}`;
   const token_hash = hashSessionToken(token);
   const ts = now();
-  // Prune expired sessions occasionally while keeping active ones
-  for (const [k, s] of db.sessions.entries()) {
-    if (s.expires_at <= ts) db.sessions.delete(k);
-  }
+  pruneExpiredSessionState(ts);
   db.sessions.set(token_hash, {
     token_hash,
     user_id: userId,
@@ -149,15 +155,21 @@ export function makeToken(userId: number): string {
 
 export function readToken(token: string | undefined): number | null {
   if (!token) return null;
+  const ts = now();
   if (token.startsWith("cs_")) {
     const rec = db.sessions.get(hashSessionToken(token));
     if (!rec) return null;
-    if (rec.expires_at <= now()) {
+    if (rec.expires_at <= ts) {
       db.sessions.delete(rec.token_hash);
       saveStore();
       return null;
     }
     return db.users.has(rec.user_id) ? rec.user_id : null;
+  }
+  const tokenHash = hashSessionToken(token);
+  const revokedExp = db.revokedTokens.get(tokenHash);
+  if (revokedExp && revokedExp > ts) {
+    return null;
   }
   const parsed = verifySignedPayload<{ u: number }>(
     token,
@@ -169,9 +181,23 @@ export function readToken(token: string | undefined): number | null {
 }
 
 export function revokeToken(token: string | undefined): void {
-  if (!token || !token.startsWith("cs_")) return;
-  const key = hashSessionToken(token);
-  if (db.sessions.delete(key)) {
+  if (!token) return;
+  const ts = now();
+  pruneExpiredSessionState(ts);
+  if (token.startsWith("cs_")) {
+    const key = hashSessionToken(token);
+    if (db.sessions.delete(key)) {
+      saveStore();
+    }
+    return;
+  }
+  const parsed = verifySignedPayload<{ u: number }>(
+    token,
+    "cutso-session",
+    MAX_AGE
+  );
+  if (parsed && typeof parsed.u === "number") {
+    db.revokedTokens.set(hashSessionToken(token), ts + MAX_AGE);
     saveStore();
   }
 }
