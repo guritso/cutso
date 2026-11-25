@@ -1114,6 +1114,7 @@ async function executeMcpTool(
     }
 
     case "generate_clips_with_ai": {
+      services.assertAcceptingNewJobs();
       const v = requireOwnedVideo(String(args.video_id || ""));
       const override: AnalysisOptions = {};
       if (typeof args.focus === "string") override.focus = args.focus;
@@ -1481,7 +1482,7 @@ function buildMcpAppHtml(): string {
     --line: #272736;
     --fg: #f3f3f7;
     --mut: #9494a8;
-    --acc: #a195ff;
+    --acc: #2dd4bf;
     --ok: #34d399;
     --warn: #fbbf24;
     --bad: #f87171;
@@ -1528,9 +1529,9 @@ function buildMcpAppHtml(): string {
     border-radius: 6px;
     font-size: 11px;
     font-weight: 600;
-    background: rgba(161, 149, 255, 0.14);
+    background: rgba(45, 212, 191, 0.14);
     color: var(--acc);
-    border: 1px solid rgba(161, 149, 255, 0.25);
+    border: 1px solid rgba(45, 212, 191, 0.25);
   }
   .ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.3); background: rgba(52, 211, 153, 0.1); }
   .warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.1); }

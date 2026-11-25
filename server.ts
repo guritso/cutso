@@ -13,6 +13,7 @@ import {
 } from "./src/ai.js";
 import { PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
+import { renderErrorPage, wantsHtmlError } from "./src/errorPage.js";
 import {
   createMcpToken,
   disconnectMcpSession,
@@ -195,7 +196,21 @@ app.get("/api/config", async (req, res) => {
     ai: aiInfo,
     whisper_available: await hasWhisper(),
     whisper_model: whisperInfo().model,
+    maintenance_mode: services.isMaintenanceMode(),
   });
+});
+
+app.get("/api/system/status", currentUser, (_req: AuthedRequest, res) => {
+  res.json(services.getSystemStatus());
+});
+
+app.post("/api/system/maintenance", currentUser, (req: AuthedRequest, res) => {
+  if (typeof req.body?.enabled !== "boolean") {
+    res.status(400).json({ detail: "enabled must be a boolean" });
+    return;
+  }
+  services.setMaintenanceMode(req.body.enabled);
+  res.json(services.getSystemStatus());
 });
 
 app.post("/api/auth/register", (req, res) => {
@@ -272,7 +287,8 @@ app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
   try {
     res.json(services.addVideoUrl(url, req.uid!, options, meta));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid parameters" });
+    const status = err instanceof services.MaintenanceModeError ? 503 : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : "invalid parameters" });
   }
 });
 
@@ -294,7 +310,8 @@ app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: A
     const out = await services.addVideoFile(req.file.path, title, req.uid!, options);
     res.json(out);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "upload failed" });
+    const status = err instanceof services.MaintenanceModeError ? 503 : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : "upload failed" });
   } finally {
     fs.rmSync(req.file.path, { force: true });
   }
@@ -365,7 +382,8 @@ app.post("/api/videos/:videoId/transcribe", currentUser, (req: AuthedRequest, re
     const language = typeof req.body?.language === "string" ? req.body.language : undefined;
     res.json(services.startTranscription(v.id, req.uid!, { language }));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "transcription failed" });
+    const status = err instanceof services.MaintenanceModeError ? 503 : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : "transcription failed" });
   }
 });
 
@@ -417,6 +435,7 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
     save_as_draft: false,
   };
   try {
+    services.assertAcceptingNewJobs();
     const out = await services.generateClipsForVideo(v.id, opts);
     res.json({
       clips: out.clips,
@@ -425,7 +444,8 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
       warning: out.warning,
     });
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "error generating clips" });
+    const status = err instanceof services.MaintenanceModeError ? 503 : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : "error generating clips" });
   }
 });
 
@@ -457,7 +477,8 @@ app.post("/api/clips/:clipId/render", currentUser, (req: AuthedRequest, res) => 
   try {
     res.json(services.startRender(c.id, req.uid!, req.body || {}));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "error rendering clip" });
+    const status = err instanceof services.MaintenanceModeError ? 503 : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : "error rendering clip" });
   }
 });
 
@@ -805,14 +826,66 @@ app.post("/api/oauth/deny", currentUser, (req: AuthedRequest, res) => {
 mountOAuthRoutes(app);
 mountMcpRoutes(app);
 
-// Error handler for helper throws (e.g. ownVideo/ownClip 404)
-app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
-  res.status(err.status || 500).json({ detail: err.message || "internal error" });
-});
-
 // Static frontend
 app.use(express.static(path.join(process.cwd(), "public")));
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Cutso listening on http://0.0.0.0:${PORT}`);
+// 404 catch-all (styled Cutso HTML page for browsers, JSON for API/clients)
+app.use((req: Request, res: Response) => {
+  if (req.path.startsWith("/api/") || req.path === "/api") {
+    res.status(404).json({ detail: "not found" });
+    return;
+  }
+  if (wantsHtmlError(req)) {
+    res.status(404).type("html").send(
+      renderErrorPage({
+        status: 404,
+        kind: "not_found",
+        title: "Page not found",
+        message: "The page you are looking for does not exist or has been moved.",
+        path: req.path,
+      })
+    );
+    return;
+  }
+  res.status(404).json({ error: "not_found", detail: "Route not found" });
 });
+
+// Error handler for helper throws (e.g. ownVideo/ownClip 404) and unexpected errors
+app.use((err: Error & { status?: number }, req: Request, res: Response, _next: NextFunction) => {
+  const status = err.status || 500;
+  if (!req.path.startsWith("/api/") && !req.path.startsWith("/mcp") && wantsHtmlError(req)) {
+    res.status(status).type("html").send(
+      renderErrorPage({
+        status,
+        kind: status === 404 ? "not_found" : "server_error",
+        title: status === 404 ? "Page not found" : "Something went wrong",
+        message: err.message || "Unexpected server error.",
+        path: req.path,
+      })
+    );
+    return;
+  }
+  res.status(status).json({ detail: err.message || "internal error" });
+});
+
+const server = app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Cutso listening on http://0.0.0.0:${PORT}`);
+  void services.resumeInterruptedJobsOnBoot();
+});
+
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+  process.on(sig, () => {
+    void services
+      .shutdownGracefully(
+        sig,
+        () =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            setTimeout(resolve, 1500);
+          })
+      )
+      .finally(() => {
+        process.exit(0);
+      });
+  });
+}

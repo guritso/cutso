@@ -23,7 +23,9 @@ const topbar = $("#topbar");
 
 let ME = null;
 let CFG = {};
+let SYS_STATUS = null;
 let poll = null;
+let maintPoll = null;
 let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, duration_detected, resolution, thumbnail_url, max_clips? }
 const OPEN_LOGS = new Set();
 const CLIP_PREVIEW_TAB = new Map(); // clipId -> "current" | "history"
@@ -215,10 +217,84 @@ const ICONS = {
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
 };
 
+function renderMaintBanner() {
+  const banner = $("#maintBanner");
+  if (!banner) return;
+  if (!ME || !ME.id || (!SYS_STATUS?.maintenance_mode && !SYS_STATUS?.shutting_down)) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  const total = Number(SYS_STATUS.active_total || 0);
+  const vids = Number(SYS_STATUS.active_videos || 0);
+  const rends = Number(SYS_STATUS.active_renders || 0);
+  const ready = total === 0 && !SYS_STATUS.shutting_down;
+  banner.hidden = false;
+  banner.className = "maint-banner" + (ready ? " ready" : "");
+  const countLabel = total === 1 ? "1 tarefa ativa" : `${total} tarefas ativas`;
+  const detailLabel = total > 0
+    ? `${vids} ${vids === 1 ? "vídeo" : "vídeos"} · ${rends} ${rends === 1 ? "render" : "renders"}`
+    : "Pode reiniciar o servidor com segurança";
+  const onSettings = location.hash === "#/settings";
+  banner.innerHTML = `
+    <div class="maint-banner-text">
+      <span class="maint-banner-state">${ready ? "Pronto para atualizar" : "Modo manutenção ativo"}</span>
+      <span aria-hidden="true">·</span>
+      <span class="num">${esc(countLabel)}</span>
+      <span aria-hidden="true">·</span>
+      <span class="mut">${ready ? detailLabel : `${detailLabel} · Novos envios pausados`}</span>
+    </div>
+    <div class="row" style="gap:8px">
+      ${
+        onSettings && !SYS_STATUS.env_locked && !SYS_STATUS.shutting_down
+          ? `<button class="btn ghost sm" type="button" id="bannerDisableMaint">Desativar</button>`
+          : !onSettings
+            ? `<a class="btn ghost sm" href="#/settings">Gerenciar</a>`
+            : ""
+      }
+    </div>
+  `;
+  const disBtn = $("#bannerDisableMaint", banner);
+  if (disBtn) {
+    disBtn.onclick = async () => {
+      disBtn.disabled = true;
+      try {
+        SYS_STATUS = await api("/system/maintenance", { method: "POST", body: { enabled: false } });
+        renderMaintBanner();
+        updateMaintCardInPlace();
+        toast("Modo manutenção desativado");
+      } catch (e) {
+        toast(e.message);
+        disBtn.disabled = false;
+      }
+    };
+  }
+}
+
+async function refreshSystemStatus() {
+  clearTimeout(maintPoll);
+  if (!ME || !ME.id) {
+    SYS_STATUS = null;
+    renderMaintBanner();
+    return;
+  }
+  try {
+    SYS_STATUS = await api("/system/status");
+    renderMaintBanner();
+    updateMaintCardInPlace();
+    if (SYS_STATUS?.maintenance_mode || SYS_STATUS?.shutting_down || Number(SYS_STATUS?.active_total || 0) > 0) {
+      maintPoll = setTimeout(() => void refreshSystemStatus(), 2500);
+    }
+  } catch {
+    // ignore transient status poll error
+  }
+}
+
 function renderShell(activeRoute, topTitle, backHref = null) {
   if (!ME || !ME.id) {
     sidebar.hidden = true;
     topbar.hidden = true;
+    renderMaintBanner();
     return;
   }
   sidebar.hidden = false;
@@ -285,6 +361,7 @@ function renderShell(activeRoute, topTitle, backHref = null) {
     </div>
   `;
   $("#menuBtn", topbar).onclick = () => sidebar.classList.toggle("open");
+  renderMaintBanner();
 }
 
 // ---------- login ----------
@@ -762,7 +839,7 @@ function viewConfigure() {
   const STYLES = [
     { id: "yellow", name: "Amarelo viral", preview: "PALAVRA EM DESTAQUE", color: "#fde047" },
     { id: "white", name: "Branco limpo", preview: "LEGENDA MINIMALISTA", color: "#ffffff" },
-    { id: "violet", name: "Lavanda Cutso", preview: "ESTILO ESTÚDIO", color: "#a195ff" },
+    { id: "violet", name: "Lavanda", preview: "ESTILO ESTÚDIO", color: "#a195ff" },
   ];
 
   function estClipsText() {
@@ -1645,9 +1722,15 @@ async function viewVideo(id) {
           await api(`/clips/${c.id}/render`, { method: "POST", body: o });
           CLIP_PREVIEW_TAB.set(c.id, "current");
           started++;
-        } catch {}
+        } catch (err) {
+          if (err && /manutenção|maintenance|shutting down/i.test(err.message || "")) {
+            toast(err.message);
+            break;
+          }
+        }
       }
-      toast(started ? `${started} renderizações iniciadas` : "Não foi possível iniciar as renderizações");
+      if (started) toast(`${started} renderizações iniciadas`);
+      else toast("Não foi possível iniciar as renderizações");
       viewVideo(id);
     };
   }
@@ -2931,13 +3014,95 @@ async function viewPosts() {
 let COOKIE_EDITOR_OPEN = false;
 let AI_EDITOR_OPEN = false;
 
+function renderMaintCardHtml(st) {
+  const s = st || {
+    maintenance_mode: Boolean(CFG.maintenance_mode),
+    env_locked: false,
+    shutting_down: false,
+    active_videos: 0,
+    active_renders: 0,
+    active_total: 0,
+    safe_to_restart: true,
+  };
+  const total = Number(s.active_total || 0);
+  const vids = Number(s.active_videos || 0);
+  const rends = Number(s.active_renders || 0);
+  const countTxt = total === 1 ? "1 tarefa ativa" : `${total} tarefas ativas`;
+  const breakdownTxt = `${vids} ${vids === 1 ? "vídeo" : "vídeos"} · ${rends} ${rends === 1 ? "render" : "renders"}`;
+
+  let statusHtml = `<span class="status-text ok">Operação normal</span> · <span class="num">${esc(countTxt)}</span>`;
+  if (s.maintenance_mode || s.shutting_down) {
+    if (total === 0 && !s.shutting_down) {
+      statusHtml = `<span class="status-text ok">Pronto para atualizar</span> · <span class="num">${esc(countTxt)}</span>`;
+    } else {
+      statusHtml = `<span class="status-text warn">Modo manutenção ativo</span> · <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
+    }
+  } else if (total > 0) {
+    statusHtml = `<span class="status-text ok">Operação normal</span> · <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
+  }
+
+  const btnHtml = s.env_locked
+    ? `<button class="btn ghost sm" type="button" disabled>Bloqueado por CUTSO_MAINTENANCE=1</button>`
+    : s.maintenance_mode
+      ? `<button class="btn ghost sm" type="button" id="toggleMaintBtn">Desativar modo manutenção</button>`
+      : `<button class="btn sm" type="button" id="toggleMaintBtn">Ativar modo manutenção</button>`;
+
+  return `
+    <div class="cookie-row">
+      <div>
+        <div style="font-weight:700;font-size:15px">Atualização e manutenção do servidor</div>
+        <div class="mut" style="margin-top:2px">${statusHtml}</div>
+      </div>
+      <div class="row" style="gap:8px">${btnHtml}</div>
+    </div>
+    <div class="mut" style="margin-top:8px;font-size:12px">
+      Bloqueia novos envios e renders enquanto as tarefas em andamento finalizam. Ao reiniciar o servidor, etapas já concluídas (download, transcrição e renders na fila) são retomadas automaticamente.
+    </div>
+  `;
+}
+
+function wireMaintCard() {
+  const btn = $("#toggleMaintBtn");
+  if (!btn) return;
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const next = !Boolean(SYS_STATUS?.maintenance_mode);
+    try {
+      SYS_STATUS = await api("/system/maintenance", {
+        method: "POST",
+        body: { enabled: next },
+      });
+      renderMaintBanner();
+      updateMaintCardInPlace();
+      toast(next ? "Modo manutenção ativado" : "Modo manutenção desativado");
+      if (next || Number(SYS_STATUS?.active_total || 0) > 0) {
+        clearTimeout(maintPoll);
+        maintPoll = setTimeout(() => void refreshSystemStatus(), 2500);
+      }
+    } catch (e) {
+      toast(e.message);
+      btn.disabled = false;
+    }
+  };
+}
+
+function updateMaintCardInPlace() {
+  const card = $("#maintCard");
+  if (!card) return;
+  card.innerHTML = renderMaintCardHtml(SYS_STATUS);
+  wireMaintCard();
+}
+
 async function viewSettings(freshToken = null) {
   renderShell("settings", "Configurações (MCP & Cookies)");
-  const [mcp, cookies, ai] = await Promise.all([
+  const [mcp, cookies, ai, sys] = await Promise.all([
     api("/settings/mcp"),
     api("/settings/cookies"),
     api("/settings/ai"),
+    api("/system/status").catch(() => null),
   ]);
+  if (sys) SYS_STATUS = sys;
+  renderMaintBanner();
   const mcpUrl = `${location.origin}/mcp`;
   const sampleConfig = JSON.stringify(
     {
@@ -3166,6 +3331,10 @@ async function viewSettings(freshToken = null) {
         </details>
       </div>
 
+      <div class="compact-card" id="maintCard">
+        ${renderMaintCardHtml(SYS_STATUS)}
+      </div>
+
       <div class="compact-card engine-strip">
         <div><span class="mut">Transcrição:</span> <strong>${CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "faster-whisper indisponível"}</strong></div>
         <div><span class="mut">Seleção de cortes:</span> <strong>${ai.configured ? esc(ai.engine_label) : "Heurística local / MCP"}</strong></div>
@@ -3173,6 +3342,7 @@ async function viewSettings(freshToken = null) {
     </div>
   `;
 
+  wireMaintCard();
   $("#copyUrl").onclick = () => copyText(mcpUrl, "URL MCP copiada");
   $("#copyJson").onclick = () => copyText(sampleConfig, "JSON copiado");
   $("#refreshMcp").onclick = () => viewSettings(freshToken);
@@ -3462,6 +3632,26 @@ async function viewOAuthConsent() {
   };
 }
 
+function viewError(code, title, message) {
+  renderShell("home", "Erro", "#/");
+  app.innerHTML = `
+    <div class="error-wrap">
+      <div class="error-card">
+        <div class="error-meta">
+          <span class="error-status">HTTP ${esc(String(code || 404))}</span>
+          <span aria-hidden="true">·</span>
+          <span class="mono">${esc(location.hash || "#/")}</span>
+        </div>
+        <h1>${esc(title || "Página não encontrada")}</h1>
+        <p class="mut" style="margin:0 0 22px;line-height:1.6">${esc(message || "O endereço acessado não existe no Cutso.")}</p>
+        <div class="row">
+          <a class="btn" href="#/">← Voltar para Cortar vídeo</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 // ---------- rotas ----------
 async function route() {
   clearTimeout(poll);
@@ -3472,8 +3662,11 @@ async function route() {
   }
   if (!ME || !ME.id) {
     ME = null;
+    clearTimeout(maintPoll);
+    SYS_STATUS = null;
     return viewLogin();
   }
+  void refreshSystemStatus();
   const h = location.hash || "#/";
   try {
     if (h.startsWith("#/oauth")) return await viewOAuthConsent();
@@ -3487,9 +3680,13 @@ async function route() {
       location.hash = "#/";
       return;
     }
-    return await viewHome();
+    if (h === "" || h === "#" || h === "#/") {
+      return await viewHome();
+    }
+    return viewError(404, "Página não encontrada", "O endereço acessado não existe no Cutso.");
   } catch (e) {
     toast(e.message);
+    return viewError(e.status || 404, "Não foi possível carregar", e.message || "O endereço acessado não existe no Cutso.");
   }
 }
 

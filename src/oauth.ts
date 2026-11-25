@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { getRequestOrigin } from "./auth.js";
+import { renderErrorPage, wantsHtmlError } from "./errorPage.js";
 import { createMcpToken, revokeMcpToken } from "./mcp.js";
 import { db, newId, now, saveStore } from "./store.js";
 
@@ -31,16 +32,6 @@ function safeEqual(a: string, b: string): boolean {
   const bb = Buffer.from(b);
   if (ba.length !== bb.length) return false;
   return crypto.timingSafeEqual(ba, bb);
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  }[c] || c));
 }
 
 function isLocalHostname(hostname: string): boolean {
@@ -391,19 +382,43 @@ export function mountOAuthRoutes(app: Express): void {
       res.redirect(302, `/#/oauth?${nextParams.toString()}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Invalid OAuth parameters";
-      res.status(400).type("html").send(`<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Cutso OAuth — Error</title></head>
-<body style="font-family:system-ui,sans-serif;background:#0b0b10;color:#f3f4f6;display:grid;place-items:center;min-height:100vh;margin:0">
-  <div style="max-width:460px;padding:28px;border:1px solid #262733;border-radius:14px;background:#14151d">
-    <h2 style="margin:0 0 10px">Invalid OAuth Authorization</h2>
-    <p style="color:#a1a1b5;margin:0 0 16px">${escapeHtml(msg)}</p>
-    <a href="/" style="color:#a78bfa;text-decoration:none">← Back to Cutso</a>
-  </div>
-</body>
-</html>`);
+      res.status(400).type("html").send(
+        renderErrorPage({
+          status: 400,
+          kind: "oauth",
+          title: "Invalid OAuth Authorization",
+          message: msg,
+          path: req.path,
+        })
+      );
     }
   });
+
+  // Friendly browser landing / 405 for POST-only OAuth endpoints (/token, /register)
+  for (const postOnlyPath of ["/token", "/register"]) {
+    app.get(postOnlyPath, (req: Request, res: Response) => {
+      res.setHeader("Allow", "POST, OPTIONS");
+      if (wantsHtmlError(req)) {
+        res.status(405).type("html").send(
+          renderErrorPage({
+            status: 405,
+            kind: "method_not_allowed",
+            title: "Endpoint requires POST",
+            message:
+              "This OAuth endpoint only accepts automated POST requests from MCP clients such as ChatGPT or Claude.",
+            path: req.path,
+            secondaryHref: "/#/settings",
+            secondaryLabel: "MCP Settings",
+          })
+        );
+        return;
+      }
+      res.status(405).json({
+        error: "method_not_allowed",
+        error_description: "Use POST for this OAuth endpoint.",
+      });
+    });
+  }
 
   // OAuth 2.1 Token Endpoint
   app.options("/token", (_req, res) => {

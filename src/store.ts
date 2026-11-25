@@ -61,6 +61,11 @@ export interface Video {
   /** Aviso não fatal (ex.: transcrição falhou mas o vídeo foi baixado). */
   warning?: string | null;
   logs?: JobLogEntry[];
+  active_job_id?: string | null;
+  pending_action?: "analyze_url" | "analyze_file" | "transcribe" | null;
+  resume_stage?: "downloading" | "transcribing" | "selecting" | null;
+  previous_status?: string | null;
+  transcribe_language?: string | null;
   created_at: number;
 }
 
@@ -96,6 +101,7 @@ export interface Clip {
 export interface Render {
   id: string;
   clip_id: string;
+  job_id?: string | null;
   path: string | null;
   options: string;
   status: string;
@@ -292,6 +298,7 @@ interface StoreSnapshot {
   renders: Array<[string, Render]>;
   accounts: Array<[string, Account]>;
   posts: Array<[string, Post]>;
+  jobs?: Array<[string, Job]>;
   transcripts: Array<[string, Transcript]>;
   mcpTokens: Array<[string, McpToken]>;
   mcpSessions: Array<[string, McpSession]>;
@@ -317,27 +324,26 @@ export function loadStore(): void {
       nextUserId = data.nextUserId;
     }
     if (Array.isArray(data.users)) db.users = new Map(data.users);
+    if (Array.isArray(data.jobs)) db.jobs = new Map(data.jobs);
     if (Array.isArray(data.videos)) {
+      // Resumable in-progress videos keep their checkpoint status so boot recovery resumes them.
       db.videos = new Map(data.videos);
-      for (const v of db.videos.values()) {
-        if (!["ready", "failed", "draft"].includes(v.status)) {
-          v.status = "failed";
-          v.error = "processamento interrompido ao reiniciar o servidor";
-        }
-      }
     }
     if (Array.isArray(data.clips)) db.clips = new Map(data.clips);
     if (Array.isArray(data.renders)) {
+      // Queued/processing renders keep their status so boot recovery re-queues them cleanly.
       db.renders = new Map(data.renders);
-      for (const r of db.renders.values()) {
-        if (!["completed", "failed"].includes(r.status)) {
-          r.status = "failed";
-          r.error = "render interrompido ao reiniciar o servidor";
+    }
+    if (Array.isArray(data.accounts)) db.accounts = new Map(data.accounts);
+    if (Array.isArray(data.posts)) {
+      db.posts = new Map(data.posts);
+      for (const p of db.posts.values()) {
+        if (p.status === "publishing") {
+          p.status = "failed";
+          p.error = "publish interrupted by server restart — verify before retrying";
         }
       }
     }
-    if (Array.isArray(data.accounts)) db.accounts = new Map(data.accounts);
-    if (Array.isArray(data.posts)) db.posts = new Map(data.posts);
     if (Array.isArray(data.transcripts)) {
       db.transcripts = new Map(data.transcripts);
       // Versões antigas gravavam "Bloco de áudio N (Xs)" como se fosse fala real.
@@ -371,6 +377,13 @@ export function loadStore(): void {
 export function saveStore(): void {
   try {
     ensureDirs();
+    const allJobs = [...db.jobs.entries()];
+    const activeJobs = allJobs.filter(([, j]) => j.status === "queued" || j.status === "running");
+    const finishedJobs = allJobs
+      .filter(([, j]) => j.status !== "queued" && j.status !== "running")
+      .sort((a, b) => b[1].updated_at - a[1].updated_at)
+      .slice(0, Math.max(0, 200 - activeJobs.length));
+
     const snapshot: StoreSnapshot = {
       nextUserId,
       users: [...db.users.entries()],
@@ -379,6 +392,7 @@ export function saveStore(): void {
       renders: [...db.renders.entries()],
       accounts: [...db.accounts.entries()],
       posts: [...db.posts.entries()],
+      jobs: [...activeJobs, ...finishedJobs],
       transcripts: [...db.transcripts.entries()],
       mcpTokens: [...db.mcpTokens.entries()],
       mcpSessions: [...db.mcpSessions.entries()],

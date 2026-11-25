@@ -166,7 +166,7 @@
     "Caixa alta": "Uppercase",
     "Amarelo viral": "Viral yellow",
     "Branco limpo": "Clean white",
-    "Lavanda Cutso": "Cutso lavender",
+    "Lavanda": "Lavender",
     "PALAVRA EM DESTAQUE": "HIGHLIGHTED WORD",
     "LEGENDA MINIMALISTA": "MINIMAL CAPTION",
     "ESTILO ESTÚDIO": "STUDIO STYLE",
@@ -447,7 +447,26 @@
     "Atual": "Current",
     "Ordem: Melhor nota": "Order: Top score",
     "Ordem: Cronológica": "Order: Chronological",
-    "OpenAI-compatible (Groq, DeepSeek, etc.)": "OpenAI-compatible (Groq, DeepSeek, etc.)"
+    "OpenAI-compatible (Groq, DeepSeek, etc.)": "OpenAI-compatible (Groq, DeepSeek, etc.)",
+    "Erro": "Error",
+    "Página não encontrada": "Page not found",
+    "O endereço acessado não existe no Cutso.": "The requested page does not exist in Cutso.",
+    "Não foi possível carregar": "Could not load",
+    "← Voltar para Cortar vídeo": "← Back to Cut video",
+    "Modo manutenção ativo": "Maintenance mode active",
+    "Pronto para atualizar": "Ready to update",
+    "Operação normal": "Normal operation",
+    "Novos envios pausados": "New uploads paused",
+    "Pode reiniciar o servidor com segurança": "You can restart the server safely",
+    "Gerenciar": "Manage",
+    "Desativar": "Disable",
+    "Atualização e manutenção do servidor": "Server updates & maintenance",
+    "Bloqueia novos envios e renders enquanto as tarefas em andamento finalizam. Ao reiniciar o servidor, etapas já concluídas (download, transcrição e renders na fila) são retomadas automaticamente.": "Blocks new uploads and renders while active tasks finish. On server restart, already-completed stages (download, transcription, and queued renders) resume automatically.",
+    "Ativar modo manutenção": "Enable maintenance mode",
+    "Desativar modo manutenção": "Disable maintenance mode",
+    "Bloqueado por CUTSO_MAINTENANCE=1": "Locked by CUTSO_MAINTENANCE=1",
+    "Modo manutenção ativado": "Maintenance mode enabled",
+    "Modo manutenção desativado": "Maintenance mode disabled"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -501,7 +520,16 @@
       return "Postso synced (" + m[1] + (m[1] === "1" ? " channel)" : " channels)");
     }],
     [/^Canais do Postso \((\d+)\)$/, function (m) { return "Postso channels (" + m[1] + ")"; }],
-    [/^API OK \((.+) · (\d+) ms\)$/, function (m) { return "API OK (" + m[1] + " · " + m[2] + " ms)"; }]
+    [/^API OK \((.+) · (\d+) ms\)$/, function (m) { return "API OK (" + m[1] + " · " + m[2] + " ms)"; }],
+    [/^(\d+) (tarefa ativa|tarefas ativas)$/, function (m) { return m[1] + (m[1] === "1" ? " active task" : " active tasks"); }],
+    [/^(\d+) (vídeo|vídeos)$/, function (m) { return m[1] + (m[1] === "1" ? " video" : " videos"); }],
+    [/^(\d+) (render|renders)$/, function (m) { return m[1] + (m[1] === "1" ? " render" : " renders"); }],
+    [/^(\d+) (vídeo|vídeos) · (\d+) (render|renders)$/, function (m) {
+      return m[1] + (m[1] === "1" ? " video" : " videos") + " · " + m[3] + (m[3] === "1" ? " render" : " renders");
+    }],
+    [/^\((\d+) (vídeo|vídeos) · (\d+) (render|renders)\)$/, function (m) {
+      return "(" + m[1] + (m[1] === "1" ? " video" : " videos") + " · " + m[3] + (m[3] === "1" ? " render" : " renders") + ")";
+    }]
   ];
 
   // ---- Portuguese dictionary (translates EN backend strings & OAuth view -> PT-BR) ----
@@ -620,7 +648,19 @@
     "selected via Gemini AI": "selecionado via Gemini AI",
     "automatic time split without transcript (edit times or generate via AI/MCP)": "divisão automática sem transcrição (edite os tempos ou gere via IA/MCP)",
     "Imported from URL": "Importado por link",
-    "Local file": "Arquivo local"
+    "Local file": "Arquivo local",
+    "Server is in maintenance mode for an upcoming update; active tasks are finishing.": "O servidor está em modo manutenção para atualização; as tarefas em andamento estão finalizando.",
+    "Server is shutting down for an update; please retry shortly.": "O servidor está sendo reiniciado para atualização; tente novamente em instantes.",
+    "enabled must be a boolean": "enabled precisa ser booleano",
+    "paused for server update; will resume on startup": "pausado para atualização do servidor; será retomado ao iniciar",
+    "queued for automatic resume": "na fila para retomada automática",
+    "resuming download after server restart": "retomando download após reinício do servidor",
+    "resuming transcription after server restart": "retomando transcrição após reinício do servidor",
+    "resuming clip selection after server restart": "retomando seleção de cortes após reinício do servidor",
+    "publish interrupted by server restart — verify before retrying": "publicação interrompida pelo reinício do servidor — verifique antes de tentar novamente",
+    "uploaded video file is no longer on disk after server restart": "o arquivo enviado não está mais em disco após o reinício do servidor",
+    "source video missing after server restart": "vídeo original ausente após o reinício do servidor",
+    "video file missing on disk after server restart": "arquivo de vídeo ausente em disco após o reinício do servidor"
   };
 
   var PT_PATTERNS = [
@@ -776,7 +816,7 @@
     "Caixa alta": "Mayúsculas",
     "Amarelo viral": "Amarillo viral",
     "Branco limpo": "Blanco limpio",
-    "Lavanda Cutso": "Lavanda Cutso",
+    "Lavanda": "Lavanda",
     "PALAVRA EM DESTAQUE": "PALABRA DESTACADA",
     "LEGENDA MINIMALISTA": "SUBTÍTULO MINIMALISTA",
     "ESTILO ESTÚDIO": "ESTILO ESTUDIO",
@@ -1058,6 +1098,11 @@
     "Ordem: Melhor nota": "Orden: Mejor puntuación",
     "Ordem: Cronológica": "Orden: Cronológico",
     "OpenAI-compatible (Groq, DeepSeek, etc.)": "Compatible con OpenAI (Groq, DeepSeek, etc.)",
+    "Erro": "Error",
+    "Página não encontrada": "Página no encontrada",
+    "O endereço acessado não existe no Cutso.": "La dirección solicitada no existe en Cutso.",
+    "Não foi possível carregar": "No se pudo cargar",
+    "← Voltar para Cortar vídeo": "← Volver a Cortar video",
     // OAuth view & backend EN strings -> ES
     "Authorize MCP client": "Autorizar cliente MCP",
     "Signed in as": "Sesión iniciada como",
@@ -1170,7 +1215,33 @@
     "ends on complete sentence": "termina en una oración completa",
     "cohesive complete passage": "fragmento coherente y completo",
     "selected via Gemini AI": "seleccionado mediante Gemini AI",
-    "automatic time split without transcript (edit times or generate via AI/MCP)": "división automática sin transcripción (edita los tiempos o genera vía IA/MCP)"
+    "automatic time split without transcript (edit times or generate via AI/MCP)": "división automática sin transcripción (edita los tiempos o genera vía IA/MCP)",
+    "Modo manutenção ativo": "Modo mantenimiento activo",
+    "Pronto para atualizar": "Listo para actualizar",
+    "Operação normal": "Operación normal",
+    "Novos envios pausados": "Nuevos envíos en pausa",
+    "Pode reiniciar o servidor com segurança": "Puedes reiniciar el servidor con seguridad",
+    "Gerenciar": "Gestionar",
+    "Desativar": "Desactivar",
+    "Atualização e manutenção do servidor": "Actualización y mantenimiento del servidor",
+    "Bloqueia novos envios e renders enquanto as tarefas em andamento finalizam. Ao reiniciar o servidor, etapas já concluídas (download, transcrição e renders na fila) são retomadas automaticamente.": "Bloquea nuevos envíos y renders mientras finalizan las tareas activas. Al reiniciar el servidor, las etapas ya completadas (descarga, transcripción y renders en cola) se reanudan automáticamente.",
+    "Ativar modo manutenção": "Activar modo mantenimiento",
+    "Desativar modo manutenção": "Desactivar modo mantenimiento",
+    "Bloqueado por CUTSO_MAINTENANCE=1": "Bloqueado por CUTSO_MAINTENANCE=1",
+    "Modo manutenção ativado": "Modo mantenimiento activado",
+    "Modo manutenção desativado": "Modo mantenimiento desactivado",
+    "Server is in maintenance mode for an upcoming update; active tasks are finishing.": "El servidor está en modo mantenimiento para una actualización; las tareas activas están finalizando.",
+    "Server is shutting down for an update; please retry shortly.": "El servidor se está reiniciando para actualizarse; inténtalo nuevamente en breve.",
+    "enabled must be a boolean": "enabled debe ser booleano",
+    "paused for server update; will resume on startup": "en pausa por actualización del servidor; se reanudará al iniciar",
+    "queued for automatic resume": "en cola para reanudación automática",
+    "resuming download after server restart": "reanudando descarga tras reinicio del servidor",
+    "resuming transcription after server restart": "reanudando transcripción tras reinicio del servidor",
+    "resuming clip selection after server restart": "reanudando selección de clips tras reinicio del servidor",
+    "publish interrupted by server restart — verify before retrying": "publicación interrumpida por reinicio del servidor — verifica antes de reintentar",
+    "uploaded video file is no longer on disk after server restart": "el archivo subido ya no está en disco tras el reinicio del servidor",
+    "source video missing after server restart": "video original ausente tras el reinicio del servidor",
+    "video file missing on disk after server restart": "archivo de video ausente en disco tras el reinicio del servidor"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
@@ -1252,6 +1323,15 @@
     }],
     [/^video is still being processed \(status: (.+?)\)(?:; wait for it to finish)?$/, function (m) {
       return "el video aún se está procesando (estado: " + m[1] + ")";
+    }],
+    [/^(\d+) (tarefa ativa|tarefas ativas)$/, function (m) { return m[1] + (m[1] === "1" ? " tarea activa" : " tareas activas"); }],
+    [/^(\d+) (vídeo|vídeos)$/, function (m) { return m[1] + (m[1] === "1" ? " video" : " videos"); }],
+    [/^(\d+) (render|renders)$/, function (m) { return m[1] + (m[1] === "1" ? " render" : " renders"); }],
+    [/^(\d+) (vídeo|vídeos) · (\d+) (render|renders)$/, function (m) {
+      return m[1] + (m[1] === "1" ? " video" : " videos") + " · " + m[3] + (m[3] === "1" ? " render" : " renders");
+    }],
+    [/^\((\d+) (vídeo|vídeos) · (\d+) (render|renders)\)$/, function (m) {
+      return "(" + m[1] + (m[1] === "1" ? " video" : " videos") + " · " + m[3] + (m[3] === "1" ? " render" : " renders") + ")";
     }]
   ];
 

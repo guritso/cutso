@@ -464,8 +464,14 @@ export async function renderClip(params: {
   showCredits?: boolean;
   creditsText?: string;
   maxSeconds?: number | null;
+  signal?: AbortSignal;
   onProgress?: (pct: number) => void;
 }): Promise<{ duration: number; size: number }> {
+  if (params.signal?.aborted) {
+    const err = new Error("render aborted");
+    err.name = "AbortError";
+    throw err;
+  }
   const dur = params.end - params.start;
   if (dur <= 0) throw new Error("end must be greater than start");
   if (params.maxSeconds && params.maxSeconds > 0 && dur > params.maxSeconds) {
@@ -520,6 +526,12 @@ export async function renderClip(params: {
 
   try {
     await new Promise<void>((resolve, reject) => {
+      if (params.signal?.aborted) {
+        const abortErr = new Error("render aborted");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+        return;
+      }
       const child = spawn(
         "ffmpeg",
         [
@@ -562,8 +574,27 @@ export async function renderClip(params: {
       let stderr = "";
       let stdoutBuf = "";
       let lastPct = -1;
+      let aborted = false;
+      let killTimer: ReturnType<typeof setTimeout> | null = null;
+      const onAbort = () => {
+        aborted = true;
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+        killTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }, 1200);
+      };
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+      const cleanup = () => {
+        if (killTimer) clearTimeout(killTimer);
+        params.signal?.removeEventListener("abort", onAbort);
+      };
+
       child.stdout?.on("data", (chunk: Buffer) => {
-        if (!params.onProgress) return;
+        if (!params.onProgress || aborted) return;
         stdoutBuf += chunk.toString("utf-8");
         let nl = stdoutBuf.indexOf("\n");
         while (nl >= 0) {
@@ -589,8 +620,24 @@ export async function renderClip(params: {
         stderr += chunk.toString("utf-8");
         if (stderr.length > 65536) stderr = stderr.slice(-32768);
       });
-      child.on("error", reject);
+      child.on("error", (e) => {
+        cleanup();
+        if (aborted) {
+          const abortErr = new Error("render aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+          return;
+        }
+        reject(e);
+      });
       child.on("close", (code) => {
+        cleanup();
+        if (aborted) {
+          const abortErr = new Error("render aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+          return;
+        }
         if (code === 0) resolve();
         else {
           const errObj = new Error(`ffmpeg exited with code ${code}`) as Error & { stderr?: string };
@@ -600,6 +647,11 @@ export async function renderClip(params: {
       });
     });
   } catch (err) {
+    fs.rmSync(params.outPath, { force: true });
+    if (useAss) fs.rmSync(assPath, { force: true });
+    if (err instanceof Error && err.name === "AbortError") {
+      throw err;
+    }
     const reason = lastLine((err as { stderr?: string }).stderr || "") || (err as Error).message.slice(0, 200);
     throw new Error(`ffmpeg failed: ${reason}`);
   }
