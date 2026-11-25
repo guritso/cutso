@@ -1,9 +1,10 @@
+import { onCommit } from "./database.js";
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
-import { db, newId, now, saveStore, type AnalysisOptions, type McpSession } from "./store.js";
+import { db, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
 function sha256(val: string): string {
   return crypto.createHash("sha256").update(val).digest("hex");
@@ -36,7 +37,6 @@ export function createMcpToken(userId: number, label: string): {
     last_used_at: null,
     created_at,
   });
-  saveStore();
   return { id, label: db.mcpTokens.get(id)!.label, prefix, token: raw, created_at };
 }
 
@@ -68,22 +68,24 @@ function normalizeMcpClientKey(
 
 function purgeSessionState(sessionId: string): void {
   db.mcpSessions.delete(sessionId);
-  sessionToolsHash.delete(sessionId);
-  for (const [alias, target] of sessionAliases.entries()) {
-    if (alias === sessionId || target === sessionId) {
-      sessionAliases.delete(alias);
-    }
-  }
-  for (const [streamId, entry] of sseStreams.entries()) {
-    if (entry.sessionId === sessionId) {
-      try {
-        entry.res.end();
-      } catch {
-        // ignore closed stream
+  onCommit(() => {
+    sessionToolsHash.delete(sessionId);
+    for (const [alias, target] of sessionAliases.entries()) {
+      if (alias === sessionId || target === sessionId) {
+        sessionAliases.delete(alias);
       }
-      sseStreams.delete(streamId);
     }
-  }
+    for (const [streamId, entry] of sseStreams.entries()) {
+      if (entry.sessionId === sessionId) {
+        try {
+          entry.res.end();
+        } catch {
+          // ignore closed stream
+        }
+        sseStreams.delete(streamId);
+      }
+    }
+  });
 }
 
 function resolveSessionId(rawSid: string): string {
@@ -137,10 +139,11 @@ function cleanupUserMcpSessions(userId?: number): boolean {
     const keeper = list[0];
     const earliestConnected = Math.min(...list.map((s) => s.connected_at || keeper.connected_at));
     keeper.connected_at = earliestConnected;
+    db.mcpSessions.update(keeper);
     for (let i = 1; i < list.length; i++) {
       const dup = list[i];
       db.mcpSessions.delete(dup.id);
-      aliasSessionId(dup.id, keeper.id);
+      onCommit(() => aliasSessionId(dup.id, keeper.id));
       changed = true;
     }
   }
@@ -156,25 +159,24 @@ function cleanupUserMcpSessions(userId?: number): boolean {
 export function revokeMcpToken(userId: number, tokenId: string): boolean {
   const tok = db.mcpTokens.get(tokenId);
   if (!tok || tok.user_id !== userId) return false;
-  db.mcpTokens.delete(tokenId);
-  for (const [sid, sess] of [...db.mcpSessions.entries()]) {
-    if (sess.user_id === userId && sess.token_id === tokenId) {
-      purgeSessionState(sid);
+  return transaction(() => {
+    db.mcpTokens.delete(tokenId);
+    for (const [sid, sess] of [...db.mcpSessions.entries()]) {
+      if (sess.user_id === userId && sess.token_id === tokenId) {
+        purgeSessionState(sid);
+      }
     }
-  }
-  for (const [rid, rt] of db.oauthRefreshTokens.entries()) {
-    if (rt.user_id === userId && rt.mcp_token_id === tokenId) {
-      db.oauthRefreshTokens.delete(rid);
+    for (const [rid, rt] of db.oauthRefreshTokens.entries()) {
+      if (rt.user_id === userId && rt.mcp_token_id === tokenId) {
+        db.oauthRefreshTokens.delete(rid);
+      }
     }
-  }
-  saveStore();
-  return true;
+    return true;
+  });
 }
 
 export function listMcpSessions(userId: number): McpSession[] {
-  if (cleanupUserMcpSessions(userId)) {
-    saveStore();
-  }
+  transaction(() => cleanupUserMcpSessions(userId));
   return [...db.mcpSessions.values()]
     .filter((s) => s.user_id === userId)
     .sort((a, b) => b.last_seen - a.last_seen);
@@ -186,7 +188,6 @@ export function disconnectMcpSession(userId: number, sessionId: string): boolean
   if (!sess || sess.user_id !== userId) return false;
   purgeSessionState(sess.id);
   if (resolved !== sessionId) purgeSessionState(sessionId);
-  saveStore();
   return true;
 }
 
@@ -208,10 +209,10 @@ function authenticateMcpRequest(req: Request): McpAuthContext | null {
   if (!raw) return null;
 
   const hash = sha256(raw);
-  for (const tok of db.mcpTokens.values()) {
+  for (const tok of db.mcpTokens.where("token_hash", hash)) {
     if (safeEqual(tok.token_hash, hash)) {
       tok.last_used_at = now();
-      saveStore();
+      db.mcpTokens.update(tok);
       return { userId: tok.user_id, tokenId: tok.id, tokenLabel: tok.label };
     }
   }
@@ -902,10 +903,9 @@ async function executeMcpTool(
     case "list_drafts": {
       // Include drafts still processing so they remain visible right after add_video_url.
       const pending = ["queued", "downloading", "transcribing"];
-      const drafts = [...db.videos.values()]
+      const drafts = db.videos.where("user_id", uid)
         .filter(
           (v) =>
-            v.user_id === uid &&
             (v.status === "draft" || (v.options?.save_as_draft === true && pending.includes(v.status)))
         )
         .sort((a, b) => b.created_at - a.created_at)
@@ -941,7 +941,7 @@ async function executeMcpTool(
     case "list_videos": {
       const statusFilter = typeof args.status === "string" ? args.status : null;
       const includeFailed = args.include_failed === true || statusFilter === "failed";
-      const allUserVideos = [...db.videos.values()].filter((v) => v.user_id === uid);
+      const allUserVideos = db.videos.where("user_id", uid);
       const hiddenFailedCount =
         !statusFilter && !includeFailed
           ? allUserVideos.filter((v) => v.status === "failed").length
@@ -1163,7 +1163,6 @@ async function executeMcpTool(
         }
         const patched = services.patchTranscriptSegments(existing, replacements);
         db.transcripts.set(v.id, patched.transcript);
-        saveStore();
         return {
           ok: true,
           video_id: v.id,
@@ -1175,7 +1174,6 @@ async function executeMcpTool(
       if (typeof args.text === "string") {
         const tr = services.buildTranscriptFromPlainText(args.text, v.duration || 120);
         db.transcripts.set(v.id, tr);
-        saveStore();
         return {
           ok: true,
           video_id: v.id,
@@ -1351,8 +1349,7 @@ async function executeMcpTool(
 
     case "list_accounts": {
       return {
-        accounts: [...db.accounts.values()]
-          .filter((a) => a.user_id === uid)
+        accounts: db.accounts.where("user_id", uid)
           .map(({ id, provider, network, label, channels, created_at }) => ({
             id,
             provider,
@@ -1405,14 +1402,13 @@ async function executeMcpTool(
         error: null,
         created_at: now(),
       });
-      saveStore();
       return { id: pid, scheduled_at: when, status: "scheduled" };
     }
 
     case "list_posts": {
       const statusFilter = typeof args.status === "string" ? args.status : null;
-      const posts = [...db.posts.values()]
-        .filter((p) => p.user_id === uid && (!statusFilter || p.status === statusFilter))
+      const posts = db.posts.where("user_id", uid)
+        .filter((p) => !statusFilter || p.status === statusFilter)
         .sort((a, b) => b.scheduled_at - a.scheduled_at);
       return { posts };
     }
@@ -1423,11 +1419,10 @@ async function executeMcpTool(
       if (!p || p.user_id !== uid) throw new Error("post not found");
       if (p.status === "scheduled" && args.remove !== true) {
         p.status = "cancelled";
-        saveStore();
+        db.posts.update(p);
         return { ok: true, post_id: p.id, status: "cancelled" };
       }
       db.posts.delete(p.id);
-      saveStore();
       return { ok: true, post_id: p.id, removed: true };
     }
 
@@ -1904,7 +1899,7 @@ export function mountMcpRoutes(app: Express): void {
         return;
       }
       existing.last_seen = now();
-      saveStore();
+      db.mcpSessions.update(existing);
     }
 
     if (method === "notifications/initialized") {
@@ -1919,36 +1914,37 @@ export function mountMcpRoutes(app: Express): void {
       const key = normalizeMcpClientKey(authCtx.userId, authCtx.tokenId, authCtx.tokenLabel, clientName);
       const ts = now();
 
-      let earliestConnectedAt = ts;
-      const oldMatchingIds: string[] = [];
-      for (const [oldId, s] of [...db.mcpSessions.entries()]) {
-        if (normalizeMcpClientKey(s.user_id, s.token_id, s.token_label, s.client_name) === key) {
-          earliestConnectedAt = Math.min(earliestConnectedAt, s.connected_at || ts);
-          oldMatchingIds.push(oldId);
-          db.mcpSessions.delete(oldId);
-        }
-      }
-
       const sid = `mcp_${newId()}`;
-      for (const oldId of oldMatchingIds) {
-        aliasSessionId(oldId, sid);
-      }
+      transaction(() => {
+        let earliestConnectedAt = ts;
+        const oldMatchingIds: string[] = [];
+        for (const [oldId, s] of [...db.mcpSessions.entries()]) {
+          if (normalizeMcpClientKey(s.user_id, s.token_id, s.token_label, s.client_name) === key) {
+            earliestConnectedAt = Math.min(earliestConnectedAt, s.connected_at || ts);
+            oldMatchingIds.push(oldId);
+            db.mcpSessions.delete(oldId);
+          }
+        }
 
-      db.mcpSessions.set(sid, {
-        id: sid,
-        user_id: authCtx.userId,
-        token_id: authCtx.tokenId,
-        token_label: authCtx.tokenLabel,
-        client_name: clientName,
-        client_version: String(clientInfo.version || "1.0").slice(0, 30),
-        user_agent: String(req.headers["user-agent"] || "").slice(0, 120),
-        last_tool: "initialize",
-        connected_at: earliestConnectedAt,
-        last_seen: ts,
+        for (const oldId of oldMatchingIds) {
+          onCommit(() => aliasSessionId(oldId, sid));
+        }
+
+        db.mcpSessions.set(sid, {
+          id: sid,
+          user_id: authCtx.userId,
+          token_id: authCtx.tokenId,
+          token_label: authCtx.tokenLabel,
+          client_name: clientName,
+          client_version: String(clientInfo.version || "1.0").slice(0, 30),
+          user_agent: String(req.headers["user-agent"] || "").slice(0, 120),
+          last_tool: "initialize",
+          connected_at: earliestConnectedAt,
+          last_seen: ts,
+        });
+        onCommit(() => sessionToolsHash.set(sid, MCP_TOOLS_HASH));
+        cleanupUserMcpSessions(authCtx.userId);
       });
-      sessionToolsHash.set(sid, MCP_TOOLS_HASH);
-      cleanupUserMcpSessions(authCtx.userId);
-      saveStore();
       const supportedVersions = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
       const requestedVersion = String(params.protocolVersion || "").trim();
       const negotiatedVersion = supportedVersions.has(requestedVersion)
@@ -1998,8 +1994,8 @@ export function mountMcpRoutes(app: Express): void {
         const s = db.mcpSessions.get(incomingSid)!;
         s.last_tool = "tools/list";
         s.last_seen = now();
+        db.mcpSessions.update(s);
         sessionToolsHash.set(incomingSid, MCP_TOOLS_HASH);
-        saveStore();
       }
       res.json({ jsonrpc: "2.0", id, result: { tools: MCP_TOOLS } });
       return;
@@ -2145,7 +2141,7 @@ export function mountMcpRoutes(app: Express): void {
         const s = db.mcpSessions.get(incomingSid)!;
         s.last_tool = toolName;
         s.last_seen = now();
-        saveStore();
+        db.mcpSessions.update(s);
       }
 
       const reqOrigin = auth.getRequestOrigin(req);

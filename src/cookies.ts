@@ -1,7 +1,8 @@
+import { onCommit } from "./database.js";
 import fs from "node:fs";
 import path from "node:path";
 import { COOKIES_FILE, DATA_DIR, POT_PROVIDER_URL, ensureDirs } from "./config.js";
-import { db, now, saveStore } from "./store.js";
+import { db, now } from "./store.js";
 
 export interface PotProviderStatus {
   configured: boolean;
@@ -152,7 +153,6 @@ export function saveUserCookies(
     domains,
     updated_at,
   });
-  saveStore();
   return {
     configured: true,
     cookie_count: parsed.length,
@@ -162,14 +162,8 @@ export function saveUserCookies(
 }
 
 export function deleteUserCookies(userId: number): void {
-  try {
-    const file = userCookiesPath(userId);
-    if (fs.existsSync(file)) fs.rmSync(file, { force: true });
-  } catch {
-    // ignore
-  }
   db.userCookies.delete(userId);
-  saveStore();
+  onCommit(() => fs.rmSync(userCookiesPath(userId), { force: true }));
 }
 
 export interface ServerCookiesInfo {
@@ -187,12 +181,10 @@ export function saveServerCookies(rawText: string): ServerCookiesInfo {
 
   const domains = [...new Set(parsed.map((c) => c.domain.replace(/^\./, "")))].slice(0, 12);
   const updated_at = now();
-  db.siteSettings.server_cookies = {
-    cookie_count: parsed.length,
-    domains,
-    updated_at,
-  };
-  saveStore();
+  db.settings.set(1, {
+    ...db.siteSettings,
+    server_cookies: { cookie_count: parsed.length, domains, updated_at },
+  });
   return {
     configured: true,
     source: "admin",
@@ -209,8 +201,7 @@ export function deleteServerCookies(): void {
   } catch {
     // ignore
   }
-  db.siteSettings.server_cookies = null;
-  saveStore();
+  db.settings.set(1, { ...db.siteSettings, server_cookies: null });
 }
 
 export function getServerCookiesInfo(): ServerCookiesInfo {

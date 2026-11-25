@@ -1,7 +1,7 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { assertSafeExternalUrl } from "./net.js";
 import type { SelectedClip } from "./select.js";
-import { db, now, saveStore, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
+import { db, now, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
 
 const ENV_GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
 
@@ -198,13 +198,11 @@ export function saveUserAiConfig(
     base_url: baseUrl,
     updated_at: now(),
   });
-  saveStore();
   return getUserAiPublicInfo(userId);
 }
 
 export function deleteUserAiConfig(userId: number): void {
   db.userAiConfigs.delete(userId);
-  saveStore();
 }
 
 function resolveOpenAiEndpoint(provider: AiProviderId, baseUrl?: string): string {

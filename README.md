@@ -17,7 +17,7 @@ The web interface is available in **Português (Brasil)** and **English** — us
 
 ## Local development
 
-Requirements: Node.js 20+, `ffmpeg` (with `libass`), `python3` with `faster-whisper`, and `yt-dlp` for external URLs.
+Requirements: Node.js 26 LTS, `ffmpeg` (with `libass`), `python3` with `faster-whisper`, and `yt-dlp` for external URLs.
 
 ```bash
 pip install faster-whisper yt-dlp     # preferably inside a virtualenv
@@ -44,6 +44,21 @@ Rough speed on CPU with the `small` model: a few times faster than real time on 
 The image installs `ffmpeg`, `yt-dlp` and `faster-whisper`, and bundles the Whisper model (build arg `WHISPER_MODEL`, default `small`). The build needs internet access to download it. Plan for roughly 2 GB of RAM while transcribing. `yt-dlp` breaks when YouTube changes; rebuild the image regularly to get a fresh version.
 
 Server logs (`docker logs`) show download, transcription, render and scheduler errors with their reason.
+
+## Storage and upgrades
+
+Cutso uses the built-in Node SQLite driver. The database is `$CUTSO_DATA/cutso.sqlite`.
+For local use, set `CUTSO_DATA` in the process environment to a persistent directory.
+The default outside Docker is under the operating system's temporary directory.
+The Compose service mounts a persistent volume at `/data`.
+
+To upgrade from JSON:
+
+1. Stop the old server and back up the entire data volume, including media, cookies and `store.json`. Keep this backup private because it contains credentials.
+2. Start one instance of the new image with the same volume and signing key. Before serving requests, it imports the legacy snapshot in a single transaction. The original JSON is preserved. Subsequent starts use SQLite.
+3. If import fails, inspect the reported collection, correct the source on a copy and retry. An unsupported or damaged database requires recovery from backup.
+4. Verify login, administrator access, a saved project, and a clip edit after restarting. Check the job queue and interrupted publications before opening traffic.
+5. To roll back, stop the new server, restore the pre-upgrade volume and start the previous image. Changes made since the backup are lost. For future backups, stop the server and copy the entire volume.
 
 ## MCP tools
 

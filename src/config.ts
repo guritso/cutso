@@ -92,7 +92,7 @@ function normalizePublicUrl(raw: string | undefined, port: number): { explicit: 
   }
 }
 
-export const PORT = 3000;
+export const PORT = Number(process.env.PORT || 3000);
 const normalizedPublic = normalizePublicUrl(process.env.CUTSO_PUBLIC_URL, PORT);
 export const HAS_EXPLICIT_PUBLIC_URL = normalizedPublic.explicit;
 export const PUBLIC_URL = normalizedPublic.url;

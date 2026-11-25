@@ -3,7 +3,7 @@ import type { Express, Request, Response } from "express";
 import { getRequestOrigin } from "./auth.js";
 import { renderErrorPage, wantsHtmlError } from "./errorPage.js";
 import { createMcpToken, revokeMcpToken } from "./mcp.js";
-import { db, newId, now, saveStore } from "./store.js";
+import { db, newId, now, transaction } from "./store.js";
 
 interface OAuthAuthCode {
   code: string;
@@ -342,7 +342,6 @@ export function mountOAuthRoutes(app: Express): void {
       client_secret_hash: secretHash,
       created_at: createdAt,
     });
-    saveStore();
 
     const scope =
       String(body.scope || "mcp:tools mcp:resources offline_access").trim().slice(0, 500) ||
@@ -485,24 +484,26 @@ export function mountOAuthRoutes(app: Express): void {
         }
       }
 
-      const tokenLabel = `OAuth: ${rec.client_name}`.slice(0, 60);
-      const access = createMcpToken(rec.user_id, tokenLabel);
+      const { access, refreshPlain } = transaction(() => {
+        const tokenLabel = `OAuth: ${rec.client_name}`.slice(0, 60);
+        const access = createMcpToken(rec.user_id, tokenLabel);
 
-      const refreshPlain = `ctr_${crypto.randomBytes(24).toString("base64url")}`;
-      const refreshId = newId();
-      const ts = now();
-      db.oauthRefreshTokens.set(refreshId, {
-        id: refreshId,
-        token_hash: sha256Hex(refreshPlain),
-        user_id: rec.user_id,
-        client_id: rec.client_id,
-        client_name: rec.client_name,
-        mcp_token_id: access.id,
-        scope: rec.scope,
-        created_at: ts,
-        expires_at: ts + REFRESH_TOKEN_TTL_SEC,
+        const refreshPlain = `ctr_${crypto.randomBytes(24).toString("base64url")}`;
+        const refreshId = newId();
+        const ts = now();
+        db.oauthRefreshTokens.set(refreshId, {
+          id: refreshId,
+          token_hash: sha256Hex(refreshPlain),
+          user_id: rec.user_id,
+          client_id: rec.client_id,
+          client_name: rec.client_name,
+          mcp_token_id: access.id,
+          scope: rec.scope,
+          created_at: ts,
+          expires_at: ts + REFRESH_TOKEN_TTL_SEC,
+        });
+        return { access, refreshPlain };
       });
-      saveStore();
 
       res.json({
         access_token: access.token,
@@ -521,17 +522,10 @@ export function mountOAuthRoutes(app: Express): void {
         return;
       }
       const hash = sha256Hex(rawRefresh);
-      let matched: (typeof db.oauthRefreshTokens extends Map<string, infer V> ? V : never) | undefined;
-      for (const rt of db.oauthRefreshTokens.values()) {
-        if (safeEqual(rt.token_hash, hash)) {
-          matched = rt;
-          break;
-        }
-      }
+      const matched = db.oauthRefreshTokens.where("token_hash", hash)[0];
       if (!matched || matched.expires_at < now()) {
         if (matched) {
           db.oauthRefreshTokens.delete(matched.id);
-          saveStore();
         }
         res.status(400).json({ error: "invalid_grant", error_description: "Invalid or expired refresh_token." });
         return;
@@ -542,29 +536,30 @@ export function mountOAuthRoutes(app: Express): void {
       }
       if (!db.mcpTokens.has(matched.mcp_token_id)) {
         db.oauthRefreshTokens.delete(matched.id);
-        saveStore();
         res.status(400).json({ error: "invalid_grant", error_description: "Token was revoked by user." });
         return;
       }
 
-      // Rotate old access & refresh tokens cleanly
-      revokeMcpToken(matched.user_id, matched.mcp_token_id);
-      const access = createMcpToken(matched.user_id, `OAuth: ${matched.client_name}`.slice(0, 60));
-      const newRefreshPlain = `ctr_${crypto.randomBytes(24).toString("base64url")}`;
-      const newRefreshId = newId();
-      const ts = now();
-      db.oauthRefreshTokens.set(newRefreshId, {
-        id: newRefreshId,
-        token_hash: sha256Hex(newRefreshPlain),
-        user_id: matched.user_id,
-        client_id: matched.client_id,
-        client_name: matched.client_name,
-        mcp_token_id: access.id,
-        scope: matched.scope,
-        created_at: ts,
-        expires_at: ts + REFRESH_TOKEN_TTL_SEC,
+      const { access, newRefreshPlain } = transaction(() => {
+        // Rotate old access & refresh tokens cleanly
+        revokeMcpToken(matched.user_id, matched.mcp_token_id);
+        const access = createMcpToken(matched.user_id, `OAuth: ${matched.client_name}`.slice(0, 60));
+        const newRefreshPlain = `ctr_${crypto.randomBytes(24).toString("base64url")}`;
+        const newRefreshId = newId();
+        const ts = now();
+        db.oauthRefreshTokens.set(newRefreshId, {
+          id: newRefreshId,
+          token_hash: sha256Hex(newRefreshPlain),
+          user_id: matched.user_id,
+          client_id: matched.client_id,
+          client_name: matched.client_name,
+          mcp_token_id: access.id,
+          scope: matched.scope,
+          created_at: ts,
+          expires_at: ts + REFRESH_TOKEN_TTL_SEC,
+        });
+        return { access, newRefreshPlain };
       });
-      saveStore();
 
       res.json({
         access_token: access.token,
