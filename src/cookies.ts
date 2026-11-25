@@ -112,7 +112,7 @@ export function deleteUserCookies(userId: number): void {
   saveStore();
 }
 
-export function getUserCookiesInfo(userId: number): {
+export function getUserCookiesInfo(userId: number, includeServerEnv = false): {
   configured: boolean;
   cookie_count: number;
   domains: string[];
@@ -134,7 +134,7 @@ export function getUserCookiesInfo(userId: number): {
       // fall through
     }
   }
-  if (COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
+  if (includeServerEnv && COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
     return {
       configured: true,
       cookie_count: 1,

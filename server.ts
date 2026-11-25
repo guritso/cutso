@@ -11,7 +11,7 @@ import {
   saveUserAiConfig,
   testUserAiConfig,
 } from "./src/ai.js";
-import { PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
+import { COOKIES_FILE, PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { deleteUserCookies, getUserCookiesInfo, saveUserCookies } from "./src/cookies.js";
 import { renderErrorPage, wantsHtmlError } from "./src/errorPage.js";
 import {
@@ -107,6 +107,15 @@ function currentUser(req: AuthedRequest, res: Response, next: NextFunction): voi
     return;
   }
   req.uid = uid;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.uid || !auth.isAdmin(req.uid)) {
+    noStore(res);
+    res.status(403).json({ detail: "admin access required" });
+    return;
+  }
   next();
 }
 
@@ -237,24 +246,30 @@ app.get("/api/config", async (req, res) => {
       : undefined;
   const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
   const uid = auth.readToken(bearerToken || cookieToken);
-  const aiInfo = getUserAiPublicInfo(uid ?? undefined);
+  const admin = uid !== null && auth.isAdmin(uid);
+  const aiInfo = uid !== null ? getUserAiPublicInfo(uid, admin) : null;
+  const whisperAvail = uid !== null ? await hasWhisper() : false;
   res.json({
     registration_open: auth.registrationOpen(),
     max_reel_seconds: null,
-    gemini_configured: aiInfo.configured,
-    ai: aiInfo,
-    whisper_available: await hasWhisper(),
-    whisper_model: whisperInfo().model,
     maintenance_mode: services.isMaintenanceMode(),
+    ...(uid !== null
+      ? {
+          gemini_configured: Boolean(aiInfo?.configured),
+          ai: aiInfo,
+          whisper_available: whisperAvail,
+        }
+      : {}),
+    ...(admin ? { whisper_model: whisperInfo().model } : {}),
   });
 });
 
-app.get("/api/system/status", currentUser, (_req: AuthedRequest, res) => {
+app.get("/api/system/status", currentUser, requireAdmin, (_req: AuthedRequest, res) => {
   noStore(res);
   res.json(services.getSystemStatus());
 });
 
-app.post("/api/system/maintenance", currentUser, (req: AuthedRequest, res) => {
+app.post("/api/system/maintenance", currentUser, requireAdmin, (req: AuthedRequest, res) => {
   noStore(res);
   if (typeof req.body?.enabled !== "boolean") {
     res.status(400).json({ detail: "enabled must be a boolean" });
@@ -272,7 +287,12 @@ app.post("/api/auth/register", (req, res) => {
     const uid = auth.register(email, password);
     const token = auth.makeToken(uid);
     setSessionCookie(req, res, token);
-    res.json({ id: uid, email: email.trim().toLowerCase(), token });
+    res.json({
+      id: uid,
+      email: email.trim().toLowerCase(),
+      role: auth.getUserRole(uid),
+      token,
+    });
   } catch (err) {
     const e = err as Error & { status?: number };
     res.status(e.status || 400).json({ detail: e.message });
@@ -290,7 +310,12 @@ app.post("/api/auth/login", (req, res) => {
   }
   const token = auth.makeToken(uid);
   setSessionCookie(req, res, token);
-  res.json({ id: uid, email: email.trim().toLowerCase(), token });
+  res.json({
+    id: uid,
+    email: email.trim().toLowerCase(),
+    role: auth.getUserRole(uid),
+    token,
+  });
 });
 
 app.post("/api/auth/logout", (req, res) => {
@@ -320,7 +345,7 @@ app.post("/api/auth/logout", (req, res) => {
 app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
   noStore(res);
   const u = db.users.get(req.uid!);
-  res.json(u ? { id: u.id, email: u.email } : {});
+  res.json(u ? { id: u.id, email: u.email, role: auth.getUserRole(u.id) } : {});
 });
 
 // ---------- videos ----------
@@ -787,10 +812,12 @@ app.get(/^\/public\/render\/([^/]+)\.mp4$/, (req, res) => {
 // ---------- configurações (cookies YouTube + MCP) ----------
 
 app.get("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
-  res.json(getUserCookiesInfo(req.uid!));
+  noStore(res);
+  res.json(getUserCookiesInfo(req.uid!, auth.isAdmin(req.uid)));
 });
 
 app.put("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   try {
     const raw = String(req.body?.cookies || "");
     const info = saveUserCookies(req.uid!, raw);
@@ -801,15 +828,18 @@ app.put("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.delete("/api/settings/cookies", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   deleteUserCookies(req.uid!);
   res.json({ ok: true });
 });
 
 app.get("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
-  res.json(getUserAiPublicInfo(req.uid!));
+  noStore(res);
+  res.json(getUserAiPublicInfo(req.uid!, auth.isAdmin(req.uid)));
 });
 
 app.put("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   try {
     const info = saveUserAiConfig(req.uid!, req.body || {});
     res.json(info);
@@ -819,6 +849,7 @@ app.put("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/settings/ai/test", currentUser, async (req: AuthedRequest, res) => {
+  noStore(res);
   try {
     const result = await testUserAiConfig(req.uid!, req.body || {});
     res.json(result);
@@ -828,12 +859,14 @@ app.post("/api/settings/ai/test", currentUser, async (req: AuthedRequest, res) =
 });
 
 app.delete("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   deleteUserAiConfig(req.uid!);
-  res.json(getUserAiPublicInfo(req.uid!));
+  res.json(getUserAiPublicInfo(req.uid!, auth.isAdmin(req.uid)));
 });
 
 app.get("/api/settings/mcp", currentUser, (req: AuthedRequest, res) => {
-  const ai = getUserAiPublicInfo(req.uid!);
+  noStore(res);
+  const ai = getUserAiPublicInfo(req.uid!, auth.isAdmin(req.uid));
   res.json({
     gemini_configured: ai.configured,
     ai,
@@ -843,17 +876,159 @@ app.get("/api/settings/mcp", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/settings/mcp/tokens", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   const label = String(req.body?.label || "MCP Client");
   res.json(createMcpToken(req.uid!, label));
 });
 
 app.delete("/api/settings/mcp/tokens/:tokenId", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   revokeMcpToken(req.uid!, String(req.params.tokenId));
   res.json({ ok: true });
 });
 
 app.delete("/api/settings/mcp/sessions/:sessionId", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   disconnectMcpSession(req.uid!, String(req.params.sessionId));
+  res.json({ ok: true });
+});
+
+// ---------- admin (site owner only) ----------
+
+app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedRequest, res) => {
+  noStore(res);
+  const users = [...db.users.values()]
+    .sort((a, b) => a.id - b.id)
+    .map((u) => {
+      const videos_count = [...db.videos.values()].filter((v) => v.user_id === u.id).length;
+      const accounts_count = [...db.accounts.values()].filter((a) => a.user_id === u.id).length;
+      return {
+        id: u.id,
+        email: u.email,
+        role: auth.getUserRole(u.id),
+        created_at: u.created_at,
+        videos_count,
+        accounts_count,
+      };
+    });
+  res.json({
+    users,
+    registration: {
+      open: auth.registrationOpen(),
+      env_locked: auth.isRegistrationEnvLocked(),
+    },
+    system: services.getSystemStatus(),
+    whisper: {
+      available: await hasWhisper(),
+      model: whisperInfo().model,
+    },
+    env_defaults: {
+      gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
+    },
+  });
+});
+
+app.post("/api/admin/registration", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  if (typeof req.body?.enabled !== "boolean") {
+    res.status(400).json({ detail: "enabled must be a boolean" });
+    return;
+  }
+  try {
+    const open = auth.setRegistrationOpen(req.body.enabled);
+    res.json({
+      open,
+      env_locked: auth.isRegistrationEnvLocked(),
+    });
+  } catch (err) {
+    const e = err as Error & { status?: number };
+    res.status(e.status || 400).json({ detail: e.message });
+  }
+});
+
+app.patch("/api/admin/users/:userId/role", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const targetUid = Number(req.params.userId);
+  const role = req.body?.role;
+  if (!Number.isInteger(targetUid) || targetUid <= 0) {
+    res.status(400).json({ detail: "invalid user id" });
+    return;
+  }
+  if (role !== "admin" && role !== "user") {
+    res.status(400).json({ detail: "role must be 'admin' or 'user'" });
+    return;
+  }
+  const u = db.users.get(targetUid);
+  if (!u) {
+    res.status(404).json({ detail: "user not found" });
+    return;
+  }
+  if (targetUid === req.uid && role !== "admin") {
+    res.status(400).json({ detail: "cannot remove your own admin role" });
+    return;
+  }
+  if (auth.getUserRole(targetUid) === "admin" && role !== "admin") {
+    const adminCount = [...db.users.values()].filter((x) => auth.getUserRole(x.id) === "admin").length;
+    if (adminCount <= 1) {
+      res.status(400).json({ detail: "at least one admin is required" });
+      return;
+    }
+  }
+  u.role = role;
+  saveStore();
+  res.json({ id: u.id, email: u.email, role: u.role });
+});
+
+app.delete("/api/admin/users/:userId", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const targetUid = Number(req.params.userId);
+  if (!Number.isInteger(targetUid) || targetUid <= 0) {
+    res.status(400).json({ detail: "invalid user id" });
+    return;
+  }
+  if (targetUid === req.uid) {
+    res.status(400).json({ detail: "cannot delete your own account" });
+    return;
+  }
+  const u = db.users.get(targetUid);
+  if (!u) {
+    res.status(404).json({ detail: "user not found" });
+    return;
+  }
+  if (auth.getUserRole(targetUid) === "admin") {
+    const adminCount = [...db.users.values()].filter((x) => auth.getUserRole(x.id) === "admin").length;
+    if (adminCount <= 1) {
+      res.status(400).json({ detail: "cannot delete the only admin" });
+      return;
+    }
+  }
+
+  for (const v of [...db.videos.values()]) {
+    if (v.user_id === targetUid) services.deleteVideoProject(v.id);
+  }
+  for (const [aid, a] of db.accounts.entries()) {
+    if (a.user_id === targetUid) db.accounts.delete(aid);
+  }
+  for (const [pid, p] of db.posts.entries()) {
+    if (p.user_id === targetUid) db.posts.delete(pid);
+  }
+  for (const [tid, t] of db.mcpTokens.entries()) {
+    if (t.user_id === targetUid) db.mcpTokens.delete(tid);
+  }
+  for (const [sid, s] of db.mcpSessions.entries()) {
+    if (s.user_id === targetUid) db.mcpSessions.delete(sid);
+  }
+  for (const [rid, r] of db.oauthRefreshTokens.entries()) {
+    if (r.user_id === targetUid) db.oauthRefreshTokens.delete(rid);
+  }
+  for (const [sh, s] of db.sessions.entries()) {
+    if (s.user_id === targetUid) db.sessions.delete(sh);
+  }
+  deleteUserAiConfig(targetUid);
+  deleteUserCookies(targetUid);
+  db.users.delete(targetUid);
+  saveStore();
   res.json({ ok: true });
 });
 

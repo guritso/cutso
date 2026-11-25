@@ -466,7 +466,36 @@
     "Desativar modo manutenção": "Disable maintenance mode",
     "Bloqueado por CUTSO_MAINTENANCE=1": "Locked by CUTSO_MAINTENANCE=1",
     "Modo manutenção ativado": "Maintenance mode enabled",
-    "Modo manutenção desativado": "Maintenance mode disabled"
+    "Modo manutenção desativado": "Maintenance mode disabled",
+    "Administração": "Administration",
+    "Acesso restrito": "Restricted access",
+    "Esta área é exclusiva para administradores do site.": "This area is restricted to site administrators.",
+    "Automática": "Automatic",
+    "Indisponível": "Unavailable",
+    "IA ativa": "AI active",
+    "IA padrão do servidor": "Default server AI",
+    "Usar minha chave": "Use my key",
+    "Cadastros fechados por CUTSO_ALLOW_REGISTRATION=0": "Signups locked by CUTSO_ALLOW_REGISTRATION=0",
+    "Cadastros abertos": "Signups open",
+    "novos usuários entram com perfil padrão": "new users join with standard access",
+    "Cadastros fechados": "Signups closed",
+    "apenas usuários já criados podem entrar": "only existing users can sign in",
+    "Bloqueado por ambiente": "Locked by environment",
+    "Fechar cadastros": "Close signups",
+    "Abrir cadastros": "Open signups",
+    "Admin": "Admin",
+    "Usuário": "User",
+    "(você)": "(you)",
+    "Tornar usuário": "Make user",
+    "Tornar admin": "Make admin",
+    "Confirmar remoção": "Confirm removal",
+    "Perfil atualizado": "Role updated",
+    "Chave Gemini (.env):": "Gemini key (.env):",
+    "Cookies (.env):": "Cookies (.env):",
+    "Configurada": "Configured",
+    "Não definida": "Not set",
+    "Não definido": "Not set",
+    "admin access required": "Admin access required"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -502,6 +531,12 @@
     }],
     [/^Token criado \((.+)\) — copie agora, não será exibido novamente:$/, function (m) {
       return "Token created (" + m[1] + ") — copy it now, it will not be shown again:";
+    }],
+    [/^Cadastros e usuários \((\d+)\)$/, function (m) {
+      return "Signups and users (" + m[1] + ")";
+    }],
+    [/^Usuário (.+) removido$/, function (m) {
+      return "User " + m[1] + " removed";
     }],
     [/^cookies \((.*?)\)$/, function (m) { return "cookies (" + m[1] + ")"; }],
     [/^erro (\d+)$/, function (m) { return "error " + m[1]; }],
@@ -1241,7 +1276,36 @@
     "publish interrupted by server restart — verify before retrying": "publicación interrumpida por reinicio del servidor — verifica antes de reintentar",
     "uploaded video file is no longer on disk after server restart": "el archivo subido ya no está en disco tras el reinicio del servidor",
     "source video missing after server restart": "video original ausente tras el reinicio del servidor",
-    "video file missing on disk after server restart": "archivo de video ausente en disco tras el reinicio del servidor"
+    "video file missing on disk after server restart": "archivo de video ausente en disco tras el reinicio del servidor",
+    "Administração": "Administración",
+    "Acesso restrito": "Acceso restringido",
+    "Esta área é exclusiva para administradores do site.": "Esta área es exclusiva para administradores del sitio.",
+    "Automática": "Automática",
+    "Indisponível": "No disponible",
+    "IA ativa": "IA activa",
+    "IA padrão do servidor": "IA predeterminada del servidor",
+    "Usar minha chave": "Usar mi clave",
+    "Cadastros fechados por CUTSO_ALLOW_REGISTRATION=0": "Registros cerrados por CUTSO_ALLOW_REGISTRATION=0",
+    "Cadastros abertos": "Registros abiertos",
+    "novos usuários entram com perfil padrão": "los nuevos usuarios entran con perfil estándar",
+    "Cadastros fechados": "Registros cerrados",
+    "apenas usuários já criados podem entrar": "solo los usuarios existentes pueden iniciar sesión",
+    "Bloqueado por ambiente": "Bloqueado por entorno",
+    "Fechar cadastros": "Cerrar registros",
+    "Abrir cadastros": "Abrir registros",
+    "Admin": "Admin",
+    "Usuário": "Usuario",
+    "(você)": "(tú)",
+    "Tornar usuário": "Hacer usuario",
+    "Tornar admin": "Hacer admin",
+    "Confirmar remoção": "Confirmar eliminación",
+    "Perfil atualizado": "Rol actualizado",
+    "Chave Gemini (.env):": "Clave Gemini (.env):",
+    "Cookies (.env):": "Cookies (.env):",
+    "Configurada": "Configurada",
+    "Não definida": "No definida",
+    "Não definido": "No definido",
+    "admin access required": "Se requiere acceso de administrador"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
@@ -1277,6 +1341,12 @@
     }],
     [/^Token criado \((.+)\) — copie agora, não será exibido novamente:$/, function (m) {
       return "Token creado (" + m[1] + ") — cópialo ahora, no se volverá a mostrar:";
+    }],
+    [/^Cadastros e usuários \((\d+)\)$/, function (m) {
+      return "Registros y usuarios (" + m[1] + ")";
+    }],
+    [/^Usuário (.+) removido$/, function (m) {
+      return "Usuario " + m[1] + " eliminado";
     }],
     [/^cookies \((.*?)\)$/, function (m) { return "cookies (" + m[1] + ")"; }],
     [/^erro (\d+)$/, function (m) { return "error " + m[1]; }],

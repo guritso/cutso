@@ -111,7 +111,7 @@ export function isGeminiConfigured(userId?: number): boolean {
   return isAiConfigured(userId);
 }
 
-export function getUserAiPublicInfo(userId?: number) {
+export function getUserAiPublicInfo(userId?: number, includeServerDetails = false) {
   const cfg = resolveAiConfig(userId);
   if (!cfg) {
     return {
@@ -123,6 +123,20 @@ export function getUserAiPublicInfo(userId?: number) {
       base_url: "",
       api_key_hint: "",
       engine_label: "",
+      updated_at: null as number | null,
+      providers: AI_PROVIDERS,
+    };
+  }
+  if (cfg.source === "env" && !includeServerDetails) {
+    return {
+      configured: true,
+      source: "server" as const,
+      provider: "gemini" as AiProviderId,
+      provider_name: "IA padrão do servidor",
+      model: "",
+      base_url: "",
+      api_key_hint: "",
+      engine_label: "IA padrão do servidor",
       updated_at: null as number | null,
       providers: AI_PROVIDERS,
     };

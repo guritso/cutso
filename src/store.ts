@@ -3,11 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR, ensureDirs } from "./config.js";
 
+export type UserRole = "admin" | "user";
+
 export interface User {
   id: number;
   email: string;
   password_hash: string;
+  role?: UserRole;
   created_at: number;
+}
+
+export interface SiteSettings {
+  allow_registration: boolean;
 }
 
 export interface AnalysisOptions {
@@ -277,6 +284,7 @@ export const db = {
   revokedTokens: new Map<string, number>(),
   oauthClients: new Map<string, OAuthClient>(),
   oauthRefreshTokens: new Map<string, OAuthRefreshToken>(),
+  siteSettings: { allow_registration: true } as SiteSettings,
 };
 
 export function newId(): string {
@@ -309,6 +317,7 @@ interface StoreSnapshot {
   revokedTokens?: Array<[string, number]>;
   oauthClients: Array<[string, OAuthClient]>;
   oauthRefreshTokens: Array<[string, OAuthRefreshToken]>;
+  siteSettings?: Partial<SiteSettings>;
 }
 
 function storeFilePath(): string {
@@ -325,7 +334,14 @@ export function loadStore(): void {
     if (typeof data.nextUserId === "number" && data.nextUserId >= 1) {
       nextUserId = data.nextUserId;
     }
-    if (Array.isArray(data.users)) db.users = new Map(data.users);
+    if (Array.isArray(data.users)) {
+      db.users = new Map(data.users);
+    }
+    if (data.siteSettings && typeof data.siteSettings === "object") {
+      if (typeof data.siteSettings.allow_registration === "boolean") {
+        db.siteSettings.allow_registration = data.siteSettings.allow_registration;
+      }
+    }
     if (Array.isArray(data.jobs)) db.jobs = new Map(data.jobs);
     if (Array.isArray(data.videos)) {
       // Resumable in-progress videos keep their checkpoint status so boot recovery resumes them.
@@ -377,6 +393,28 @@ export function loadStore(): void {
     }
     if (Array.isArray(data.oauthClients)) db.oauthClients = new Map(data.oauthClients);
     if (Array.isArray(data.oauthRefreshTokens)) db.oauthRefreshTokens = new Map(data.oauthRefreshTokens);
+
+    // Ensure at least the first registered user is admin when migrating existing stores
+    if (db.users.size > 0) {
+      let hasAdmin = false;
+      let firstUser: User | null = null;
+      for (const u of db.users.values()) {
+        if (u.role === "admin") hasAdmin = true;
+        if (!firstUser || u.id < firstUser.id) firstUser = u;
+      }
+      let changed = false;
+      if (!hasAdmin && firstUser) {
+        firstUser.role = "admin";
+        changed = true;
+      }
+      for (const u of db.users.values()) {
+        if (u.role !== "admin" && u.role !== "user") {
+          u.role = "user";
+          changed = true;
+        }
+      }
+      if (changed) saveStore();
+    }
   } catch {
     // ignore corrupt snapshot
   }
@@ -410,6 +448,7 @@ export function saveStore(): void {
       revokedTokens: [...db.revokedTokens.entries()],
       oauthClients: [...db.oauthClients.entries()],
       oauthRefreshTokens: [...db.oauthRefreshTokens.entries()],
+      siteSettings: db.siteSettings,
     };
     const file = storeFilePath();
     const tmp = `${file}.tmp`;

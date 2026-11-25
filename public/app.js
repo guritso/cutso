@@ -208,6 +208,8 @@ async function api(path, opts = {}) {
   return d;
 }
 
+const isAdmin = () => ME?.role === "admin";
+
 const ICONS = {
   scissors: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg>`,
   film: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 12h20"/></svg>`,
@@ -216,12 +218,35 @@ const ICONS = {
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
   upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+  shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
 };
 
 function renderMaintBanner() {
   const banner = $("#maintBanner");
   if (!banner) return;
-  if (!ME || !ME.id || (!SYS_STATUS?.maintenance_mode && !SYS_STATUS?.shutting_down)) {
+  if (!ME || !ME.id) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  if (!isAdmin()) {
+    if (!CFG.maintenance_mode) {
+      banner.hidden = true;
+      banner.innerHTML = "";
+      return;
+    }
+    banner.hidden = false;
+    banner.className = "maint-banner";
+    banner.innerHTML = `
+      <div class="maint-banner-text">
+        <span class="maint-banner-state">Modo manutenção ativo</span>
+        <span aria-hidden="true">·</span>
+        <span class="mut">Novos envios pausados</span>
+      </div>
+    `;
+    return;
+  }
+  if (!SYS_STATUS?.maintenance_mode && !SYS_STATUS?.shutting_down) {
     banner.hidden = true;
     banner.innerHTML = "";
     return;
@@ -236,7 +261,7 @@ function renderMaintBanner() {
   const detailLabel = total > 0
     ? `${vids} ${vids === 1 ? "vídeo" : "vídeos"} · ${rends} ${rends === 1 ? "render" : "renders"}`
     : "Pode reiniciar o servidor com segurança";
-  const onSettings = location.hash === "#/settings";
+  const onAdmin = location.hash === "#/admin";
   banner.innerHTML = `
     <div class="maint-banner-text">
       <span class="maint-banner-state">${ready ? "Pronto para atualizar" : "Modo manutenção ativo"}</span>
@@ -247,10 +272,10 @@ function renderMaintBanner() {
     </div>
     <div class="row" style="gap:8px">
       ${
-        onSettings && !SYS_STATUS.env_locked && !SYS_STATUS.shutting_down
+        onAdmin && !SYS_STATUS.env_locked && !SYS_STATUS.shutting_down
           ? `<button class="btn ghost sm" type="button" id="bannerDisableMaint">Desativar</button>`
-          : !onSettings
-            ? `<a class="btn ghost sm" href="#/settings">Gerenciar</a>`
+          : !onAdmin
+            ? `<a class="btn ghost sm" href="#/admin">Gerenciar</a>`
             : ""
       }
     </div>
@@ -274,14 +299,14 @@ function renderMaintBanner() {
 
 async function refreshSystemStatus() {
   clearTimeout(maintPoll);
-  if (!ME || !ME.id) {
+  if (!ME || !ME.id || !isAdmin()) {
     SYS_STATUS = null;
     renderMaintBanner();
     return;
   }
   try {
     const status = await api("/system/status");
-    if (!ME || !ME.id) return;
+    if (!ME || !ME.id || !isAdmin()) return;
     SYS_STATUS = status;
     renderMaintBanner();
     updateMaintCardInPlace();
@@ -329,6 +354,7 @@ function renderShell(activeRoute, topTitle, backHref = null) {
     <div class="nav-section">
       <div class="nav-label">Sistema</div>
       ${navLink("#/settings", ICONS.settings, "Configurações", "settings")}
+      ${isAdmin() ? navLink("#/admin", ICONS.shield, "Administração", "admin") : ""}
     </div>
     <div class="sidebar-foot">
       <div class="user-row">
@@ -1046,11 +1072,15 @@ function viewConfigure() {
           </div>
           <div class="summary-kv">
             <span class="mut">Transcrição</span>
-            <strong>${CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "Indisponível (instale faster-whisper)"}</strong>
+            <strong>${
+              isAdmin()
+                ? (CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "Indisponível (instale faster-whisper)")
+                : (CFG.whisper_available ? "Automática" : "Indisponível")
+            }</strong>
           </div>
           <div class="summary-kv">
             <span class="mut">Motor na web</span>
-            <strong>${CFG.ai?.configured || CFG.gemini_configured ? esc(CFG.ai?.engine_label || "Gemini AI ativo") : "Rascunho MCP / Heurística"}</strong>
+            <strong>${CFG.ai?.configured || CFG.gemini_configured ? esc(CFG.ai?.engine_label || "IA ativa") : "Rascunho MCP / Heurística"}</strong>
           </div>
           <label class="check-row" style="margin-top:2px">
             <input type="checkbox" id="cfgSkipTr" ${state.skipTranscription ? "checked" : ""}>
@@ -3105,13 +3135,11 @@ function updateMaintCardInPlace() {
 
 async function viewSettings(freshToken = null) {
   renderShell("settings", "Configurações (MCP & Cookies)");
-  const [mcp, cookies, ai, sys] = await Promise.all([
+  const [mcp, cookies, ai] = await Promise.all([
     api("/settings/mcp"),
     api("/settings/cookies"),
     api("/settings/ai"),
-    api("/system/status").catch(() => null),
   ]);
-  if (sys) SYS_STATUS = sys;
   renderMaintBanner();
   const mcpUrl = `${location.origin}/mcp`;
   const sampleConfig = JSON.stringify(
@@ -3139,6 +3167,11 @@ async function viewSettings(freshToken = null) {
     models: ["gemini-2.5-flash"],
     needs_base_url: false,
   };
+  const aiSummaryHtml = !ai.configured
+    ? `<span class="status-text warn">Não configurado</span> — configure Gemini, OpenAI, Claude, OpenRouter ou API compatível`
+    : ai.source === "server"
+      ? `<span class="status-text ok">Ativo</span> · <strong>IA padrão do servidor</strong>`
+      : `<span class="status-text ok">Ativo</span> · <strong>${esc(ai.provider_name)}</strong>${ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""}${ai.api_key_hint ? ` · <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
 
   app.innerHTML = `
     <div class="settings-compact">
@@ -3184,19 +3217,13 @@ async function viewSettings(freshToken = null) {
         <div class="cookie-row">
           <div>
             <div style="font-weight:700;font-size:15px">IA para escolha de cortes</div>
-            <div class="mut" style="margin-top:2px">
-              ${
-                ai.configured
-                  ? `<span class="status-text ok">Ativo</span> · <strong>${esc(ai.provider_name)}</strong> · <span class="mono">${esc(ai.model)}</span> · <span class="mono">${esc(ai.api_key_hint)}</span>`
-                  : `<span class="status-text warn">Não configurado</span> — configure Gemini, OpenAI, Claude, OpenRouter ou API compatível`
-              }
-            </div>
+            <div class="mut" style="margin-top:2px">${aiSummaryHtml}</div>
           </div>
           <div class="row" style="gap:8px">
             ${
               ai.configured && !AI_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="testAiQuick">Testar</button>
-                   <button class="btn ghost sm" type="button" id="editAiBtn">Alterar</button>`
+                ? `${ai.source !== "server" ? `<button class="btn ghost sm" type="button" id="testAiQuick">Testar</button>` : ""}
+                   <button class="btn ghost sm" type="button" id="editAiBtn">${ai.source === "server" ? "Usar minha chave" : "Alterar"}</button>`
                 : ""
             }
             ${
@@ -3341,18 +3368,9 @@ async function viewSettings(freshToken = null) {
         </details>
       </div>
 
-      <div class="compact-card" id="maintCard">
-        ${renderMaintCardHtml(SYS_STATUS)}
-      </div>
-
-      <div class="compact-card engine-strip">
-        <div><span class="mut">Transcrição:</span> <strong>${CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "faster-whisper indisponível"}</strong></div>
-        <div><span class="mut">Seleção de cortes:</span> <strong>${ai.configured ? esc(ai.engine_label) : "Heurística local / MCP"}</strong></div>
-      </div>
     </div>
   `;
 
-  wireMaintCard();
   $("#copyUrl").onclick = () => copyText(mcpUrl, "URL MCP copiada");
   $("#copyJson").onclick = () => copyText(sampleConfig, "JSON copiado");
   $("#refreshMcp").onclick = () => viewSettings(freshToken);
@@ -3547,6 +3565,155 @@ async function viewSettings(freshToken = null) {
   }
 }
 
+// ---------- administração (somente admin) ----------
+async function viewAdmin() {
+  if (!isAdmin()) {
+    return viewError(403, "Acesso restrito", "Esta área é exclusiva para administradores do site.");
+  }
+  renderShell("admin", "Administração");
+  const data = await api("/admin/overview");
+  if (data.system) SYS_STATUS = data.system;
+  renderMaintBanner();
+
+  const reg = data.registration || { open: true, env_locked: false };
+  const users = Array.isArray(data.users) ? data.users : [];
+  const whisper = data.whisper || {};
+  const envDefaults = data.env_defaults || {};
+
+  app.innerHTML = `
+    <div class="settings-compact">
+      <div class="compact-card" id="maintCard">
+        ${renderMaintCardHtml(SYS_STATUS)}
+      </div>
+
+      <div class="compact-card">
+        <div class="cookie-row" style="margin-bottom:12px">
+          <div>
+            <div style="font-weight:700;font-size:15px">Cadastros e usuários (${users.length})</div>
+            <div class="mut" style="margin-top:2px">
+              ${
+                reg.env_locked
+                  ? `<span class="status-text warn">Cadastros fechados por CUTSO_ALLOW_REGISTRATION=0</span>`
+                  : reg.open
+                    ? `<span class="status-text ok">Cadastros abertos</span> — novos usuários entram com perfil padrão`
+                    : `<span class="status-text warn">Cadastros fechados</span> — apenas usuários já criados podem entrar`
+              }
+            </div>
+          </div>
+          <div class="row" style="gap:8px">
+            ${
+              reg.env_locked
+                ? `<button class="btn ghost sm" type="button" disabled>Bloqueado por ambiente</button>`
+                : `<button class="btn ${reg.open ? "ghost" : ""} sm" type="button" id="toggleRegBtn">${reg.open ? "Fechar cadastros" : "Abrir cadastros"}</button>`
+            }
+          </div>
+        </div>
+
+        <div>
+          ${users
+            .map((u) => {
+              const isSelf = u.id === ME.id;
+              const isUserAdmin = u.role === "admin";
+              return `
+                <div class="list-item" style="padding:9px 0">
+                  <div>
+                    <div class="row" style="gap:8px;align-items:center">
+                      <strong>${esc(u.email)}</strong>
+                      <span class="status-text ${isUserAdmin ? "ok" : ""}">${isUserAdmin ? "Admin" : "Usuário"}</span>
+                      ${isSelf ? `<span class="mut" style="font-size:12px">(você)</span>` : ""}
+                    </div>
+                    <div class="mut" style="font-size:12px;margin-top:2px">
+                      ID ${u.id} · ${u.videos_count} ${u.videos_count === 1 ? "vídeo" : "vídeos"} · ${u.accounts_count} ${u.accounts_count === 1 ? "conta" : "contas"} · Criado em ${fmtDate(u.created_at)}
+                    </div>
+                  </div>
+                  <div class="row" style="gap:8px">
+                    ${
+                      isSelf
+                        ? ""
+                        : `<button class="btn ghost sm" type="button" data-role-uid="${u.id}" data-next-role="${isUserAdmin ? "user" : "admin"}">${isUserAdmin ? "Tornar usuário" : "Tornar admin"}</button>
+                           <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">Remover</button>`
+                    }
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+
+      <div class="compact-card engine-strip">
+        <div><span class="mut">Transcrição:</span> <strong>${whisper.available ? `Whisper local (${esc(whisper.model || "small")})` : "faster-whisper indisponível"}</strong></div>
+        <div><span class="mut">Chave Gemini (.env):</span> <strong>${envDefaults.gemini_configured ? "Configurada" : "Não definida"}</strong></div>
+        <div><span class="mut">Cookies (.env):</span> <strong>${envDefaults.cookies_configured ? "Configurado" : "Não definido"}</strong></div>
+      </div>
+    </div>
+  `;
+
+  wireMaintCard();
+
+  const toggleRegBtn = $("#toggleRegBtn");
+  if (toggleRegBtn) {
+    toggleRegBtn.onclick = async () => {
+      toggleRegBtn.disabled = true;
+      try {
+        await api("/admin/registration", {
+          method: "POST",
+          body: { enabled: !reg.open },
+        });
+        await refreshConfig();
+        toast(reg.open ? "Cadastros fechados" : "Cadastros abertos");
+        viewAdmin();
+      } catch (e) {
+        toast(e.message);
+        toggleRegBtn.disabled = false;
+      }
+    };
+  }
+
+  app.querySelectorAll("[data-role-uid]").forEach((btn) => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api(`/admin/users/${btn.dataset.roleUid}/role`, {
+          method: "PATCH",
+          body: { role: btn.dataset.nextRole },
+        });
+        toast("Perfil atualizado");
+        viewAdmin();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  app.querySelectorAll("[data-del-uid]").forEach((btn) => {
+    btn.onclick = async () => {
+      const email = btn.dataset.delEmail || "";
+      if (btn.dataset.confirm !== "1") {
+        btn.dataset.confirm = "1";
+        btn.textContent = "Confirmar remoção";
+        setTimeout(() => {
+          if (btn.isConnected && btn.dataset.confirm === "1") {
+            btn.dataset.confirm = "";
+            btn.textContent = "Remover";
+          }
+        }, 4000);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await api(`/admin/users/${btn.dataset.delUid}`, { method: "DELETE" });
+        toast(`Usuário ${email} removido`);
+        viewAdmin();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+      }
+    };
+  });
+}
+
 // ---------- OAuth consent ----------
 function isSafeRedirectTarget(url) {
   try {
@@ -3686,6 +3853,7 @@ async function route() {
     if (h === "#/accounts") return await viewAccounts();
     if (h === "#/posts") return await viewPosts();
     if (h === "#/settings") return await viewSettings();
+    if (h === "#/admin") return await viewAdmin();
     if (h === "#/login") {
       location.hash = "#/";
       return;

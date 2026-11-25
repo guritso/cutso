@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL, SECRET_KEY, isLocalOrPrivateHost } from "./config.js";
-import { allocUserId, db, now, saveStore } from "./store.js";
+import { allocUserId, db, now, saveStore, type UserRole } from "./store.js";
 
 export const COOKIE = "cutso_session";
 export const MAX_AGE = 60 * 60 * 24 * 30;
@@ -39,8 +39,32 @@ export function verifyPassword(pw: string, stored: string): boolean {
   }
 }
 
+export function isRegistrationEnvLocked(): boolean {
+  return process.env.CUTSO_ALLOW_REGISTRATION === "0";
+}
+
 export function registrationOpen(): boolean {
-  return process.env.CUTSO_ALLOW_REGISTRATION !== "0";
+  if (isRegistrationEnvLocked()) return false;
+  if (db.users.size === 0) return true;
+  return db.siteSettings.allow_registration !== false;
+}
+
+export function setRegistrationOpen(enabled: boolean): boolean {
+  if (isRegistrationEnvLocked()) {
+    throw new AuthError(400, "Registration is locked by CUTSO_ALLOW_REGISTRATION=0");
+  }
+  db.siteSettings.allow_registration = Boolean(enabled);
+  saveStore();
+  return registrationOpen();
+}
+
+export function getUserRole(userId: number | undefined): UserRole {
+  if (typeof userId !== "number") return "user";
+  return db.users.get(userId)?.role === "admin" ? "admin" : "user";
+}
+
+export function isAdmin(userId: number | undefined): boolean {
+  return getUserRole(userId) === "admin";
 }
 
 export class AuthError extends Error {
@@ -64,11 +88,13 @@ export function register(email: string, password: string): number {
       throw new AuthError(400, "Email is already registered");
     }
   }
+  const role: UserRole = db.users.size === 0 ? "admin" : "user";
   const id = allocUserId();
   db.users.set(id, {
     id,
     email: cleanEmail,
     password_hash: hashPassword(password),
+    role,
     created_at: now(),
   });
   saveStore();
