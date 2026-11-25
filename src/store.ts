@@ -13,8 +13,15 @@ export interface User {
   created_at: number;
 }
 
+export interface ServerCookieMeta {
+  cookie_count: number;
+  domains: string[];
+  updated_at: number;
+}
+
 export interface SiteSettings {
   allow_registration: boolean;
+  server_cookies?: ServerCookieMeta | null;
 }
 
 export interface AnalysisOptions {
@@ -340,6 +347,11 @@ export function loadStore(): void {
     if (data.siteSettings && typeof data.siteSettings === "object") {
       if (typeof data.siteSettings.allow_registration === "boolean") {
         db.siteSettings.allow_registration = data.siteSettings.allow_registration;
+      }
+      if (data.siteSettings.server_cookies && typeof data.siteSettings.server_cookies === "object") {
+        db.siteSettings.server_cookies = data.siteSettings.server_cookies;
+      } else if (data.siteSettings.server_cookies === null) {
+        db.siteSettings.server_cookies = null;
       }
     }
     if (Array.isArray(data.jobs)) db.jobs = new Map(data.jobs);

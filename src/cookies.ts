@@ -64,6 +64,16 @@ function userCookiesPath(userId: number): string {
   return target;
 }
 
+function serverCookiesPath(): string {
+  ensureDirs();
+  const base = path.resolve(DATA_DIR);
+  const target = path.resolve(base, "cookies_server.txt");
+  if (!target.startsWith(base + path.sep)) {
+    throw new Error("invalid cookies path");
+  }
+  return target;
+}
+
 interface ParsedCookie {
   domain: string;
   name: string;
@@ -162,6 +172,92 @@ export function deleteUserCookies(userId: number): void {
   saveStore();
 }
 
+export interface ServerCookiesInfo {
+  configured: boolean;
+  source: "admin" | "env" | "none";
+  cookie_count: number;
+  domains: string[];
+  updated_at: number | null;
+}
+
+export function saveServerCookies(rawText: string): ServerCookiesInfo {
+  const { netscape, parsed } = parseCookieInput(rawText);
+  const file = serverCookiesPath();
+  fs.writeFileSync(file, netscape, { encoding: "utf-8", mode: 0o600 });
+
+  const domains = [...new Set(parsed.map((c) => c.domain.replace(/^\./, "")))].slice(0, 12);
+  const updated_at = now();
+  db.siteSettings.server_cookies = {
+    cookie_count: parsed.length,
+    domains,
+    updated_at,
+  };
+  saveStore();
+  return {
+    configured: true,
+    source: "admin",
+    cookie_count: parsed.length,
+    domains,
+    updated_at,
+  };
+}
+
+export function deleteServerCookies(): void {
+  try {
+    const file = serverCookiesPath();
+    if (fs.existsSync(file)) fs.rmSync(file, { force: true });
+  } catch {
+    // ignore
+  }
+  db.siteSettings.server_cookies = null;
+  saveStore();
+}
+
+export function getServerCookiesInfo(): ServerCookiesInfo {
+  try {
+    const file = serverCookiesPath();
+    if (fs.existsSync(file)) {
+      const meta = db.siteSettings.server_cookies;
+      if (meta) {
+        return {
+          configured: true,
+          source: "admin",
+          cookie_count: meta.cookie_count,
+          domains: meta.domains,
+          updated_at: meta.updated_at,
+        };
+      }
+      const raw = fs.readFileSync(file, "utf-8");
+      const lines = raw.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).length;
+      return {
+        configured: true,
+        source: "admin",
+        cookie_count: Math.max(1, lines),
+        domains: ["youtube.com"],
+        updated_at: null,
+      };
+    }
+  } catch {
+    // fall through
+  }
+  if (COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
+    return {
+      configured: true,
+      source: "env",
+      cookie_count: 1,
+      domains: ["youtube.com (env)"],
+      updated_at: null,
+    };
+  }
+  return {
+    configured: false,
+    source: "none",
+    cookie_count: 0,
+    domains: [],
+    updated_at: null,
+  };
+}
+
 export function getUserCookiesInfo(userId: number, includeServerEnv = false): {
   configured: boolean;
   user_configured: boolean;
@@ -188,14 +284,15 @@ export function getUserCookiesInfo(userId: number, includeServerEnv = false): {
       // fall through
     }
   }
-  if (COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
+  const srv = getServerCookiesInfo();
+  if (srv.configured) {
     return {
       configured: true,
       user_configured: false,
-      source: includeServerEnv ? "env" : "server",
-      cookie_count: includeServerEnv ? 1 : 0,
-      domains: includeServerEnv ? ["youtube.com (env)"] : [],
-      updated_at: null,
+      source: includeServerEnv && srv.source === "env" ? "env" : "server",
+      cookie_count: includeServerEnv ? srv.cookie_count : 0,
+      domains: includeServerEnv ? srv.domains : [],
+      updated_at: includeServerEnv ? srv.updated_at : null,
     };
   }
   return {
@@ -239,6 +336,12 @@ export function getUserCookiesFilePath(userId?: number): string | null {
     } catch {
       // ignore
     }
+  }
+  try {
+    const sp = serverCookiesPath();
+    if (fs.existsSync(sp)) return sp;
+  } catch {
+    // ignore
   }
   if (COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
     return path.resolve(COOKIES_FILE);

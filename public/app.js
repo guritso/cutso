@@ -3070,6 +3070,7 @@ async function viewPosts() {
 // ---------- configurações (compacta: Cookies + IA + MCP + Motores) ----------
 let COOKIE_EDITOR_OPEN = false;
 let AI_EDITOR_OPEN = false;
+let ADMIN_COOKIE_EDITOR_OPEN = false;
 
 function renderMaintCardHtml(st) {
   const s = st || {
@@ -3614,12 +3615,56 @@ async function viewAdmin() {
   const users = Array.isArray(data.users) ? data.users : [];
   const whisper = data.whisper || {};
   const pot = data.pot || {};
+  const serverCookies = data.server_cookies || { configured: false, source: "none", cookie_count: 0, domains: [], updated_at: null };
   const envDefaults = data.env_defaults || {};
+  const showAdminCookieBox = !serverCookies.configured || ADMIN_COOKIE_EDITOR_OPEN;
+  const adminCookieSummary = !serverCookies.configured
+    ? `<span class="status-text warn">Não configurado</span> — defina um cookies.txt geral para todos os usuários`
+    : serverCookies.source === "env"
+      ? `<span class="status-text ok">Ativo</span> · <strong>Cookies do servidor</strong> · <span class="mono">.env</span>`
+      : `<span class="status-text ok">Ativo</span> · <span class="num">${serverCookies.cookie_count}</span> cookies (${esc((serverCookies.domains || []).join(", "))})${serverCookies.updated_at ? ` · ${fmtDate(serverCookies.updated_at)}` : ""}`;
 
   app.innerHTML = `
     <div class="settings-compact">
       <div class="compact-card" id="maintCard">
         ${renderMaintCardHtml(SYS_STATUS)}
+      </div>
+
+      <div class="compact-card">
+        <div class="cookie-row">
+          <div>
+            <div style="font-weight:700;font-size:15px">Cookies globais do YouTube</div>
+            <div class="mut" style="margin-top:2px">${adminCookieSummary}</div>
+          </div>
+          <div class="row" style="gap:8px">
+            ${
+              serverCookies.configured && !ADMIN_COOKIE_EDITOR_OPEN
+                ? `<button class="btn ghost sm" type="button" id="editAdminCookiesBtn">${serverCookies.source === "env" ? "Substituir no painel" : "Alterar"}</button>`
+                : ""
+            }
+            ${
+              serverCookies.source === "admin"
+                ? `<button class="btn danger sm" type="button" id="delAdminCookies">Remover</button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${
+          showAdminCookieBox
+            ? `<div style="margin-top:12px">
+                 <div class="mut" style="font-size:12px;margin-bottom:8px">Usado automaticamente por todos os usuários como padrão do servidor (cookies pessoais continuam tendo prioridade se o usuário configurar).</div>
+                 <textarea class="field mono" id="adminCookieText" rows="2" placeholder="Cole aqui o cookies.txt ou cabeçalho Cookie: ... (salva automaticamente ao colar)"></textarea>
+                 <div class="row" style="margin-top:8px">
+                   <button class="btn sm" type="button" id="saveAdminCookies">Salvar cookies globais</button>
+                   <label class="btn ghost sm" style="margin:0;cursor:pointer">
+                     Enviar .txt
+                     <input type="file" id="adminCookieFile" accept=".txt" hidden>
+                   </label>
+                   ${serverCookies.configured ? `<button class="btn ghost sm" type="button" id="cancelAdminCookies">Cancelar</button>` : ""}
+                 </div>
+               </div>`
+            : ""
+        }
       </div>
 
       <div class="compact-card">
@@ -3696,6 +3741,65 @@ async function viewAdmin() {
   `;
 
   wireMaintCard();
+
+  async function saveAdminCookiesRaw(raw) {
+    const clean = String(raw || "").trim();
+    if (!clean) {
+      toast("Cole ou carregue o conteúdo do cookies.txt");
+      return;
+    }
+    try {
+      await api("/admin/cookies", { method: "PUT", body: { cookies: clean } });
+      ADMIN_COOKIE_EDITOR_OPEN = false;
+      await refreshConfig();
+      toast("Cookies globais atualizados no servidor");
+      viewAdmin();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  if ($("#editAdminCookiesBtn")) {
+    $("#editAdminCookiesBtn").onclick = () => {
+      ADMIN_COOKIE_EDITOR_OPEN = true;
+      viewAdmin();
+    };
+  }
+  if ($("#cancelAdminCookies")) {
+    $("#cancelAdminCookies").onclick = () => {
+      ADMIN_COOKIE_EDITOR_OPEN = false;
+      viewAdmin();
+    };
+  }
+  if ($("#adminCookieFile")) {
+    $("#adminCookieFile").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      await saveAdminCookiesRaw(await f.text());
+    };
+  }
+  if ($("#adminCookieText")) {
+    $("#adminCookieText").onpaste = () => {
+      setTimeout(() => {
+        const val = $("#adminCookieText")?.value?.trim();
+        if (val && val.length >= 12) {
+          void saveAdminCookiesRaw(val);
+        }
+      }, 30);
+    };
+  }
+  if ($("#saveAdminCookies")) {
+    $("#saveAdminCookies").onclick = () => saveAdminCookiesRaw($("#adminCookieText").value);
+  }
+  if ($("#delAdminCookies")) {
+    $("#delAdminCookies").onclick = async () => {
+      await api("/admin/cookies", { method: "DELETE" });
+      ADMIN_COOKIE_EDITOR_OPEN = false;
+      await refreshConfig();
+      toast("Cookies globais removidos");
+      viewAdmin();
+    };
+  }
 
   if ($("#testPotBtn")) {
     $("#testPotBtn").onclick = async () => {

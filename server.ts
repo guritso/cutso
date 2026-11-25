@@ -14,9 +14,12 @@ import {
 import { COOKIES_FILE, PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import {
   checkPotProvider,
+  deleteServerCookies,
   deleteUserCookies,
+  getServerCookiesInfo,
   getUserCookiesFilePath,
   getYouTubeAccessInfo,
+  saveServerCookies,
   saveUserCookies,
 } from "./src/cookies.js";
 import { renderErrorPage, wantsHtmlError } from "./src/errorPage.js";
@@ -934,11 +937,28 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedReq
       model: whisperInfo().model,
     },
     pot: await checkPotProvider(),
+    server_cookies: getServerCookiesInfo(),
     env_defaults: {
       gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
     },
   });
+});
+
+app.put("/api/admin/cookies", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  try {
+    const raw = String(req.body?.cookies || "");
+    res.json(saveServerCookies(raw));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid cookies" });
+  }
+});
+
+app.delete("/api/admin/cookies", currentUser, requireAdmin, (_req: AuthedRequest, res) => {
+  noStore(res);
+  deleteServerCookies();
+  res.json({ ok: true, ...getServerCookiesInfo() });
 });
 
 app.post("/api/admin/pot/test", currentUser, requireAdmin, async (_req: AuthedRequest, res) => {

@@ -520,7 +520,14 @@
     "O servidor já gera PO Tokens automaticamente. Só adicione seus cookies se precisar baixar vídeos restritos para sua conta.": "The server already generates PO Tokens automatically. Only add your cookies if you need to download videos restricted to your account.",
     "PO Token (bgutil):": "PO Token (bgutil):",
     "POT provider URL is not configured": "POT provider URL is not configured",
-    "POT provider unreachable": "POT provider unreachable"
+    "POT provider unreachable": "POT provider unreachable",
+    "Cookies globais do YouTube": "Global YouTube cookies",
+    "— defina um cookies.txt geral para todos os usuários": "— set a global cookies.txt for all users",
+    "Substituir no painel": "Override in panel",
+    "Usado automaticamente por todos os usuários como padrão do servidor (cookies pessoais continuam tendo prioridade se o usuário configurar).": "Used automatically by all users as the server default (personal cookies still take priority if a user configures them).",
+    "Salvar cookies globais": "Save global cookies",
+    "Cookies globais atualizados no servidor": "Global cookies updated on server",
+    "Cookies globais removidos": "Global cookies removed"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -1358,7 +1365,14 @@
     "O servidor já gera PO Tokens automaticamente. Só adicione seus cookies se precisar baixar vídeos restritos para sua conta.": "El servidor ya genera PO Tokens automáticamente. Solo agrega tus cookies si necesitas descargar videos restringidos para tu cuenta.",
     "PO Token (bgutil):": "PO Token (bgutil):",
     "POT provider URL is not configured": "La URL del proveedor POT no está configurada",
-    "POT provider unreachable": "Proveedor POT inaccesible"
+    "POT provider unreachable": "Proveedor POT inaccesible",
+    "Cookies globais do YouTube": "Cookies globales de YouTube",
+    "— defina um cookies.txt geral para todos os usuários": "— define un cookies.txt general para todos los usuarios",
+    "Substituir no painel": "Reemplazar en el panel",
+    "Usado automaticamente por todos os usuários como padrão do servidor (cookies pessoais continuam tendo prioridade se o usuário configurar).": "Se usa automáticamente para todos los usuarios como predeterminado del servidor (las cookies personales siguen teniendo prioridad si un usuario las configura).",
+    "Salvar cookies globais": "Guardar cookies globales",
+    "Cookies globais atualizados no servidor": "Cookies globales actualizadas en el servidor",
+    "Cookies globais removidos": "Cookies globales eliminadas"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
