@@ -44,7 +44,8 @@ let poll = null;
 let maintPoll = null;
 let PENDING_DRAFT = null; // { kind: 'url'|'file', url?, file?, title, author, duration, duration_detected, resolution, thumbnail_url, max_clips? }
 const OPEN_LOGS = new Set();
-const CLIP_PREVIEW_TAB = new Map(); // clipId -> "current" | "history"
+const CLIP_PREVIEW_TAB = new Map(); // clipId -> "render" | "preview" | "history"
+const CLIP_EDITOR_TAB = new Map(); // clipId -> "cut" | "look" | "post"
 const IN_IFRAME = (() => {
   try {
     return window.self !== window.top;
@@ -1798,7 +1799,7 @@ async function viewVideo(id) {
     </div>
     <div id="clips" class="${viewMode === "grid" ? "clips-grid" : "clips-list"}">
       ${
-        v.clips.map((c) => clipCard(c, v, viewMode)).join("") ||
+        v.clips.map((c) => clipCard(c, v, viewMode, false, tr)).join("") ||
         `<div class="empty-state">${
           isProcessing
             ? "Aguardando análise concluir..."
@@ -1970,7 +1971,7 @@ async function viewVideo(id) {
           });
           Object.assign(c, updated);
           await api(`/clips/${c.id}/render`, { method: "POST", body: clipRenderRequest(o, v) });
-          CLIP_PREVIEW_TAB.set(c.id, "current");
+          CLIP_PREVIEW_TAB.set(c.id, "render");
           started++;
         } catch (err) {
           if (err && /manutenção|maintenance|shutting down/i.test(err.message || "")) {
@@ -1989,7 +1990,7 @@ async function viewVideo(id) {
     };
   }
 
-  v.clips.forEach((c) => wireClip(c, v, viewMode));
+  v.clips.forEach((c) => wireClip(c, v, viewMode, null, tr));
 }
 
 function readClipFields(el) {
@@ -2002,6 +2003,7 @@ function readClipFields(el) {
 }
 
 function readClipOptions(el) {
+  const showTitleEl = $('[data-o="show_title"]', el);
   return {
     smart_framing: $('[data-o="smart_framing"]', el).value || null,
     mode: $('[data-o="mode"]', el).value,
@@ -2010,7 +2012,7 @@ function readClipOptions(el) {
     caption_size: $('[data-o="caption_size"]', el).value,
     captions: $('[data-o="captions"]', el).checked,
     uppercase: $('[data-o="uppercase"]', el).checked,
-    show_title: $('[data-o="show_title"]', el).value === "1",
+    show_title: showTitleEl.type === "checkbox" ? showTitleEl.checked : showTitleEl.value === "1",
     title_position: $('[data-o="title_position"]', el).value,
     title_duration: $('[data-o="title_duration"]', el).value,
     title_background: $('[data-o="title_background"]', el).value,
@@ -2033,6 +2035,400 @@ function formatCropLabel(cropVal) {
   const pct = Math.round((Number.isFinite(cropVal) ? cropVal : 0.5) * 100);
   const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
   return `${pct}% (${side})`;
+}
+
+const CAPTION_STYLE_HEX = {
+  yellow: "#ffe500",
+  white: "#ffffff",
+  violet: "#9c9eff",
+};
+
+const CAPTION_SIZE_PX = {
+  sm: 12,
+  md: 15,
+  lg: 18.5,
+  xl: 22,
+};
+
+function videoPreviewPoster(v) {
+  if (!v) return "";
+  if (v.has_thumbnail) return fileUrl(`/api/videos/${v.id}/thumb.jpg`);
+  if (v.thumbnail_proxy_url) return fileUrl(v.thumbnail_proxy_url);
+  return "";
+}
+
+function pickSampleCaption(tr, start, end, atSec = null) {
+  const fallback = I18N.tr("Exemplo de legenda aqui").split(/\s+/).filter(Boolean);
+  const segs = Array.isArray(tr?.segments) ? tr.segments : [];
+  if (!segs.length) return { words: fallback, activeIdx: 1 };
+
+  const inRange = segs.filter((s) => Number(s.end) > start && Number(s.start) < end && String(s.text || "").trim());
+  const chosen =
+    (atSec !== null ? inRange.find((s) => atSec >= Number(s.start) && atSec <= Number(s.end)) : null) ||
+    inRange[0] ||
+    segs.find((s) => String(s.text || "").trim());
+
+  if (!chosen) return { words: fallback, activeIdx: 1 };
+
+  const rawWords = Array.isArray(chosen.words) && chosen.words.length
+    ? chosen.words.filter((w) => String(w.w || "").trim())
+    : String(chosen.text || "").trim().split(/\s+/).filter(Boolean).map((w) => ({ w }));
+
+  if (!rawWords.length) return { words: fallback, activeIdx: 1 };
+
+  let sliceStart = 0;
+  let activeIdx = Math.min(1, rawWords.length - 1);
+  if (atSec !== null && Array.isArray(chosen.words) && chosen.words.length) {
+    const idx = chosen.words.findIndex((w) => atSec >= Number(w.start) && atSec <= Number(w.end) + 0.12);
+    if (idx >= 0) {
+      sliceStart = Math.max(0, idx - 1);
+      activeIdx = idx - sliceStart;
+    }
+  }
+  const windowWords = rawWords.slice(sliceStart, sliceStart + 4).map((w) => String(w.w || w).trim()).filter(Boolean);
+  if (!windowWords.length) return { words: fallback, activeIdx: 1 };
+  return {
+    words: windowWords,
+    activeIdx: Math.min(activeIdx, windowWords.length - 1),
+  };
+}
+
+function renderLiveStageHtml(c, v) {
+  const poster = videoPreviewPoster(v);
+  return `
+    <div class="live-stage-916" data-live-stage>
+      ${
+        poster
+          ? `<img class="live-stage-bg" data-live-bg src="${esc(poster)}" alt="" hidden>`
+          : `<div class="live-stage-bg" data-live-bg hidden style="background:radial-gradient(circle at 50% 45%,#282c3d,#0a0b10)"></div>`
+      }
+      <div class="live-stage-fg">
+        ${
+          poster
+            ? `<img class="live-stage-media" data-live-img src="${esc(poster)}" alt="">`
+            : `<div class="live-stage-placeholder"><span>Prévia 9:16</span></div>`
+        }
+      </div>
+      <div class="live-overlay-title" data-prev-title data-no-i18n hidden></div>
+      <div class="live-overlay-caption" data-prev-caption data-no-i18n hidden></div>
+      <div class="live-overlay-credits" data-prev-credits data-no-i18n hidden></div>
+    </div>
+  `;
+}
+
+const VP_ICONS = {
+  play: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7V5z"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>`,
+  rw: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5"/><path d="M18 17l-5-5 5-5"/></svg>`,
+  fw: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 17l5-5-5-5"/><path d="M6 17l5-5-5-5"/></svg>`,
+  vol: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+  muted: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
+  fsEnter: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/></svg>`,
+  fsExit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4"/><path d="M15 4v5h5"/><path d="M9 20v-5H4"/><path d="M15 20v-5h5"/></svg>`,
+};
+
+const CLIP_WARN_SEEN = new Set();
+
+function renderWarnSlot(slotEl, clipId, renderObj, alignLeft = false) {
+  if (!slotEl) return;
+  const warnings = Array.isArray(renderObj?.warnings) ? renderObj.warnings.filter(Boolean) : [];
+  if (!warnings.length) {
+    delete slotEl.dataset.warnKey;
+    slotEl.hidden = true;
+    slotEl.innerHTML = "";
+    return;
+  }
+  const text = warnings.map((w) => I18N.tr(String(w))).join(" · ");
+  const seenKey = `${clipId}:${renderObj.id}:${text}`;
+  if (slotEl.dataset.warnKey === seenKey && slotEl.firstElementChild) {
+    slotEl.hidden = false;
+    return;
+  }
+  slotEl.dataset.warnKey = seenKey;
+  slotEl.hidden = false;
+
+  const startOpen = !CLIP_WARN_SEEN.has(seenKey);
+  CLIP_WARN_SEEN.add(seenKey);
+
+  slotEl.innerHTML = `
+    <span class="clip-warn-wrap ${alignLeft ? "align-left" : ""} ${startOpen ? "is-open" : ""}" data-warn-wrap>
+      <button type="button" class="clip-warn-btn" data-warn-btn aria-label="${esc(I18N.tr("Ver aviso"))}" aria-expanded="${startOpen ? "true" : "false"}" title="${esc(text)}">!</button>
+      <div class="clip-warn-pop" role="status">
+        <span data-no-i18n>${esc(text)}</span>
+      </div>
+    </span>
+  `;
+
+  const wrap = $("[data-warn-wrap]", slotEl);
+  const btn = $("[data-warn-btn]", slotEl);
+  let collapseTimer = null;
+
+  const setOpen = (open, pulse = false) => {
+    if (!wrap || !btn) return;
+    wrap.classList.toggle("is-open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (pulse && !open) {
+      btn.classList.add("just-collapsed");
+      setTimeout(() => btn.classList.remove("just-collapsed"), 650);
+    }
+  };
+
+  if (startOpen) {
+    collapseTimer = setTimeout(() => {
+      if (document.body.contains(wrap)) setOpen(false, true);
+    }, 4500);
+  }
+
+  if (btn) {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      clearTimeout(collapseTimer);
+      setOpen(!wrap.classList.contains("is-open"));
+    };
+  }
+
+  const onDocClick = (e) => {
+    if (!document.body.contains(wrap)) {
+      document.removeEventListener("click", onDocClick);
+      return;
+    }
+    if (!wrap.contains(e.target) && wrap.classList.contains("is-open")) {
+      clearTimeout(collapseTimer);
+      setOpen(false);
+    }
+  };
+  document.addEventListener("click", onDocClick);
+}
+
+function buildCutsoPlayerHtml(src, { preload = "metadata", className = "", duration = 0 } = {}) {
+  const knownDur = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;
+  return `
+    <div class="cutso-player ${esc(className)}" data-cutso-player data-known-duration="${knownDur}">
+      <video playsinline preload="${esc(preload)}" src="${esc(src)}"></video>
+      <div class="cutso-player-hud" data-player-hud>
+        <div class="cutso-player-timeline">
+          <div class="cutso-seek" data-vp="seek" role="slider" tabindex="0" aria-label="Progresso do vídeo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="cutso-seek-track">
+              <div class="cutso-seek-fill" data-vp="fill"></div>
+            </div>
+          </div>
+          <span class="cutso-player-time num" data-vp="time">0:00 / ${fmt(knownDur)}</span>
+        </div>
+        <div class="cutso-player-controls">
+          <button type="button" class="cutso-vp-btn" data-vp="rw" aria-label="Voltar 5 segundos" title="Voltar 5 segundos">${VP_ICONS.rw}</button>
+          <button type="button" class="cutso-vp-btn is-primary" data-vp="play" aria-label="Reproduzir" title="Reproduzir">${VP_ICONS.play}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="fw" aria-label="Avançar 5 segundos" title="Avançar 5 segundos">${VP_ICONS.fw}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="mute" aria-label="Silenciar" title="Silenciar" aria-pressed="false">${VP_ICONS.vol}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="fs" aria-label="Tela cheia" title="Tela cheia" aria-pressed="false">${VP_ICONS.fsEnter}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function wireCutsoPlayers(root = document) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll("[data-cutso-player]").forEach((wrap) => {
+    if (wrap.dataset.vpWired === "1") return;
+    wrap.dataset.vpWired = "1";
+    const video = $("video", wrap);
+    const hud = $("[data-player-hud]", wrap);
+    const seekEl = $('[data-vp="seek"]', wrap);
+    const fillEl = $('[data-vp="fill"]', wrap);
+    const timeEl = $('[data-vp="time"]', wrap);
+    const playBtn = $('[data-vp="play"]', wrap);
+    const rwBtn = $('[data-vp="rw"]', wrap);
+    const fwBtn = $('[data-vp="fw"]', wrap);
+    const muteBtn = $('[data-vp="mute"]', wrap);
+    const fsBtn = $('[data-vp="fs"]', wrap);
+    if (!video) return;
+
+    const knownDur = Number(wrap.dataset.knownDuration || 0);
+    const getDuration = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+      return knownDur > 0 ? knownDur : 0;
+    };
+
+    const syncTimeline = () => {
+      const dur = getDuration();
+      const cur = Math.max(0, Number(video.currentTime) || 0);
+      const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+      if (fillEl) fillEl.style.width = `${pct.toFixed(2)}%`;
+      if (seekEl) seekEl.setAttribute("aria-valuenow", String(Math.round(pct)));
+      if (timeEl) timeEl.textContent = `${fmt(cur)} / ${fmt(dur)}`;
+    };
+
+    const sync = () => {
+      const playing = !video.paused && !video.ended;
+      wrap.classList.toggle("is-playing", playing);
+      if (playBtn) {
+        playBtn.innerHTML = playing ? VP_ICONS.pause : VP_ICONS.play;
+        const lbl = I18N.tr(playing ? "Pausar" : "Reproduzir");
+        playBtn.setAttribute("aria-label", lbl);
+        playBtn.title = lbl;
+      }
+      if (muteBtn) {
+        const isMuted = Boolean(video.muted || video.volume === 0);
+        muteBtn.innerHTML = isMuted ? VP_ICONS.muted : VP_ICONS.vol;
+        muteBtn.setAttribute("aria-pressed", isMuted ? "true" : "false");
+        const lbl = I18N.tr(isMuted ? "Ativar som" : "Silenciar");
+        muteBtn.setAttribute("aria-label", lbl);
+        muteBtn.title = lbl;
+      }
+      if (fsBtn) {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        const inFs = fsEl === wrap || fsEl === video;
+        fsBtn.innerHTML = inFs ? VP_ICONS.fsExit : VP_ICONS.fsEnter;
+        fsBtn.setAttribute("aria-pressed", inFs ? "true" : "false");
+        const lbl = I18N.tr(inFs ? "Sair da tela cheia" : "Tela cheia");
+        fsBtn.setAttribute("aria-label", lbl);
+        fsBtn.title = lbl;
+      }
+      syncTimeline();
+    };
+
+    const togglePlay = async () => {
+      if (video.paused || video.ended) {
+        document.querySelectorAll("[data-cutso-player] video").forEach((other) => {
+          if (other !== video && !other.paused) other.pause();
+        });
+        try {
+          await video.play();
+        } catch {}
+      } else {
+        video.pause();
+      }
+      sync();
+    };
+
+    if (hud) {
+      hud.addEventListener("click", (e) => e.stopPropagation());
+    }
+
+    video.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePlay();
+    });
+
+    if (seekEl) {
+      const seekAtClientX = (clientX) => {
+        const rect = seekEl.getBoundingClientRect();
+        if (!rect.width) return;
+        const dur = getDuration();
+        if (!dur) return;
+        const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        video.currentTime = frac * dur;
+        syncTimeline();
+      };
+      let dragging = false;
+      seekEl.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+        dragging = true;
+        wrap.classList.add("is-scrubbing");
+        if (seekEl.setPointerCapture) {
+          try {
+            seekEl.setPointerCapture(e.pointerId);
+          } catch {}
+        }
+        seekAtClientX(e.clientX);
+      });
+      seekEl.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        seekAtClientX(e.clientX);
+      });
+      const stopDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        wrap.classList.remove("is-scrubbing");
+        if (seekEl.releasePointerCapture) {
+          try {
+            seekEl.releasePointerCapture(e.pointerId);
+          } catch {}
+        }
+      };
+      seekEl.addEventListener("pointerup", stopDrag);
+      seekEl.addEventListener("pointercancel", stopDrag);
+      seekEl.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          video.currentTime = Math.max(0, (Number(video.currentTime) || 0) - 5);
+          syncTimeline();
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          const dur = getDuration() || Infinity;
+          video.currentTime = Math.min(dur, (Number(video.currentTime) || 0) + 5);
+          syncTimeline();
+        }
+      });
+    }
+
+    if (playBtn) {
+      playBtn.onclick = (e) => {
+        e.stopPropagation();
+        togglePlay();
+      };
+    }
+    if (rwBtn) {
+      rwBtn.onclick = (e) => {
+        e.stopPropagation();
+        video.currentTime = Math.max(0, (Number(video.currentTime) || 0) - 5);
+        syncTimeline();
+      };
+    }
+    if (fwBtn) {
+      fwBtn.onclick = (e) => {
+        e.stopPropagation();
+        const dur = getDuration() || Infinity;
+        video.currentTime = Math.min(dur, (Number(video.currentTime) || 0) + 5);
+        syncTimeline();
+      };
+    }
+    if (muteBtn) {
+      muteBtn.onclick = (e) => {
+        e.stopPropagation();
+        video.muted = !video.muted;
+        sync();
+      };
+    }
+    if (fsBtn) {
+      fsBtn.onclick = (e) => {
+        e.stopPropagation();
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsEl === wrap || fsEl === video) {
+          if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+        } else if (wrap.requestFullscreen) {
+          wrap.requestFullscreen().catch(() => {
+            if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+          });
+        } else if (wrap.webkitRequestFullscreen) {
+          wrap.webkitRequestFullscreen();
+        } else if (video.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+        }
+      };
+    }
+
+    video.addEventListener("loadedmetadata", syncTimeline);
+    video.addEventListener("durationchange", syncTimeline);
+    video.addEventListener("timeupdate", syncTimeline);
+    video.addEventListener("seeked", syncTimeline);
+    video.addEventListener("play", sync);
+    video.addEventListener("pause", sync);
+    video.addEventListener("ended", sync);
+    video.addEventListener("volumechange", sync);
+    const onFsChange = () => {
+      if (!document.body.contains(wrap)) {
+        document.removeEventListener("fullscreenchange", onFsChange);
+        document.removeEventListener("webkitfullscreenchange", onFsChange);
+        return;
+      }
+      sync();
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    sync();
+  });
 }
 
 function clipCard(c, v, viewMode = "full", isModal = false) {
@@ -2087,127 +2483,199 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
     ? (opts.credits_text ?? v.options?.credits_text)
     : "";
   const defCropX = Number.isFinite(Number(opts.crop_x)) ? Number(opts.crop_x) : 0.5;
+  const activeTab = CLIP_EDITOR_TAB.get(c.id) || "cut";
+  const durSecs = Math.round(d);
 
   return `
     <div class="clip-card${isModal ? " clip-card-modal" : ""}" ${isModal ? "" : `id="c${c.id}"`}>
-      <div>
-        <div class="row" style="align-items:flex-start;margin-bottom:12px">
-          ${isModal ? "" : `<span class="score-box">${c.score ?? "-"}</span>`}
-          <div class="grow">
-            <input class="field" data-f="title" value="${esc(c.title)}">
-            <div class="meta-line" style="margin-top:6px">
-              <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
-              ${c.reason ? `<span aria-hidden="true">·</span><span>${esc(c.reason)}</span>` : ""}
+      ${
+        isModal
+          ? ""
+          : `<div class="clip-editor-head">
+               <div class="clip-editor-head-main">
+                 <span class="score-box sm">${c.score ?? "-"}</span>
+                 <div class="clip-editor-title" data-card-title data-no-i18n>${esc(c.title || "Corte")}</div>
+               </div>
+               <div class="clip-editor-head-meta">
+                 <span class="mut num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
+                 <span class="mut" aria-hidden="true">·</span>
+                 <span class="status-text mut" data-head-status>Não renderizado</span>
+                 <span class="clip-warn-slot" data-head-warn hidden></span>
+               </div>
+             </div>`
+      }
+      <div class="clip-editor-body">
+        <div class="clip-editor-media">
+          <div class="seg-tabs preview-mode-tabs" data-preview-tabs hidden></div>
+          ${renderLiveStageHtml(c, v)}
+          <div class="render-pane" data-render-pane hidden></div>
+          <div class="clip-render-meta" data-render-meta>
+            <span class="mut">Não renderizado</span>
+            <span class="num">${fmt(Math.max(0, d))}</span>
+          </div>
+          <div class="mut" data-title-dur-note style="font-size:11.5px" hidden>Título aparece só nos primeiros 4s</div>
+        </div>
+
+        <div class="clip-editor-controls">
+          <div class="seg-tabs editor-step-tabs" role="tablist">
+            <button type="button" class="seg-tab ${activeTab === "cut" ? "active" : ""}" data-etab="cut" role="tab" aria-selected="${activeTab === "cut"}">1. Trecho</button>
+            <button type="button" class="seg-tab ${activeTab === "look" ? "active" : ""}" data-etab="look" role="tab" aria-selected="${activeTab === "look"}">2. Visual</button>
+            <button type="button" class="seg-tab ${activeTab === "post" ? "active" : ""}" data-etab="post" role="tab" aria-selected="${activeTab === "post"}">3. Publicação</button>
+          </div>
+
+          <div class="editor-tab-panel" data-epanel="cut" ${activeTab === "cut" ? "" : "hidden"}>
+            <p class="mut" style="margin:0">Escolha onde o corte começa e termina.</p>
+            <div class="times-grid">
+              <div>
+                <label class="field-label" style="margin-top:0">Início (segundos)</label>
+                <input class="field num" data-f="start" type="number" step="0.1" value="${c.start}">
+                <div class="mut" style="margin-top:5px;font-size:12px"><span>no vídeo:</span> <span class="num" data-start-clock>${fmt(c.start)}</span></div>
+              </div>
+              <div>
+                <label class="field-label" style="margin-top:0">Fim (segundos)</label>
+                <input class="field num" data-f="end" type="number" step="0.1" value="${c.end}">
+                <div class="mut" style="margin-top:5px;font-size:12px"><span>no vídeo:</span> <span class="num" data-end-clock>${fmt(c.end)}</span></div>
+              </div>
+            </div>
+            <div class="clip-summary-row">
+              <span>Duração do corte</span>
+              <strong style="color:var(--acc)" data-cut-duration>${
+                durSecs > 0
+                  ? `<span class="num">${durSecs}</span> <span>segundos</span>`
+                  : `<span class="status-text bad">o fim precisa ser depois do início</span>`
+              }</strong>
+            </div>
+            ${
+              c.reason
+                ? `<div class="clip-reason-note"><strong>Por que este trecho:</strong> <span data-no-i18n>${esc(c.reason)}</span></div>`
+                : ""
+            }
+          </div>
+
+          <div class="editor-tab-panel" data-epanel="look" ${activeTab === "look" ? "" : "hidden"}>
+            <div class="framing-section">
+              <h3 class="framing-title">Enquadramento</h3>
+              <div class="framing-grid">
+                <select class="field" data-o="smart_framing" aria-label="Enquadramento inteligente">
+                  <option value="" ${clipSmartFraming === "" ? "selected" : ""}>Padrão do vídeo (${videoSmartFraming === "auto" ? "inteligente" : "manual"})</option>
+                  <option value="auto" ${clipSmartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
+                  <option value="off" ${clipSmartFraming === "off" ? "selected" : ""}>Enquadramento manual</option>
+                </select>
+                <select class="field" data-o="mode" aria-label="Formato do recorte" ${autoFraming ? "disabled" : ""}>
+                  <option value="fill" ${defMode === "fill" ? "selected" : ""}>Recortar ao centro 9:16</option>
+                  <option value="blur" ${defMode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
+                </select>
+              </div>
+              <div data-crop-wrap>
+                <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
+                <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
+              </div>
+              <div class="mut" data-framing-note style="font-size:12px" hidden></div>
+            </div>
+
+            <div class="option-rows">
+              <div class="option-row">
+                <input type="checkbox" data-o="captions" hidden ${defCaps ? "checked" : ""}>
+                <button type="button" class="switch-btn" data-switch="captions" aria-pressed="${defCaps ? "true" : "false"}">
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                  <span>Legenda</span>
+                </button>
+                <div class="option-controls ${defCaps ? "" : "is-off"}" data-group="captions">
+                  <select class="field" data-o="caption_style" aria-label="Estilo da legenda" ${defCaps ? "" : "disabled"}>
+                    <option value="yellow" ${defStyle === "yellow" ? "selected" : ""}>Amarela</option>
+                    <option value="white" ${defStyle === "white" ? "selected" : ""}>Branca</option>
+                    <option value="violet" ${defStyle === "violet" ? "selected" : ""}>Lavanda</option>
+                  </select>
+                  <select class="field" data-o="caption_size" aria-label="Tamanho da legenda" ${defCaps ? "" : "disabled"}>
+                    <option value="sm" ${defSize === "sm" ? "selected" : ""}>Pequena</option>
+                    <option value="md" ${defSize === "md" ? "selected" : ""}>Média</option>
+                    <option value="lg" ${defSize === "lg" ? "selected" : ""}>Grande</option>
+                    <option value="xl" ${defSize === "xl" ? "selected" : ""}>Extra Grande</option>
+                  </select>
+                  <input type="checkbox" data-o="uppercase" hidden ${defUpper ? "checked" : ""}>
+                  <button type="button" class="aa-btn" data-switch="uppercase" aria-pressed="${defUpper ? "true" : "false"}" title="Caixa alta" ${defCaps ? "" : "disabled"}>AA</button>
+                </div>
+              </div>
+
+              <div class="option-row">
+                <input type="checkbox" data-o="show_title" hidden ${defShowTitle ? "checked" : ""}>
+                <button type="button" class="switch-btn" data-switch="show_title" aria-pressed="${defShowTitle ? "true" : "false"}">
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                  <span>Título</span>
+                </button>
+                <div class="option-controls ${defShowTitle ? "" : "is-off"}" data-group="show_title">
+                  <select class="field" data-o="title_position" aria-label="Posição do título" ${defShowTitle ? "" : "disabled"}>
+                    <option value="top" ${defTitlePos === "top" ? "selected" : ""}>Topo</option>
+                    <option value="center" ${defTitlePos === "center" ? "selected" : ""}>Centro</option>
+                    <option value="bottom" ${defTitlePos === "bottom" ? "selected" : ""}>Embaixo</option>
+                  </select>
+                  <select class="field" data-o="title_duration" aria-label="Duração do título" ${defShowTitle ? "" : "disabled"}>
+                    <option value="always" ${defTitleDur === "always" ? "selected" : ""}>Vídeo todo</option>
+                    <option value="start" ${defTitleDur === "start" ? "selected" : ""}>Só no começo</option>
+                  </select>
+                  <select class="field" data-o="title_background" aria-label="Fundo do título" ${defShowTitle ? "" : "disabled"}>
+                    <option value="none" ${defTitleBg === "none" ? "selected" : ""}>Sem fundo</option>
+                    <option value="dark" ${defTitleBg === "dark" ? "selected" : ""}>Faixa escura</option>
+                    <option value="accent" ${defTitleBg === "accent" ? "selected" : ""}>Cor da legenda</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="option-row">
+                <input type="checkbox" data-o="show_credits" hidden ${defShowCredits ? "checked" : ""}>
+                <button type="button" class="switch-btn" data-switch="show_credits" aria-pressed="${defShowCredits ? "true" : "false"}">
+                  <span class="switch-track"><span class="switch-knob"></span></span>
+                  <span>Créditos</span>
+                </button>
+                <div class="option-controls ${defShowCredits ? "" : "is-off"}" data-group="show_credits">
+                  <input class="field" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="Créditos (padrão: autor)" ${defShowCredits ? "" : "disabled"}>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="times-grid">
-          <div>
-            <label class="field-label" style="margin-top:0">Início (s)</label>
-            <input class="field num" data-f="start" type="number" step="0.1" value="${c.start}">
+          <div class="editor-tab-panel" data-epanel="post" ${activeTab === "post" ? "" : "hidden"}>
+            <p class="mut" style="margin:0">Textos usados no título sobre o vídeo e na publicação.</p>
+            <div>
+              <label class="field-label" style="margin-top:0">Título</label>
+              <input class="field" data-f="title" value="${esc(c.title)}">
+            </div>
+            <div>
+              <label class="field-label" style="margin-top:0">Descrição</label>
+              <textarea class="field" data-f="description" rows="3">${esc(c.description)}</textarea>
+            </div>
+            <div>
+              <label class="field-label" style="margin-top:0">Hashtags</label>
+              <input class="field" data-f="hashtags" value="${esc(c.hashtags)}">
+            </div>
+            <div class="clip-post-actions-box" data-render-actions></div>
           </div>
-          <div>
-            <label class="field-label" style="margin-top:0">Fim (s)</label>
-            <input class="field num" data-f="end" type="number" step="0.1" value="${c.end}">
-          </div>
-        </div>
-
-        <label class="field-label">Descrição</label>
-        <textarea class="field" data-f="description" rows="2">${esc(c.description)}</textarea>
-
-        <label class="field-label">Hashtags</label>
-        <input class="field" data-f="hashtags" value="${esc(c.hashtags)}">
-
-        <div class="row" style="margin-top:14px">
-          <select class="field" data-o="smart_framing" aria-label="Enquadramento inteligente" style="width:auto">
-            <option value="" ${clipSmartFraming === "" ? "selected" : ""}>Padrão do vídeo (${videoSmartFraming === "auto" ? "inteligente" : "manual"})</option>
-            <option value="auto" ${clipSmartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
-            <option value="off" ${clipSmartFraming === "off" ? "selected" : ""}>Enquadramento manual</option>
-          </select>
-          <select class="field" data-o="mode" style="width:auto" ${autoFraming ? "disabled" : ""}>
-            <option value="fill" ${defMode === "fill" ? "selected" : ""}>Recortar ao centro 9:16</option>
-            <option value="blur" ${defMode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
-          </select>
-          <select class="field" data-o="caption_style" style="width:auto">
-            <option value="yellow" ${defStyle === "yellow" ? "selected" : ""}>Legenda Amarela</option>
-            <option value="white" ${defStyle === "white" ? "selected" : ""}>Legenda Branca</option>
-            <option value="violet" ${defStyle === "violet" ? "selected" : ""}>Legenda Lavanda</option>
-          </select>
-          <select class="field" data-o="caption_size" style="width:auto">
-            <option value="sm" ${defSize === "sm" ? "selected" : ""}>Legenda Pequena</option>
-            <option value="md" ${defSize === "md" ? "selected" : ""}>Legenda Média</option>
-            <option value="lg" ${defSize === "lg" ? "selected" : ""}>Legenda Grande</option>
-            <option value="xl" ${defSize === "xl" ? "selected" : ""}>Legenda Extra Grande</option>
-          </select>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input data-o="captions" type="checkbox" ${defCaps ? "checked" : ""}> legendas
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input data-o="uppercase" type="checkbox" ${defUpper ? "checked" : ""}> caixa alta
-          </label>
-        </div>
-
-        <div class="row" style="margin-top:10px">
-          <select class="field" data-o="show_title" style="width:auto">
-            <option value="0" ${!defShowTitle ? "selected" : ""}>Sem título no vídeo</option>
-            <option value="1" ${defShowTitle ? "selected" : ""}>Com título no vídeo</option>
-          </select>
-          <select class="field" data-o="title_position" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
-            <option value="top" ${defTitlePos === "top" ? "selected" : ""}>Título: Topo</option>
-            <option value="center" ${defTitlePos === "center" ? "selected" : ""}>Título: Centro</option>
-            <option value="bottom" ${defTitlePos === "bottom" ? "selected" : ""}>Título: Embaixo</option>
-          </select>
-          <select class="field" data-o="title_duration" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
-            <option value="always" ${defTitleDur === "always" ? "selected" : ""}>Duração: Vídeo todo</option>
-            <option value="start" ${defTitleDur === "start" ? "selected" : ""}>Duração: Só no começo</option>
-          </select>
-          <select class="field" data-o="title_background" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
-            <option value="none" ${defTitleBg === "none" ? "selected" : ""}>Fundo: Nenhum</option>
-            <option value="dark" ${defTitleBg === "dark" ? "selected" : ""}>Fundo: Faixa escura</option>
-            <option value="accent" ${defTitleBg === "accent" ? "selected" : ""}>Fundo: Cor da legenda</option>
-          </select>
-        </div>
-
-        <div class="row" style="margin-top:10px;align-items:center">
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input data-o="show_credits" type="checkbox" ${defShowCredits ? "checked" : ""}> créditos no rodapé
-          </label>
-          <input class="field grow" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="Créditos (padrão: autor)" ${!defShowCredits ? "disabled" : ""} style="max-width:260px">
-        </div>
-
-        <div style="margin-top:10px">
-          <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
-          <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
-        </div>
-
-        <div class="row" style="margin-top:12px">
-          <button type="button" class="btn ghost sm" data-a="save">Salvar alterações</button>
-          <button type="button" class="btn sm" data-a="render">Renderizar 9:16</button>
-          <button type="button" class="btn danger sm" data-a="delclip" style="margin-left:auto">Excluir corte</button>
         </div>
       </div>
 
-      <div class="render-preview-box" data-r>
-        <div class="render-slot-frame">
-          <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
-          <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
-        </div>
+      <div class="clip-editor-foot">
+        <button type="button" class="btn danger sm" data-a="delclip">Excluir corte</button>
+        <span class="clip-foot-hint">Mudanças no visual ou no tempo pedem nova renderização</span>
+        <button type="button" class="btn ghost sm" data-a="save">Salvar</button>
+        <button type="button" class="btn sm" data-a="render">Renderizar 9:16</button>
       </div>
     </div>
   `;
 }
 
-function openClipEditModal(c, v, onSync) {
+function openClipEditModal(c, v, tr, onSync) {
   document.querySelectorAll(".clip-modal-backdrop").forEach((m) => m.remove());
   const dlg = document.createElement("div");
   dlg.className = "modal-backdrop clip-modal-backdrop";
   dlg.innerHTML = `
     <div class="modal-card clip-edit-modal" role="dialog" aria-modal="true">
-      <div class="clip-modal-head">
-        <div class="row" style="gap:10px;min-width:0">
+      <div class="clip-editor-head">
+        <div class="clip-editor-head-main">
           <span class="score-box sm">${c.score ?? "-"}</span>
-          <h2 style="margin:0;font-size:16px">Editar corte</h2>
+          <h2 class="clip-editor-title">Editar corte</h2>
+          <span class="mut" aria-hidden="true">·</span>
+          <span class="status-text mut" data-head-status>Não renderizado</span>
+          <span class="clip-warn-slot" data-head-warn hidden></span>
         </div>
         <button type="button" class="btn ghost sm" data-close-modal>Fechar</button>
       </div>
@@ -2241,20 +2709,25 @@ function openClipEditModal(c, v, onSync) {
   });
   $("[data-close-modal]", dlg).onclick = close;
 
-  const bodyHost = $("[data-modal-body]", dlg);
-  wireClip(c, v, "full", {
-    root: bodyHost,
-    onSync,
-    onDelete: () => {
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("hashchange", onHashChange);
-      if (dlg.isConnected) dlg.remove();
-      viewVideo(v.id);
+  wireClip(
+    c,
+    v,
+    "full",
+    {
+      root: dlg,
+      onSync,
+      onDelete: () => {
+        document.removeEventListener("keydown", onKeyDown);
+        window.removeEventListener("hashchange", onHashChange);
+        if (dlg.isConnected) dlg.remove();
+        viewVideo(v.id);
+      },
     },
-  });
+    tr
+  );
 }
 
-function wireClip(c, v, viewMode = "full", modalCtx = null) {
+function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
   const el = modalCtx?.root || $("#c" + c.id);
   if (!el) return;
   const isGridCard = viewMode === "grid" && !modalCtx;
@@ -2264,58 +2737,245 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
   const cropRange = $('[data-o="crop_x"]', el);
   const framingSelect = $('[data-o="smart_framing"]', el);
   const modeSelect = $('[data-o="mode"]', el);
-  if (framingSelect && modeSelect && cropRange) {
-    const syncFraming = () => {
-      const automatic = (framingSelect.value || v.options?.smart_framing) === "auto";
-      modeSelect.disabled = automatic;
-      cropRange.disabled = automatic;
-    };
-    framingSelect.onchange = syncFraming;
-    syncFraming();
-  }
-
+  const cropWrap = $("[data-crop-wrap]", el);
+  const framingNote = $("[data-framing-note]", el);
   const cropLbl = $("[data-croplbl]", el);
-  if (cropRange && cropLbl) {
-    cropRange.oninput = () => {
+
+  const liveStage = $("[data-live-stage]", el);
+  const liveBg = $("[data-live-bg]", el);
+  const liveImg = $("[data-live-img]", el);
+  const prevTitleEl = $("[data-prev-title]", el);
+  const prevCapEl = $("[data-prev-caption]", el);
+  const prevCreditsEl = $("[data-prev-credits]", el);
+  const titleDurNote = $("[data-title-dur-note]", el);
+
+  let latestRenders = [];
+
+  function syncPreviewPaneVisibility() {
+    if (isGridCard) return;
+    const renderPane = $("[data-render-pane]", el);
+    const tabsWrap = $("[data-preview-tabs]", el);
+    if (!liveStage || !renderPane) return;
+    const hasRenders = latestRenders.length > 0;
+    const tab = hasRenders ? CLIP_PREVIEW_TAB.get(c.id) || "render" : "preview";
+    liveStage.hidden = tab !== "preview";
+    renderPane.hidden = tab === "preview";
+    if (tabsWrap) {
+      tabsWrap.querySelectorAll("[data-rtab]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.rtab === tab);
+      });
+    }
+    if (tab === "preview") {
+      renderPane.querySelectorAll("video").forEach((vid) => {
+        if (!vid.paused) vid.pause();
+      });
+    }
+  }
+
+  function syncControlStates() {
+    if (isGridCard) return;
+    const effFraming = framingSelect?.value || v.options?.smart_framing || "off";
+    const isAuto = effFraming === "auto";
+    const effMode = modeSelect?.value || "fill";
+    if (modeSelect) modeSelect.disabled = isAuto;
+    if (cropRange) cropRange.disabled = isAuto || effMode === "blur";
+    if (cropWrap) cropWrap.style.opacity = isAuto || effMode === "blur" ? "0.45" : "1";
+    if (framingNote) {
+      if (isAuto) {
+        framingNote.hidden = false;
+        framingNote.textContent = I18N.tr("No enquadramento inteligente, o recorte acompanha o rosto automaticamente.");
+      } else if (effMode === "blur") {
+        framingNote.hidden = false;
+        framingNote.textContent = I18N.tr("No modo fundo desfocado, o vídeo inteiro aparece centralizado sem recorte lateral.");
+      } else {
+        framingNote.hidden = true;
+      }
+    }
+    if (cropRange && cropLbl) {
       cropLbl.textContent = formatCropLabel(parseFloat(cropRange.value));
-    };
+    }
+
+    const capsOn = Boolean($('[data-o="captions"]', el)?.checked);
+    const capsGroup = $('[data-group="captions"]', el);
+    if (capsGroup) {
+      capsGroup.classList.toggle("is-off", !capsOn);
+      capsGroup.querySelectorAll("select, button").forEach((ctrl) => {
+        ctrl.disabled = !capsOn;
+      });
+    }
+
+    const titleOn = Boolean($('[data-o="show_title"]', el)?.checked);
+    const titleGroup = $('[data-group="show_title"]', el);
+    if (titleGroup) {
+      titleGroup.classList.toggle("is-off", !titleOn);
+      titleGroup.querySelectorAll("select").forEach((ctrl) => {
+        ctrl.disabled = !titleOn;
+      });
+    }
+
+    const creditsOn = Boolean($('[data-o="show_credits"]', el)?.checked);
+    const creditsGroup = $('[data-group="show_credits"]', el);
+    if (creditsGroup) {
+      creditsGroup.classList.toggle("is-off", !creditsOn);
+      creditsGroup.querySelectorAll("input").forEach((ctrl) => {
+        ctrl.disabled = !creditsOn;
+      });
+    }
+
+    ["captions", "show_title", "show_credits", "uppercase"].forEach((key) => {
+      const chk = $(`[data-o="${key}"]`, el);
+      const sw = $(`[data-switch="${key}"]`, el);
+      if (chk && sw) sw.setAttribute("aria-pressed", chk.checked ? "true" : "false");
+    });
   }
 
-  const showTitleSel = $('[data-o="show_title"]', el);
-  const titlePosSel = $('[data-o="title_position"]', el);
-  const titleDurSel = $('[data-o="title_duration"]', el);
-  const titleBgSel = $('[data-o="title_background"]', el);
-  if (showTitleSel && titlePosSel && titleDurSel && titleBgSel) {
-    showTitleSel.onchange = () => {
-      const enabled = showTitleSel.value === "1";
-      titlePosSel.disabled = !enabled;
-      titleDurSel.disabled = !enabled;
-      titleBgSel.disabled = !enabled;
-    };
+  function updateLivePreview(atSec = null) {
+    if (isGridCard) return;
+    const f = fields();
+    const o = clipOptions();
+    const sVal = Number(f.start) || 0;
+    const eVal = Number(f.end) || 0;
+    const dur = Math.round(eVal - sVal);
+
+    const startClock = $("[data-start-clock]", el);
+    const endClock = $("[data-end-clock]", el);
+    const durEl = $("[data-cut-duration]", el);
+    const timesEl = $("[data-times]", el);
+    const cardTitleEl = $("[data-card-title]", el);
+
+    if (startClock) startClock.textContent = fmt(sVal);
+    if (endClock) endClock.textContent = fmt(eVal);
+    if (durEl) {
+      durEl.innerHTML =
+        dur > 0
+          ? `<span class="num">${dur}</span> <span>${esc(I18N.tr("segundos"))}</span>`
+          : `<span class="status-text bad">${esc(I18N.tr("o fim precisa ser depois do início"))}</span>`;
+    }
+    if (timesEl) timesEl.textContent = `${fmt(sVal)}–${fmt(eVal)} (${Math.max(0, dur)} s)`;
+    if (cardTitleEl) cardTitleEl.textContent = (f.title || "").trim() || I18N.tr("Corte");
+
+    if (!liveStage) return;
+
+    const effFraming = o.smart_framing || v.options?.smart_framing || "off";
+    const isBlur = effFraming !== "auto" && o.mode === "blur";
+    const cropPct = effFraming === "auto" ? 50 : Math.round((Number.isFinite(o.crop_x) ? o.crop_x : 0.5) * 100);
+
+    liveStage.classList.toggle("is-blur", isBlur);
+    if (liveBg) liveBg.hidden = !isBlur;
+    if (liveImg) {
+      liveImg.style.objectPosition = isBlur ? "50% 50%" : `${cropPct}% 50%`;
+    }
+
+    const highlightHex = CAPTION_STYLE_HEX[o.caption_style] || CAPTION_STYLE_HEX.yellow;
+
+    if (prevTitleEl) {
+      if (!o.show_title) {
+        prevTitleEl.hidden = true;
+      } else {
+        prevTitleEl.hidden = false;
+        const rawTitle = String(f.title || "").trim() || I18N.tr("Título do corte");
+        prevTitleEl.textContent = o.uppercase ? rawTitle.toUpperCase() : rawTitle;
+        prevTitleEl.className = `live-overlay-title pos-${o.title_position || "top"} bg-${o.title_background || "none"}`;
+        if (o.title_background === "accent") {
+          prevTitleEl.style.background = highlightHex;
+          prevTitleEl.style.color = "#0e0b0b";
+        } else {
+          prevTitleEl.style.background = "";
+          prevTitleEl.style.color = highlightHex;
+        }
+      }
+    }
+    if (titleDurNote) {
+      titleDurNote.hidden = !(o.show_title && o.title_duration === "start");
+    }
+
+    if (prevCapEl) {
+      if (!o.captions) {
+        prevCapEl.hidden = true;
+      } else {
+        prevCapEl.hidden = false;
+        prevCapEl.style.fontSize = `${CAPTION_SIZE_PX[o.caption_size] || 15}px`;
+        prevCapEl.style.textTransform = o.uppercase ? "uppercase" : "none";
+        const { words, activeIdx } = pickSampleCaption(tr, sVal, eVal, atSec);
+        prevCapEl.innerHTML = words
+          .map((w, idx) =>
+            idx === activeIdx ? `<span style="color:${highlightHex}">${esc(w)}</span>` : esc(w)
+          )
+          .join(" ");
+      }
+    }
+
+    if (prevCreditsEl) {
+      if (!o.show_credits) {
+        prevCreditsEl.hidden = true;
+      } else {
+        prevCreditsEl.hidden = false;
+        const creditStr = String(o.credits_text || "").trim() || v.author || I18N.tr("Autor do vídeo");
+        prevCreditsEl.textContent = creditStr;
+      }
+    }
   }
 
-  const showCreditsChk = $('[data-o="show_credits"]', el);
-  const creditsTextInp = $('[data-o="credits_text"]', el);
-  if (showCreditsChk && creditsTextInp) {
-    showCreditsChk.onchange = () => {
-      creditsTextInp.disabled = !showCreditsChk.checked;
-    };
+  if (!isGridCard) {
+    el.querySelectorAll("[data-etab]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextTab = btn.dataset.etab;
+        CLIP_EDITOR_TAB.set(c.id, nextTab);
+        el.querySelectorAll("[data-etab]").forEach((b) => {
+          const active = b.dataset.etab === nextTab;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        el.querySelectorAll("[data-epanel]").forEach((panel) => {
+          panel.hidden = panel.dataset.epanel !== nextTab;
+        });
+      };
+    });
+
+    el.querySelectorAll("[data-switch]").forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.disabled) return;
+        const key = btn.dataset.switch;
+        const chk = $(`[data-o="${key}"]`, el);
+        if (!chk) return;
+        chk.checked = !chk.checked;
+        syncControlStates();
+        if (latestRenders.length > 0) {
+          CLIP_PREVIEW_TAB.set(c.id, "preview");
+          syncPreviewPaneVisibility();
+        }
+        updateLivePreview(null);
+      };
+    });
+
+    el.querySelectorAll("[data-f], [data-o]").forEach((ctrl) => {
+      if (ctrl.type === "checkbox") return;
+      const onEdit = () => {
+        syncControlStates();
+        const affectsVisual =
+          ctrl.hasAttribute("data-o") ||
+          ctrl.dataset.f === "start" ||
+          ctrl.dataset.f === "end" ||
+          (ctrl.dataset.f === "title" && Boolean($('[data-o="show_title"]', el)?.checked));
+        if (affectsVisual && latestRenders.length > 0) {
+          CLIP_PREVIEW_TAB.set(c.id, "preview");
+          syncPreviewPaneVisibility();
+        }
+        updateLivePreview(null);
+      };
+      ctrl.addEventListener("input", onEdit);
+      ctrl.addEventListener("change", onEdit);
+    });
+
+    syncControlStates();
+    updateLivePreview(null);
   }
 
   function renderActiveCard(r) {
     if (r.status === "completed") {
       return `
         <div class="render-active-pane">
-          <div class="row" style="justify-content:space-between">
-            <span class="status-text ok">${esc(statusText(r.status))}</span>
-            <span class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
-          </div>
-          ${(r.warnings || []).map((warning) => `<div class="status-text warn">${esc(warning)}</div>`).join("")}
-          <video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
-          <div class="row">
-            <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar MP4</a>
-            <button class="btn sm grow" data-p="${r.id}">Agendar</button>
-          </div>
+          ${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
         </div>`;
     }
     if (r.status === "failed") {
@@ -2353,7 +3013,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
     if (r.status === "completed") {
       return `
         <div class="clip-grid-stage">
-          <video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
+          ${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
         </div>`;
     }
     if (r.status === "failed") {
@@ -2395,7 +3055,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
               ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
               ${
                 r.status === "completed"
-                  ? `<video controls preload="none" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
+                  ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "none", duration: r.duration })}
                      <div class="row" style="justify-content:space-between;align-items:center">
                        <span class="mut num" style="font-size:11.5px">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
                      </div>
@@ -2415,12 +3075,13 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
     try {
       const rs = await api(`/clips/${c.id}/renders`);
       if (!document.body.contains(el)) return;
-      const box = $("[data-r]", el);
-      const qBtn = $('[data-a="render-quick"]', el);
-      const statusBar = $("[data-grid-status]", el);
-      const publishBar = $("[data-grid-publish]", el);
+      latestRenders = rs;
 
       if (isGridCard) {
+        const box = $("[data-r]", el);
+        const qBtn = $('[data-a="render-quick"]', el);
+        const statusBar = $("[data-grid-status]", el);
+        const publishBar = $("[data-grid-publish]", el);
         const latest = rs[0] || null;
         if (qBtn) {
           if (latest?.status === "queued") {
@@ -2442,8 +3103,12 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
             statusBar.innerHTML = `<span class="mut">Não renderizado</span>`;
           } else if (latest.status === "completed") {
             statusBar.innerHTML = `
-              <span class="status-text ok">${esc(statusText(latest.status))}</span>
+              <div class="row" style="gap:6px;min-width:0">
+                <span class="status-text ok">${esc(statusText(latest.status))}</span>
+                <span class="clip-warn-slot" data-grid-warn hidden></span>
+              </div>
               <span class="mut num">${fmt(latest.duration)} · ${(latest.size / 1e6).toFixed(1)} MB</span>`;
+            renderWarnSlot($("[data-grid-warn]", statusBar), c.id, latest, true);
           } else if (latest.status === "queued") {
             statusBar.innerHTML = `<span class="status-text queue">${esc(queueStatusText({ ...latest, queue_stage: "render" }))}</span>`;
           } else if (latest.status === "failed") {
@@ -2466,6 +3131,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
           }
         }
         box.innerHTML = renderGridStage(latest);
+        wireCutsoPlayers(box);
         if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
           setTimeout(() => {
             if (document.body.contains(el)) renders();
@@ -2474,41 +3140,127 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
         return;
       }
 
-      if (rs.length === 0) {
-        box.innerHTML = `
-          <div class="render-slot-frame">
-            <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
-            <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
-          </div>`;
+      const tabsWrap = $("[data-preview-tabs]", el);
+      const renderPane = $("[data-render-pane]", el);
+      const metaEl = $("[data-render-meta]", el);
+      const actionsEl = $("[data-render-actions]", el);
+      const headStatusEl = $("[data-head-status]", el);
+      const headWarnEl = $("[data-head-warn]", el);
+      const latest = rs[0] || null;
+      const older = rs.slice(1);
+
+      if (headStatusEl) {
+        if (!latest) {
+          headStatusEl.className = "status-text mut";
+          headStatusEl.textContent = I18N.tr("Não renderizado");
+        } else if (latest.status === "completed") {
+          headStatusEl.className = "status-text ok";
+          headStatusEl.textContent = I18N.tr(statusText(latest.status));
+        } else if (latest.status === "queued") {
+          headStatusEl.className = "status-text queue";
+          headStatusEl.textContent = I18N.tr(queueStatusText({ ...latest, queue_stage: "render" }));
+        } else if (latest.status === "failed") {
+          headStatusEl.className = "status-text bad";
+          headStatusEl.textContent = I18N.tr(statusText(latest.status));
+        } else {
+          const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
+          headStatusEl.className = "status-text warn";
+          headStatusEl.textContent = `${I18N.tr(statusText(latest.status))} · ${rPct}%`;
+        }
+      }
+      renderWarnSlot(headWarnEl, c.id, latest, Boolean(modalCtx));
+
+      if (!latest) {
+        if (tabsWrap) {
+          tabsWrap.hidden = true;
+          tabsWrap.innerHTML = "";
+        }
+        if (renderPane) renderPane.innerHTML = "";
+        if (metaEl) {
+          const f = fields();
+          const clipDur = Math.max(0, (Number(f.end) || 0) - (Number(f.start) || 0));
+          metaEl.innerHTML = `<span>${esc(I18N.tr("Prévia ao vivo"))}</span><span class="num">${fmt(clipDur)}</span>`;
+        }
+        if (actionsEl) {
+          actionsEl.hidden = false;
+          actionsEl.innerHTML = `
+            <div class="clip-post-actions-row">
+              <button type="button" class="btn sm" disabled>Agendar publicação</button>
+              <button type="button" class="btn ghost sm" disabled>Baixar MP4</button>
+            </div>
+            <div class="mut" style="font-size:12px">Renderize o corte 9:16 para liberar o agendamento e o download.</div>
+          `;
+        }
+        syncPreviewPaneVisibility();
         return;
       }
 
-      const latest = rs[0];
-      const older = rs.slice(1);
-      const activeTab = older.length > 0 ? CLIP_PREVIEW_TAB.get(c.id) || "current" : "current";
+      let activeTab = CLIP_PREVIEW_TAB.get(c.id);
+      if (!activeTab || (activeTab === "history" && older.length === 0)) {
+        activeTab = "render";
+        CLIP_PREVIEW_TAB.set(c.id, activeTab);
+      }
 
-      box.innerHTML = `
-        ${
-          older.length > 0
-            ? `<div class="seg-tabs render-tabs" role="tablist">
-                 <button type="button" class="seg-tab ${activeTab === "current" ? "active" : ""}" data-rtab="current">Atual</button>
-                 <button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">Versões anteriores (${older.length})</button>
-               </div>`
-            : ""
+      if (tabsWrap) {
+        tabsWrap.hidden = false;
+        tabsWrap.innerHTML = `
+          <button type="button" class="seg-tab ${activeTab === "render" ? "active" : ""}" data-rtab="render">Renderizado</button>
+          <button type="button" class="seg-tab ${activeTab === "preview" ? "active" : ""}" data-rtab="preview">Prévia visual</button>
+          ${older.length > 0 ? `<button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">Anteriores (${older.length})</button>` : ""}
+        `;
+        tabsWrap.querySelectorAll("[data-rtab]").forEach((btn) => {
+          btn.onclick = () => {
+            CLIP_PREVIEW_TAB.set(c.id, btn.dataset.rtab);
+            renders();
+          };
+        });
+      }
+
+      if (renderPane) {
+        renderPane.innerHTML = activeTab === "history" && older.length > 0
+          ? renderHistoryList(older)
+          : renderActiveCard(latest);
+        wireCutsoPlayers(renderPane);
+        renderPane.querySelectorAll("[data-p]").forEach((b) => {
+          b.onclick = () => openSchedule(b.dataset.p, { ...c, ...fields() });
+        });
+      }
+
+      if (metaEl) {
+        if (latest.status === "completed") {
+          metaEl.innerHTML = `<span class="num">${fmt(latest.duration)}</span><span class="num">${(latest.size / 1e6).toFixed(1)} MB</span>`;
+        } else if (latest.status === "queued") {
+          metaEl.innerHTML = `<span class="status-text queue">${esc(queueStatusText({ ...latest, queue_stage: "render" }))}</span>`;
+        } else if (latest.status === "failed") {
+          metaEl.innerHTML = `<span class="status-text bad">${esc(statusText(latest.status))}</span>`;
+        } else {
+          const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
+          metaEl.innerHTML = `<span class="status-text warn">${esc(statusText(latest.status))}</span><span class="num">${rPct}%</span>`;
         }
-        ${activeTab === "history" && older.length > 0 ? renderHistoryList(older) : renderActiveCard(latest)}
-      `;
+      }
 
-      box.querySelectorAll("[data-rtab]").forEach((btn) => {
-        btn.onclick = () => {
-          CLIP_PREVIEW_TAB.set(c.id, btn.dataset.rtab);
-          renders();
-        };
-      });
+      if (actionsEl) {
+        actionsEl.hidden = false;
+        if (latest.status === "completed") {
+          actionsEl.innerHTML = `
+            <div class="clip-post-actions-row">
+              <button type="button" class="btn sm" data-p="${latest.id}">Agendar publicação</button>
+              <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">Baixar MP4</a>
+            </div>
+          `;
+          $("[data-p]", actionsEl).onclick = () => openSchedule(latest.id, { ...c, ...fields() });
+        } else {
+          actionsEl.innerHTML = `
+            <div class="clip-post-actions-row">
+              <button type="button" class="btn sm" disabled>Agendar publicação</button>
+              <button type="button" class="btn ghost sm" disabled>Baixar MP4</button>
+            </div>
+            <div class="mut" style="font-size:12px">Renderize o corte 9:16 para liberar o agendamento e o download.</div>
+          `;
+        }
+      }
 
-      box.querySelectorAll("[data-p]").forEach((b) => {
-        b.onclick = () => openSchedule(b.dataset.p, c);
-      });
+      syncPreviewPaneVisibility();
 
       if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
         setTimeout(() => {
@@ -2523,7 +3275,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
   const editBtn = $("[data-edit-clip]", el);
   if (editBtn) {
     editBtn.onclick = () => {
-      openClipEditModal(c, v, () => {
+      openClipEditModal(c, v, tr, () => {
         const cardEl = document.getElementById("c" + c.id) || el;
         if (!document.body.contains(cardEl)) return;
         const titleEl = $("[data-grid-title]", cardEl);
@@ -2551,10 +3303,10 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
     modalCtx?.onSync?.();
     if (showSavedFeedback && saveBtn) {
       clearTimeout(saveBtn._savedTimer);
-      saveBtn.textContent = "Salvo ✓";
+      saveBtn.textContent = I18N.tr("Salvo ✓");
       saveBtn._savedTimer = setTimeout(() => {
         if (document.body.contains(saveBtn)) {
-          saveBtn.textContent = "Salvar alterações";
+          saveBtn.textContent = I18N.tr("Salvar");
         }
       }, 2000);
     }
@@ -2563,12 +3315,12 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
   if (saveBtn) {
     saveBtn.onclick = async () => {
       saveBtn.disabled = true;
-      saveBtn.textContent = "Salvando...";
+      saveBtn.textContent = I18N.tr("Salvando...");
       try {
         await saveClipState(true);
         toast("Corte salvo");
       } catch (e) {
-        saveBtn.textContent = "Salvar alterações";
+        saveBtn.textContent = I18N.tr("Salvar");
         toast(e.message);
       } finally {
         saveBtn.disabled = false;
@@ -2585,7 +3337,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
           method: "POST",
           body: clipRenderRequest(clipOptions(), v),
         });
-        CLIP_PREVIEW_TAB.set(c.id, "current");
+        CLIP_PREVIEW_TAB.set(c.id, "render");
         toast("Renderização iniciada");
         renders();
         modalCtx?.onSync?.();
@@ -2621,7 +3373,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null) {
             : "",
         }, v);
         await api(`/clips/${c.id}/render`, { method: "POST", body: reqOpts });
-        CLIP_PREVIEW_TAB.set(c.id, "current");
+        CLIP_PREVIEW_TAB.set(c.id, "render");
         toast("Renderização iniciada");
         renders();
       } catch (e) {
@@ -2685,7 +3437,7 @@ async function viewExports() {
           </div>
           ${
             r.status === "completed"
-              ? `<video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
+              ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
                  <div class="row">
                    <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar</a>
                    <a class="btn ghost sm" href="#/v/${r.video_id}">Abrir</a>
@@ -2709,6 +3461,8 @@ async function viewExports() {
         .join("")}
     </div>
   `;
+
+  wireCutsoPlayers(app);
 
   app.querySelectorAll("[data-del-render]").forEach((b) => {
     b.onclick = async () => {
