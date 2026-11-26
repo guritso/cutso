@@ -51,7 +51,9 @@ const tables = {
      score REAL NOT NULL,
      reason TEXT NOT NULL,
      options TEXT,
-     created_at REAL NOT NULL`, { json: "options", optional: "options" }),
+     layout TEXT,
+     layout_key TEXT,
+     created_at REAL NOT NULL`, { json: "options layout", optional: "options layout layout_key" }),
   renders: new Table<string, Render>("renders", "id",
     `id TEXT PRIMARY KEY,
      clip_id TEXT NOT NULL,
@@ -62,7 +64,8 @@ const tables = {
      error TEXT,
      size REAL,
      duration REAL,
-     created_at REAL NOT NULL`),
+     warnings TEXT,
+     created_at REAL NOT NULL`, { json: "warnings", optional: "warnings" }),
   accounts: new Table<string, Account>("accounts", "id",
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
@@ -305,7 +308,7 @@ function initializeDatabase(file: string): void {
         createSchema();
         const legacy = path.join(DATA_DIR, "store.json");
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
-        connection.exec("PRAGMA user_version = 1");
+        connection.exec("PRAGMA user_version = 2");
       });
     } finally {
       connection.close();
@@ -329,10 +332,16 @@ export function loadStore(): void {
     if (connection.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
       throw new Error("SQLite database integrity check failed");
     }
-    if (connection.prepare("PRAGMA user_version").get()!.user_version !== 1) {
-      throw new Error("Unsupported or damaged database schema");
-    }
     transaction(() => {
+      const version = connection.prepare("PRAGMA user_version").get()!.user_version;
+      if (version === 1) {
+        connection.exec(`ALTER TABLE clips ADD COLUMN layout TEXT;
+          ALTER TABLE clips ADD COLUMN layout_key TEXT;
+          ALTER TABLE renders ADD COLUMN warnings TEXT;
+          PRAGMA user_version = 2;`);
+      } else if (version !== 2) {
+        throw new Error("Unsupported or damaged database schema");
+      }
       pruneExpiredSessions(now());
       connection.exec(`UPDATE posts SET status = 'failed',
         error = 'publish interrupted by server restart — verify before retrying' WHERE status = 'publishing';

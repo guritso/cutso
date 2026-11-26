@@ -75,6 +75,7 @@ function saveConfigurePrefs(st) {
         maxLen: st.maxLen,
         maxClips: st.maxClips,
         mode: st.mode,
+        framingMode: st.smartFraming === "auto" ? "auto" : st.mode,
         captionStyle: st.captionStyle,
         captionSize: st.captionSize,
         captions: st.captions,
@@ -830,7 +831,9 @@ function viewConfigure() {
       1,
       Math.min(20, Number(savedPrefs?.maxClips || d.max_clips || defaultMaxClips()))
     ),
-    mode: savedPrefs?.mode === "blur" ? "blur" : "fill",
+    mode: savedPrefs?.framingMode === "blur" ||
+      (savedPrefs?.framingMode !== "fill" && savedPrefs?.mode === "blur") ? "blur" : "fill",
+    smartFraming: ["fill", "blur"].includes(savedPrefs?.framingMode) ? "off" : "auto",
     captionStyle: ["yellow", "white", "violet"].includes(savedPrefs?.captionStyle)
       ? savedPrefs.captionStyle
       : "yellow",
@@ -991,10 +994,11 @@ function viewConfigure() {
             </div>
             <div class="options-3col" style="margin-bottom:12px">
               <div>
-                <label class="field-label" style="margin-top:0">Enquadramento 9:16</label>
+                <label class="field-label" for="cfgMode" style="margin-top:0">Enquadramento 9:16</label>
                 <select class="field" id="cfgMode">
-                  <option value="fill" ${state.mode === "fill" ? "selected" : ""}>Recortar ao centro (tela cheia)</option>
-                  <option value="blur" ${state.mode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
+                  <option value="auto" ${state.smartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
+                  <option value="fill" ${state.smartFraming === "off" && state.mode === "fill" ? "selected" : ""}>Recortar ao centro (tela cheia)</option>
+                  <option value="blur" ${state.smartFraming === "off" && state.mode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
                 </select>
               </div>
               <div>
@@ -1215,7 +1219,9 @@ function viewConfigure() {
     }
 
     $("#cfgMode").onchange = (e) => {
-      state.mode = e.target.value;
+      const framingMode = e.target.value;
+      state.smartFraming = framingMode === "auto" ? "auto" : "off";
+      if (framingMode !== "auto") state.mode = framingMode;
       saveConfigurePrefs(state);
     };
     $("#cfgCapSize").onchange = (e) => {
@@ -1296,6 +1302,7 @@ function viewConfigure() {
         max_len: state.maxLen,
         max_clips: state.maxClips,
         mode: state.mode,
+        smart_framing: state.smartFraming,
         captions: state.captions,
         caption_style: state.captionStyle,
         caption_size: state.captionSize,
@@ -1594,7 +1601,7 @@ async function viewVideo(id) {
                   )
                   .join("")}
                </div>`
-            : `<div class="mut" style="margin-bottom:8px">Este vídeo ainda não tem transcrição. Use "Transcrever novamente (Whisper)" ou cole uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salve.</div>`
+            : `<div class="mut" style="margin-bottom:8px">Este vídeo ainda não tem transcrição. Use "Transcrever novamente" ou cole uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salve.</div>`
         }
         <label class="field-label">Editar ou colar transcrição</label>
         <textarea class="field" id="trEdit" data-video-id="${esc(id)}" rows="3" placeholder="[00:05] Frase inicial do vídeo...">${esc(
@@ -1604,7 +1611,7 @@ async function viewVideo(id) {
         )}</textarea>
         <div class="row" style="margin-top:8px">
           <button class="btn ghost sm" id="saveTr">Salvar transcrição</button>
-          <button class="btn ghost sm" id="reTr" ${v.has_real_media && !isProcessing ? "" : "disabled"}>Transcrever novamente (Whisper)</button>
+          <button class="btn ghost sm" id="reTr" ${v.has_real_media && !isProcessing ? "" : "disabled"}>Transcrever novamente</button>
         </div>
       </div>
     </details>
@@ -1756,6 +1763,7 @@ async function viewVideo(id) {
           const cardEl = $("#c" + c.id);
           const f = cardEl ? readClipFields(cardEl) : null;
           const o = cardEl ? readClipOptions(cardEl) : {
+            smart_framing: c.options?.smart_framing ?? null,
             mode: c.options?.mode ?? v.options?.mode ?? "fill",
             crop_x: c.options?.crop_x ?? 0.5,
             caption_style: c.options?.caption_style ?? v.options?.caption_style ?? "yellow",
@@ -1776,7 +1784,7 @@ async function viewVideo(id) {
             body: f ? { ...f, options: o } : { options: o },
           });
           Object.assign(c, updated);
-          await api(`/clips/${c.id}/render`, { method: "POST", body: o });
+          await api(`/clips/${c.id}/render`, { method: "POST", body: clipRenderRequest(o, v) });
           CLIP_PREVIEW_TAB.set(c.id, "current");
           started++;
         } catch (err) {
@@ -1806,6 +1814,7 @@ function readClipFields(el) {
 
 function readClipOptions(el) {
   return {
+    smart_framing: $('[data-o="smart_framing"]', el).value || null,
     mode: $('[data-o="mode"]', el).value,
     crop_x: parseFloat($('[data-o="crop_x"]', el).value || "0.5"),
     caption_style: $('[data-o="caption_style"]', el).value,
@@ -1821,6 +1830,16 @@ function readClipOptions(el) {
   };
 }
 
+function clipRenderRequest(options, video) {
+  const { mode, crop_x, smart_framing, ...request } = options;
+  if (smart_framing != null) request.smart_framing = smart_framing;
+  if ((smart_framing ?? video.options?.smart_framing) !== "auto") {
+    request.mode = mode;
+    request.crop_x = crop_x;
+  }
+  return request;
+}
+
 function formatCropLabel(cropVal) {
   const pct = Math.round((Number.isFinite(cropVal) ? cropVal : 0.5) * 100);
   const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
@@ -1830,6 +1849,9 @@ function formatCropLabel(cropVal) {
 function clipCard(c, v) {
   const d = c.end - c.start;
   const opts = c.options || {};
+  const videoSmartFraming = v.options?.smart_framing ?? "off";
+  const clipSmartFraming = opts.smart_framing ?? "";
+  const autoFraming = (opts.smart_framing ?? videoSmartFraming) === "auto";
   const defMode = opts.mode ?? v.options?.mode ?? "fill";
   const defStyle = opts.caption_style ?? v.options?.caption_style ?? "yellow";
   const defSize = opts.caption_size ?? v.options?.caption_size ?? "md";
@@ -1878,7 +1900,12 @@ function clipCard(c, v) {
         <input class="field" data-f="hashtags" value="${esc(c.hashtags)}">
 
         <div class="row" style="margin-top:14px">
-          <select class="field" data-o="mode" style="width:auto">
+          <select class="field" data-o="smart_framing" aria-label="Enquadramento inteligente" style="width:auto">
+            <option value="" ${clipSmartFraming === "" ? "selected" : ""}>Padrão do vídeo (${videoSmartFraming === "auto" ? "inteligente" : "manual"})</option>
+            <option value="auto" ${clipSmartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
+            <option value="off" ${clipSmartFraming === "off" ? "selected" : ""}>Enquadramento manual</option>
+          </select>
+          <select class="field" data-o="mode" style="width:auto" ${autoFraming ? "disabled" : ""}>
             <option value="fill" ${defMode === "fill" ? "selected" : ""}>Recortar ao centro 9:16</option>
             <option value="blur" ${defMode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
           </select>
@@ -1957,6 +1984,16 @@ function wireClip(c, v) {
   const clipOptions = () => readClipOptions(el);
 
   const cropRange = $('[data-o="crop_x"]', el);
+  const framingSelect = $('[data-o="smart_framing"]', el);
+  const modeSelect = $('[data-o="mode"]', el);
+  const syncFraming = () => {
+    const automatic = (framingSelect.value || v.options?.smart_framing) === "auto";
+    modeSelect.disabled = automatic;
+    cropRange.disabled = automatic;
+  };
+  framingSelect.onchange = syncFraming;
+  syncFraming();
+
   const cropLbl = $("[data-croplbl]", el);
   if (cropRange && cropLbl) {
     cropRange.oninput = () => {
@@ -1993,6 +2030,7 @@ function wireClip(c, v) {
             <span class="status-text ok">${esc(statusText(r.status))}</span>
             <span class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
           </div>
+          ${(r.warnings || []).map((warning) => `<div class="status-text warn">${esc(warning)}</div>`).join("")}
           <video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
           <div class="row">
             <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar MP4</a>
@@ -2143,7 +2181,7 @@ function wireClip(c, v) {
         await saveClipState(false);
         await api(`/clips/${c.id}/render`, {
           method: "POST",
-          body: clipOptions(),
+          body: clipRenderRequest(clipOptions(), v),
         });
         CLIP_PREVIEW_TAB.set(c.id, "current");
         toast("Renderização iniciada");
