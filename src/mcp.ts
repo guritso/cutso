@@ -4,6 +4,7 @@ import type { Express, Request, Response } from "express";
 import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
+import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
 import { db, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
 function sha256(val: string): string {
@@ -493,6 +494,7 @@ const MCP_TOOLS = [
         face_min_height: { type: "number", exclusiveMinimum: 0, maximum: 1, description: "Minimum face height as a fraction of the frame. Default 0.1." },
         min_segment: { type: "number", exclusiveMinimum: 0, description: "Minimum automatic layout segment duration in seconds. Default 2." },
         captions: { type: "boolean" },
+        caption_language: { type: "string", description: "Desired subtitle language tag. If translation is pending, read get_video_config_and_transcript, translate each segment, then call save_caption_translation before rendering." },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
         caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
         uppercase: { type: "boolean" },
@@ -611,6 +613,14 @@ const MCP_TOOLS = [
       },
       required: ["video_id"],
       additionalProperties: false,
+    },
+  },
+  {
+    name: "save_caption_translation",
+    description: "Save translated subtitles in the requested language. Pass one text per source segment in order and the revision from get_video_config_and_transcript.",
+    inputSchema: {
+      type: "object", properties: { video_id: { type: "string" }, revision: { type: "string" }, texts: { type: "array", items: { type: "string" } } },
+      required: ["video_id", "revision", "texts"],
     },
   },
   {
@@ -1014,6 +1024,8 @@ async function executeMcpTool(
         smart_framing: v.options.smart_framing ?? "off",
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
+        caption_translation: v.options.caption_language && tr.segments.length && !matchesCaptionLanguage(tr.language, v.options.caption_language)
+          ? { target: v.options.caption_language, revision: transcriptRevision(tr), next_tool: "save_caption_translation" } : null,
         transcript: {
           language: tr.language,
           source: tr.source || "none",
@@ -1051,6 +1063,7 @@ async function executeMcpTool(
         show_credits: false,
         credits_text: "",
       });
+      opts.caption_translation_mcp = true;
       const selectionMode = opts.save_as_draft ? "manual" : "ai";
       const meta = await services.probeUrlMetadata(url, uid);
       const added = services.addVideoUrl(url, uid, opts, meta);
@@ -1161,6 +1174,19 @@ async function executeMcpTool(
       return { ok: true, video_id: v.id, ...res };
     }
 
+    case "save_caption_translation": {
+      const video = requireOwnedVideo(String(args.video_id || ""));
+      const source = db.transcripts.get(video.id);
+      const target = video.options.caption_language;
+      if (!source || !target || transcriptRevision(source) !== args.revision) throw new Error("Read the current transcript and target language first");
+      const translated = translatedTranscript(source, target, args.texts);
+      transaction(() => {
+        db.transcripts.set(video.id, translated);
+        video.warning = video.warning?.split(" · ").filter(w => w !== pendingCaptionWarning).join(" · ") || null;
+        db.videos.update(video);
+      });
+      return { video_id: video.id, language: target, segments_count: translated.segments.length };
+    }
     case "update_transcript": {
       const v = requireOwnedVideo(String(args.video_id || ""));
       const replacements = Array.isArray(args.replacements)
