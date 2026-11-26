@@ -1643,7 +1643,10 @@ async function viewVideo(id) {
   const logs = Array.isArray(v.logs) ? v.logs : [];
   const logsOpen = OPEN_LOGS.has(id);
   const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
-  const defaultViewMode = (v.options?.auto_render_on_ai || v.has_renders) ? "grid" : "full";
+  const defaultViewMode =
+    v.has_renders || (v.options?.auto_render_on_ai && ["ai", "gemini"].includes(v.analysis_engine))
+      ? "grid"
+      : "full";
   const viewMode = CLIP_VIEW_MODE.get(id) || defaultViewMode;
   const engineLabel =
     v.ai_label
@@ -1697,13 +1700,13 @@ async function viewVideo(id) {
           ? isQueued
             ? `<div class="bar queued" style="margin-top:12px"><i style="width:100%"></i></div>
                <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
-                 <div class="mut"><span class="status-text queue">${esc(queueStatusText(v))}</span> · Aguardando vaga disponível na fila...</div>
+                 <div class="mut"><span class="status-text queue">${esc(queueStatusText(v))}</span> <span aria-hidden="true">·</span> <span>Aguardando vaga disponível na fila...</span></div>
                  ${v.queue_stage === "transcribe" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
                </div>`
             : `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
                <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
-                 <div class="mut">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span>${
-                   v.estimated_remaining_seconds > 0 ? ` · <span class="num">~${fmt(v.estimated_remaining_seconds)}</span>` : ""
+                 <div class="mut"><span>${esc(v.message || "Analisando vídeo e preparando transcrição...")}</span> <span aria-hidden="true">·</span> <span class="num">${pct}%</span>${
+                   v.estimated_remaining_seconds > 0 ? ` <span aria-hidden="true">·</span> <span class="num">~${fmt(v.estimated_remaining_seconds)}</span>` : ""
                  }</div>
                  ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
                </div>`
@@ -2292,7 +2295,7 @@ function wireClip(c, v, viewMode = "full") {
     const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
     return `
       <div class="render-slot-frame active">
-        <span class="status-text warn">${esc(statusText(r.status))} · <span class="num">${rPct}%</span></span>
+        <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
         <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
         <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
       </div>`;
@@ -2308,7 +2311,7 @@ function wireClip(c, v, viewMode = "full") {
             <div class="render-history-item">
               <div class="row" style="justify-content:space-between">
                 <span class="mono mut" style="font-size:11.5px">v${ver} · ${fmtDate(r.created_at)}</span>
-                <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}" style="font-size:12px">${esc(statusText(r.status))}</span>
+                <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : r.status === "queued" ? "queue" : "warn"}" style="font-size:12px">${esc(r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : statusText(r.status))}</span>
               </div>
               ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
               ${
@@ -2333,7 +2336,12 @@ function wireClip(c, v, viewMode = "full") {
     try {
       const rs = await api(`/clips/${c.id}/renders`);
       const box = $("[data-r]", el);
+      const qBtn = $('[data-a="render-quick"]', el);
       if (rs.length === 0) {
+        if (qBtn) {
+          qBtn.disabled = false;
+          qBtn.textContent = I18N.tr("Renderizar");
+        }
         box.innerHTML = `
           <div class="render-slot-frame">
             <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
@@ -2343,6 +2351,21 @@ function wireClip(c, v, viewMode = "full") {
       }
 
       const latest = rs[0];
+      if (qBtn) {
+        if (latest.status === "queued") {
+          qBtn.disabled = true;
+          qBtn.textContent = I18N.tr("Na fila");
+        } else if (latest.status === "processing") {
+          qBtn.disabled = true;
+          qBtn.textContent = I18N.tr("Renderizando...");
+        } else if (latest.status === "completed") {
+          qBtn.disabled = false;
+          qBtn.textContent = I18N.tr("Re-renderizar");
+        } else {
+          qBtn.disabled = false;
+          qBtn.textContent = I18N.tr("Renderizar");
+        }
+      }
       const older = rs.slice(1);
       const activeTab = older.length > 0 ? CLIP_PREVIEW_TAB.get(c.id) || "current" : "current";
 
@@ -4010,17 +4033,17 @@ async function viewAdmin() {
           <div class="conc-box">
             <label class="field-label" style="margin-top:0" for="admDlConc">Downloads simultâneos</label>
             <input class="field num" id="admDlConc" type="number" min="1" max="16" value="${esc(conc.download_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px">Ativos: <span class="num">${qStats.download?.active ?? 0}</span> · Na fila: <span class="num">${qStats.download?.waiting ?? 0}</span></div>
+            <div class="mut" style="font-size:12px;margin-top:6px"><span>Ativos:</span> <span class="num">${qStats.download?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>Na fila:</span> <span class="num">${qStats.download?.waiting ?? 0}</span></div>
           </div>
           <div class="conc-box">
             <label class="field-label" style="margin-top:0" for="admTrConc">Transcrições simultâneas (Whisper)</label>
             <input class="field num" id="admTrConc" type="number" min="1" max="16" value="${esc(conc.transcribe_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px">Ativos: <span class="num">${qStats.transcribe?.active ?? 0}</span> · Na fila: <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
+            <div class="mut" style="font-size:12px;margin-top:6px"><span>Ativos:</span> <span class="num">${qStats.transcribe?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>Na fila:</span> <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
           </div>
           <div class="conc-box">
             <label class="field-label" style="margin-top:0" for="admRnConc">Renderizações simultâneas</label>
             <input class="field num" id="admRnConc" type="number" min="1" max="16" value="${esc(conc.render_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px">Ativos: <span class="num">${qStats.render?.active ?? 0}</span> · Na fila: <span class="num">${qStats.render?.waiting ?? 0}</span></div>
+            <div class="mut" style="font-size:12px;margin-top:6px"><span>Ativos:</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>Na fila:</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
           </div>
         </div>
       </div>

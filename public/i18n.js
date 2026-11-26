@@ -567,7 +567,11 @@
     "Cole a API key padrão do servidor...": "Paste the server default API key...",
     "Salvar IA padrão": "Save default AI",
     "IA padrão do servidor salva": "Server default AI saved",
-    "IA padrão removida do painel": "Panel default AI removed"
+    "IA padrão removida do painel": "Panel default AI removed",
+    "Ativos:": "Active:",
+    "Na fila:": "Queued:",
+    "Renderizando...": "Rendering...",
+    "Re-renderizar": "Re-render"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -656,6 +660,9 @@
     }],
     [/^queued for (download|transcription|render)$/, function (m) {
       return "Queued for " + m[1];
+    }],
+    [/^Processando \((\d+)%\)$/, function (m) {
+      return "Processing (" + m[1] + "%)";
     }]
   ];
 
@@ -1601,7 +1608,11 @@
     "Auto-render skipped because clip selection fell back to automatic heuristic": "Renderizado automático omitido porque la selección usó modo automático sin IA",
     "download_concurrency must be an integer between 1 and 16": "Descargas simultáneas debe ser un entero entre 1 y 16",
     "transcribe_concurrency must be an integer between 1 and 16": "Transcripciones simultáneas debe ser un entero entre 1 y 16",
-    "render_concurrency must be an integer between 1 and 16": "Renderizados simultáneos debe ser un entero entre 1 y 16"
+    "render_concurrency must be an integer between 1 and 16": "Renderizados simultáneos debe ser un entero entre 1 y 16",
+    "Ativos:": "Activos:",
+    "Na fila:": "En cola:",
+    "Renderizando...": "Renderizando...",
+    "Re-renderizar": "Volver a renderizar"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
@@ -1722,6 +1733,9 @@
     [/^queued for (download|transcription|render)$/, function (m) {
       var st = m[1] === "transcription" ? "transcripción" : m[1] === "render" ? "renderizado" : "descarga";
       return "en cola de " + st;
+    }],
+    [/^Processando \((\d+)%\)$/, function (m) {
+      return "Procesando (" + m[1] + "%)";
     }]
   ];
 

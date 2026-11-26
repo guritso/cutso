@@ -92,7 +92,11 @@ export class Table<K extends Key, T extends object> {
       if (v === undefined || v === null) {
         row[field] = null;
       } else if (this.json.has(field)) {
-        const expectsArray = field !== "options" && field !== "server_cookies";
+        const expectsArray =
+          field !== "options" &&
+          field !== "server_cookies" &&
+          field !== "concurrency" &&
+          field !== "default_ai";
         if (typeof v !== "object" || Array.isArray(v) !== expectsArray) {
           throw new Error(`Invalid structured field in ${this.name}: ${field}`);
         }
