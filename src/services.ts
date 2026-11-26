@@ -12,6 +12,7 @@ import { lastLine, log } from "./log.js";
 import { assertSafeExternalUrl } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
+import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
 import { selectClips, type SelectedClip } from "./select.js";
 import { hasWhisper, hasWhisperCached, isTranscriptionSkippedError, transcribeWithWhisper } from "./transcribe.js";
 import {
@@ -27,6 +28,7 @@ import {
   type Job,
   type JobLogEntry,
   type Render,
+  type LayoutSegment,
   type Transcript,
   type TranscriptSegment,
   type TranscriptWord,
@@ -1357,6 +1359,7 @@ export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string
         duration: r.duration,
         size: r.size,
         error: r.error,
+        warnings: r.warnings ?? [],
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
         public_url: r.status === "completed" ? publicRenderUrl(r.id, reqOrigin) : null,
       };
@@ -1470,6 +1473,21 @@ export async function waitForJob(
 
 const IN_PROGRESS = ["queued", "downloading", "transcribing"];
 
+async function importYouTubeCaptions(
+  captions: { url: string; dir: string; userId?: number },
+  duration: number,
+  job: Job,
+  video?: Video,
+  workerSignal?: AbortSignal
+): Promise<Transcript | null> {
+  setJob(job, 48, "fetching YouTube captions");
+  appendLog(video, job, "transcribe", "Checking YouTube captions first...", "info");
+  return (
+    (await fetchYouTubeTranscript(captions.url, captions.userId, workerSignal)) ||
+    (await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal))
+  );
+}
+
 /**
  * For YouTube URLs, tries YouTube captions first (faster and avoids CPU transcription).
  * Falls back to local Whisper transcription when no YouTube captions are available
@@ -1493,11 +1511,7 @@ async function transcribeMedia(
 
   const isYouTube = Boolean(captions && extractYouTubeId(captions.url));
   if (captions && isYouTube) {
-    setJob(job, 48, "fetching YouTube captions");
-    appendLog(video, job, "transcribe", "Checking YouTube captions first...", "info");
-    const yt =
-      (await fetchYouTubeTranscript(captions.url, captions.userId, workerSignal)) ||
-      (await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal));
+    const yt = await importYouTubeCaptions(captions, duration, job, video, workerSignal);
     if (workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
     }
@@ -1833,7 +1847,7 @@ function parseSubtitleFileToTranscript(
         });
       }
     } else {
-      // WebVTT parser
+      // WebVTT and SRT share the same cue structure.
       const blocks = raw.replace(/\r\n/g, "\n").split(/\n{2,}/);
       for (const block of blocks) {
         const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -1866,9 +1880,9 @@ function parseSubtitleFileToTranscript(
 
     if (!segments.length) return null;
     const base = path.basename(filePath);
-    const langMatch = base.match(/\.([a-zA-Z-]+)\.(srv1|vtt)$/);
+    const langMatch = base.match(/\.([a-zA-Z0-9-]+)\.(srv1|vtt|srt)$/i);
     return {
-      language: langMatch?.[1] || "und",
+      language: langMatch?.[1].replace(/-orig$/, "") || "und",
       duration: Math.max(fallbackDuration || 0, segments[segments.length - 1].end),
       source: "youtube",
       segments,
@@ -1917,10 +1931,11 @@ async function downloadSubsWithYtDlp(
     strategies.push({ useCookies: false, potUrl, ipv4: true, extractorArgs: "youtube:player_client=android_vr,tv_simply,web" });
   }
 
+  const subtitleDir = fs.mkdtempSync(path.join(vDir, "captions-"));
   const cleanupSubs = () => {
     try {
-      for (const f of fs.readdirSync(vDir)) {
-        if (f.startsWith("subs.")) fs.rmSync(path.join(vDir, f), { force: true });
+      for (const f of fs.readdirSync(subtitleDir)) {
+        if (f.startsWith("subs.")) fs.rmSync(path.join(subtitleDir, f), { force: true });
       }
     } catch {
       // ignore cleanup errors
@@ -1928,7 +1943,7 @@ async function downloadSubsWithYtDlp(
   };
 
   try {
-    const outTpl = path.join(vDir, "subs.%(ext)s");
+    const outTpl = path.join(subtitleDir, "subs.%(ext)s");
     for (const strat of strategies) {
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
       cleanupSubs();
@@ -1940,9 +1955,9 @@ async function downloadSubsWithYtDlp(
             "--write-auto-subs",
             "--write-subs",
             "--sub-langs",
-            "pt.*,en.*,es.*",
+            isYouTube ? ".*-orig,pt,pt-BR,pt-PT,en,en-US,en-GB,es,es-419,es-ES,es-MX" : "pt.*,en.*,es.*",
             "--sub-format",
-            "srv1/vtt",
+            "srv1/vtt/srt",
             ...buildYtDlpBaseArgs(userId, {
               useCookies: strat.useCookies,
               extractorArgs: strat.extractorArgs,
@@ -1955,27 +1970,29 @@ async function downloadSubsWithYtDlp(
           ],
           { timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
         );
-        const files = fs
-          .readdirSync(vDir)
-          .filter((f) => f.startsWith("subs.") && (f.endsWith(".srv1") || f.endsWith(".vtt")))
-          .sort((a, b) => {
-            const rank = (name: string) => (name.includes(".pt") ? 0 : name.includes(".en") ? 1 : 2);
-            return rank(a) - rank(b);
-          });
-        for (const f of files) {
-          const tr = parseSubtitleFileToTranscript(path.join(vDir, f), fallbackDuration);
-          if (tr && tr.segments.length > 0) return tr;
-        }
       } catch (err) {
         if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
           throw new ShutdownInterruptedError();
         }
         log.warn("captions", "yt-dlp failed to download captions", lastLine((err as { stderr?: string }).stderr || "") || err);
       }
+      // yt-dlp may write a valid track before a later track fails.
+      const files = fs
+        .readdirSync(subtitleDir)
+        .filter((f) => /^subs\..+\.(srv1|vtt|srt)$/i.test(f))
+        .sort((a, b) => {
+          const rank = (name: string) => (name.includes(".pt") ? 0 : name.includes(".en") ? 1 : 2);
+          const original = (name: string) => /-orig\.[^.]+$/.test(name);
+          return rank(a) - rank(b) || Number(original(b)) - Number(original(a));
+        });
+      for (const f of files) {
+        const tr = parseSubtitleFileToTranscript(path.join(subtitleDir, f), fallbackDuration);
+        if (tr && tr.segments.length > 0) return tr;
+      }
     }
     return null;
   } finally {
-    cleanupSubs();
+    fs.rmSync(subtitleDir, { recursive: true, force: true });
   }
 }
 
@@ -2031,7 +2048,7 @@ export function validateAndSanitizeAnalysisOptions(
   raw: Record<string, unknown>,
   base: AnalysisOptions = {}
 ): AnalysisOptions {
-  const out: AnalysisOptions = { ...base };
+  const out: AnalysisOptions = { smart_framing: "off", ...base };
 
   if (raw.selection !== undefined && raw.selection !== null) {
     const sel = String(raw.selection);
@@ -2848,16 +2865,21 @@ async function processTranscribeJob(
   });
 
   try {
-    const w = await runWhisper(
-      video.path,
-      video.duration || 60,
-      job,
-      language ?? video.transcribe_language ?? undefined,
-      video,
-      [45, 96],
-      workerSignal
-    );
-    if (w.skipped || db.videos.get(video.id)?.options.skip_transcription) {
+    const preferredLanguage = language ?? video.transcribe_language ?? undefined;
+    const sourceUrl = video.source_url;
+    const captions = !preferredLanguage && sourceUrl && extractYouTubeId(sourceUrl)
+      ? await importYouTubeCaptions(
+          { url: sourceUrl, dir: path.dirname(video.path), userId: video.user_id },
+          video.duration || 60, job, video, workerSignal
+        )
+      : null;
+    const skipped = () => db.videos.get(video.id)?.options.skip_transcription;
+    // Keep explicit language requests on Whisper and avoid replacing an existing
+    // transcript if recovering captions and transcription both fail.
+    const w = captions || skipped()
+      ? null
+      : await runWhisper(video.path, video.duration || 60, job, preferredLanguage, video, [45, 96], workerSignal);
+    if (w?.skipped || skipped()) {
       video.status = previousStatus;
       clearVideoCheckpoint(video);
       job.status = "done";
@@ -2867,8 +2889,8 @@ async function processTranscribeJob(
       appendLog(video, job, "done", "Re-transcription skipped by user", "info");
       return;
     }
-    const transcript = w.transcript;
-    if (!transcript) throw new Error(w.error || "transcription failed");
+    const transcript = captions ?? w?.transcript;
+    if (!transcript) throw new Error(w?.error || "transcription failed");
     transaction(() => {
       db.transcripts.set(videoId, transcript);
       video.warning = null;
@@ -2882,7 +2904,7 @@ async function processTranscribeJob(
         video,
         job,
         "done",
-        `Re-transcription complete (${transcript.segments.length} segments, lang=${transcript.language})`,
+        `Re-transcription complete (${transcript.segments.length} segments, lang=${transcript.language}, source=${transcript.source})`,
         "info"
       );
     });
@@ -3189,7 +3211,8 @@ export function listClips(
   videoId: string,
   sort: "score" | "chronological" = "score"
 ): Clip[] {
-  const rows = db.clips.where("video_id", videoId);
+  const video = db.videos.get(videoId);
+  const rows = db.clips.where("video_id", videoId).map((clip) => clipView(clip, video));
   if (sort === "chronological") {
     return rows.sort((a, b) => a.start - b.start || a.end - b.end);
   }
@@ -3201,6 +3224,7 @@ export function sanitizeClipOptions(
   base?: ClipRenderOptions
 ): ClipRenderOptions {
   const out: ClipRenderOptions = { ...(base || {}) };
+  sanitizeSmartFraming(raw, out);
   if (raw.mode !== undefined && raw.mode !== null) {
     const mode = String(raw.mode);
     if (!["fill", "blur"].includes(mode)) {
@@ -3279,6 +3303,15 @@ export function resolveClipCreditsText(video: Video, explicit?: string): string 
   return "";
 }
 
+function clipView(clip: Clip, video?: Video): Clip {
+  const { layout_key, ...fields } = clip;
+  return {
+    ...fields,
+    smart_framing: clip.options?.smart_framing ?? video?.options.smart_framing ?? "off",
+    layout: clip.layout ?? null,
+  };
+}
+
 export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
   const start = body.start !== undefined ? Number(body.start) : c.start;
   const end = body.end !== undefined ? Number(body.end) : c.end;
@@ -3297,6 +3330,9 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
   for (const k of [
     "mode",
     "crop_x",
+    "smart_framing",
+    "face_min_height",
+    "min_segment",
     "captions",
     "caption_style",
     "caption_size",
@@ -3314,15 +3350,24 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
   }
   const nextOptions =
     Object.keys(rawOptions).length > 0 ? sanitizeClipOptions(rawOptions, c.options) : c.options;
+  if (rawOptions.smart_framing === null && nextOptions) delete nextOptions.smart_framing;
 
   if (typeof body.title === "string") c.title = body.title;
   if (typeof body.description === "string") c.description = body.description;
   if (typeof body.hashtags === "string") c.hashtags = body.hashtags;
+  if (start !== c.start || end !== c.end ||
+      (nextOptions?.face_min_height ?? clipVideo?.options.face_min_height ?? DEFAULT_FACE_MIN_HEIGHT) !==
+        (c.options?.face_min_height ?? clipVideo?.options.face_min_height ?? DEFAULT_FACE_MIN_HEIGHT) ||
+      (nextOptions?.min_segment ?? clipVideo?.options.min_segment ?? DEFAULT_MIN_SEGMENT) !==
+        (c.options?.min_segment ?? clipVideo?.options.min_segment ?? DEFAULT_MIN_SEGMENT)) {
+    delete c.layout;
+    delete c.layout_key;
+  }
   c.start = start;
   c.end = end;
   if (nextOptions) c.options = nextOptions;
   db.clips.update(c);
-  return c;
+  return clipView(c, clipVideo);
 }
 
 export function startRender(
@@ -3340,7 +3385,11 @@ export function startRender(
       "original video is not available on the server (download failed or file removed); import the video again before rendering"
     );
   }
-  const nextClipOptions = sanitizeClipOptions(options, clip.options);
+  const renderOverrides = sanitizeClipOptions(options);
+  // Keep the existing persistence of manual render preferences. Framing overrides
+  // apply only to the requested render and clip defaults are edited via updateClip.
+  const { smart_framing, face_min_height, min_segment, ...manualOverrides } = renderOverrides;
+  const nextClipOptions = { ...clip.options, ...manualOverrides };
   const dur = clip.end - clip.start;
   const maxSeconds =
     typeof options.max_seconds === "number" && options.max_seconds > 0
@@ -3368,7 +3417,7 @@ export function startRender(
       clip_id: clipId,
       job_id: jid,
       path: null,
-      options: JSON.stringify(options),
+      options: JSON.stringify({ ...options, ...renderOverrides }),
       status: "queued",
       error: null,
       size: null,
@@ -3434,6 +3483,50 @@ export function deleteVideoProject(videoId: string): boolean {
   });
 }
 
+const activeFraming = new Map<string, Promise<LayoutSegment[]>>();
+
+async function getOrAnalyzeLayout(
+  clip: Clip, videoPath: string, faceMinHeight: number, minSegment: number, job: Job, signal?: AbortSignal
+): Promise<LayoutSegment[]> {
+  signal?.throwIfAborted();
+  // Refresh cached layouts when the detector logic changes.
+  const key = JSON.stringify([
+    SMART_FRAMING_REVISION, clip.start, clip.end, faceMinHeight, minSegment, process.env.CUTSO_YUNET_MODEL ?? "",
+  ]);
+  const current = db.clips.get(clip.id);
+  if (current?.layout_key === key && current.layout?.length) return current.layout;
+
+  setJob(job, 15, "analisando enquadramento");
+  const analysisId = `${clip.id}:${key}`;
+  const pending = activeFraming.get(analysisId);
+  if (pending) {
+    try {
+      return await pending;
+    } catch (error) {
+      // The initiating render can be cancelled while another still needs this layout.
+      if (!(error instanceof Error) || error.name !== "AbortError") throw error;
+      return getOrAnalyzeLayout(clip, videoPath, faceMinHeight, minSegment, job, signal);
+    }
+  }
+
+  const analysis = analyzeFraming(videoPath, clip.start, clip.end, faceMinHeight, minSegment, signal);
+  activeFraming.set(analysisId, analysis);
+  try {
+    const layout = await analysis;
+    const updated = db.clips.get(clip.id);
+    if (updated && updated.start === clip.start && updated.end === clip.end &&
+        updated.options?.face_min_height === clip.options?.face_min_height &&
+        updated.options?.min_segment === clip.options?.min_segment) {
+      updated.layout = layout;
+      updated.layout_key = key;
+      db.clips.update(updated);
+    }
+    return layout;
+  } finally {
+    activeFraming.delete(analysisId);
+  }
+}
+
 async function processRenderJob(renderId: string, jobId: string, workerSignal?: AbortSignal): Promise<void> {
   const r = db.renders.get(renderId);
   const job = db.jobs.get(jobId);
@@ -3472,21 +3565,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
   ensureDirs();
 
   try {
-    const opts = JSON.parse(r.options || "{}") as {
-      mode?: "fill" | "blur";
-      crop_x?: number;
-      captions?: boolean;
-      caption_style?: "yellow" | "white" | "violet";
-      caption_size?: "sm" | "md" | "lg" | "xl";
-      uppercase?: boolean;
-      show_title?: boolean;
-      title_position?: "top" | "center" | "bottom";
-      title_duration?: "always" | "start";
-      title_background?: "none" | "dark" | "accent";
-      show_credits?: boolean;
-      credits_text?: string;
-      max_seconds?: number | null;
-    };
+    const opts = JSON.parse(r.options || "{}") as ClipRenderOptions & { max_seconds?: number | null };
     const transcript = db.transcripts.get(clip.video_id) || {
       language: "und",
       duration: video.duration || 60,
@@ -3499,12 +3578,32 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
     const creditsText = showCredits
       ? resolveClipCreditsText(video, opts.credits_text ?? clip.options?.credits_text ?? video.options.credits_text)
       : "";
+    const warnings: string[] = [];
+    let layout: LayoutSegment[] | undefined;
+    const smartFraming = opts.smart_framing ?? clip.options?.smart_framing ?? video.options.smart_framing ?? "off";
+    const maxSeconds = typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null;
+    if (smartFraming === "auto" && opts.mode == null && opts.crop_x == null &&
+        (!maxSeconds || clip.end - clip.start <= maxSeconds)) {
+      const faceMinHeight = opts.face_min_height ?? clip.options?.face_min_height ?? video.options.face_min_height ?? DEFAULT_FACE_MIN_HEIGHT;
+      const minSegment = opts.min_segment ?? clip.options?.min_segment ?? video.options.min_segment ?? DEFAULT_MIN_SEGMENT;
+      try {
+        layout = await getOrAnalyzeLayout(clip, video.path, faceMinHeight, minSegment, job, workerSignal);
+      } catch (error) {
+        if (workerSignal?.aborted) throw error;
+        const detail = error as Error & { stderr?: string; code?: string };
+        const reason = detail.code === "ENOENT" ? "Python indisponível" : lastLine(detail.stderr || "") || detail.message.split("\n")[0];
+        warnings.push(`smart_framing indisponível: ${reason}`);
+      }
+      if (job.message !== "rendering") setJob(job, 15, "rendering");
+    }
+    r.warnings = warnings;
     const info = await renderClip({
       videoPath: video.path,
       transcript,
       start: clip.start,
       end: clip.end,
       outPath: out,
+      layout,
       mode: opts.mode ?? clip.options?.mode ?? video.options.mode ?? "fill",
       cropX: Number(opts.crop_x ?? clip.options?.crop_x ?? 0.5),
       captions: opts.captions ?? clip.options?.captions ?? video.options.captions ?? true,
@@ -3518,7 +3617,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       titleBackground: opts.title_background ?? clip.options?.title_background ?? video.options.title_background ?? "none",
       showCredits,
       creditsText,
-      maxSeconds: typeof opts.max_seconds === "number" && opts.max_seconds > 0 ? opts.max_seconds : null,
+      maxSeconds,
       signal: workerSignal,
       onProgress: (pct) => {
         const mapped = 15 + Math.round(pct * 0.8);

@@ -14,6 +14,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
  && /opt/venv/bin/pip install --no-cache-dir faster-whisper "yt-dlp[default]" bgutil-ytdlp-pot-provider
+ARG CUTSO_INSTALL_OPENCV=0
+RUN if [ "${CUTSO_INSTALL_OPENCV}" = "1" ]; then \
+      /opt/venv/bin/pip install --no-cache-dir 'opencv-python-headless>=4.8,<5'; \
+    fi
 ENV PATH="/opt/venv/bin:${PATH}"
 
 # Bundle the model for offline transcription.

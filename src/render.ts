@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { lastLine } from "./log.js";
-import type { Transcript, TranscriptWord } from "./store.js";
+import type { LayoutSegment, Transcript, TranscriptWord } from "./store.js";
 
 const W = 1080;
 const H = 1920;
@@ -444,6 +444,41 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   return header + lines.join("\n") + "\n";
 }
 
+function framingFilter(
+  input: string, output: string, mode: "fill" | "blur", cropX: number, suffix: string, automatic = false
+): string {
+  if (mode === "blur") {
+    const foreground = automatic
+      ? `scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2`
+      : `scale=${W}:-2`;
+    return `${input}split[${output}a][${output}b];[${output}a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=${W}:${H}:flags=bilinear[${output}bg];[${output}b]${foreground}[${output}fg];[${output}bg][${output}fg]overlay=(W-w)/2:(H-h)/2${suffix}[${output}]`;
+  }
+  if (automatic) {
+    return `${input}crop='min(iw,ih*9/16)':'min(ih,iw*16/9)':(iw-ow)*${cropX}:(ih-oh)/2,scale=${W}:${H}${suffix}[${output}]`;
+  }
+  return `${input}scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-${W})*${cropX}:(ih-${H})/2${suffix}[${output}]`;
+}
+
+function layoutFilter(layout: LayoutSegment[], subFilter: string): string {
+  const fps = 30;
+  const segments = layout.map((segment) => ({
+    ...segment,
+    startFrame: Math.ceil(segment.from * fps),
+    endFrame: Math.ceil(segment.to * fps),
+  })).filter((segment) => segment.endFrame > segment.startFrame);
+  const inputs = segments.map((_, index) => `[source${index}]`).join("");
+  const branches = segments.map((segment, index) => {
+    const cropX = segment.mode === "fill" ? segment.crop_x : 0.5;
+    const trim = `[source${index}]trim=start_frame=${segment.startFrame}:end_frame=${segment.endFrame},setpts=PTS-STARTPTS[part${index}]`;
+    return trim + ";" + framingFilter(
+      `[part${index}]`, `framed${index}`, segment.mode, cropX, ",setsar=1,format=yuv420p", true
+    );
+  });
+  const outputs = segments.map((_, index) => `[framed${index}]`).join("");
+  // A common frame grid keeps the concat timestamp aligned with the uncut audio.
+  return `[0:v]fps=${fps}:start_time=0,split=${segments.length}${inputs};${branches.join(";")};${outputs}concat=n=${segments.length}:v=1:a=0,settb=1/${fps},setpts=N${subFilter}[v]`;
+}
+
 export async function renderClip(params: {
   videoPath: string;
   transcript: Transcript;
@@ -452,6 +487,7 @@ export async function renderClip(params: {
   outPath: string;
   mode?: "fill" | "blur";
   cropX?: number;
+  layout?: LayoutSegment[];
   captions?: boolean;
   captionStyle?: "yellow" | "white" | "violet";
   captionSize?: "sm" | "md" | "lg" | "xl";
@@ -519,10 +555,13 @@ export async function renderClip(params: {
     throw new Error("original video is not available on the server; import the video again");
   }
 
-  const vf =
-    mode === "blur"
-      ? `[0:v]split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=${W}:${H}:flags=bilinear[bg];[b]scale=${W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2${subFilter},format=yuv420p[v]`
-      : `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H}:(iw-${W})*${cx}:(ih-${H})/2${subFilter},format=yuv420p[v]`;
+  const layout = params.layout;
+  const single = layout?.[0];
+  const vf = layout && layout.length > 1
+    ? layoutFilter(layout, subFilter)
+    : framingFilter("[0:v]", "v", single?.mode ?? mode,
+        single?.mode === "fill" ? single.crop_x : cx,
+        `${single ? ",setsar=1" : ""}${subFilter},format=yuv420p`, Boolean(single));
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -547,6 +586,7 @@ export async function renderClip(params: {
           dur.toFixed(3),
           "-i",
           params.videoPath,
+          ...(layout && layout.length > 1 ? ["-filter_complex_threads", "2"] : []),
           "-filter_complex",
           vf,
           "-map",

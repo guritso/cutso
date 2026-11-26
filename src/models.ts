@@ -19,7 +19,17 @@ export interface SiteSettings {
   server_cookies?: ServerCookieMeta | null;
 }
 
-export interface AnalysisOptions {
+export interface SmartFramingOptions {
+  smart_framing?: "off" | "auto";
+  face_min_height?: number;
+  min_segment?: number;
+}
+
+export type LayoutSegment =
+  | { from: number; to: number; mode: "fill"; crop_x: number }
+  | { from: number; to: number; mode: "blur" };
+
+export interface AnalysisOptions extends SmartFramingOptions {
   trim_start?: number;
   trim_end?: number;
   focus?: string;
@@ -78,7 +88,7 @@ export interface Video {
   created_at: number;
 }
 
-export interface ClipRenderOptions {
+export interface ClipRenderOptions extends SmartFramingOptions {
   mode?: "fill" | "blur";
   crop_x?: number;
   captions?: boolean;
@@ -104,12 +114,16 @@ export interface Clip {
   score: number;
   reason: string;
   options?: ClipRenderOptions;
+  smart_framing?: SmartFramingOptions["smart_framing"];
+  layout?: LayoutSegment[] | null;
+  layout_key?: string;
   created_at: number;
 }
 
 export interface Render {
   id: string;
   clip_id: string;
+  warnings?: string[];
   job_id?: string | null;
   path: string | null;
   options: string;

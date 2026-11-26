@@ -24,8 +24,8 @@ services:
     volumes:
       - cutso-data:/data
     # Web UI, REST API, and Streamable HTTP MCP endpoint (/mcp) all listen on port 3000
-    expose:
-      - "3000"
+    ports:
+      - "3000:3000"
 
 volumes:
   cutso-data:

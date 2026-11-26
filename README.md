@@ -30,6 +30,29 @@ The server listens on `http://localhost:3000` (and `/mcp` on the same port). The
 
 Rough speed on CPU with the `small` model: a few times faster than real time on a modern multi-core machine, slower on small VPSs. Use `CUTSO_WHISPER_MODEL=base` (faster) or `medium` (more accurate) to trade speed for quality. Only one transcription runs at a time.
 
+## Smart framing
+
+Set `smart_framing: "auto"` on `add_video_url` to set the video default, on
+`update_clip` to override it for one clip, or on `render_clip` to override it for
+one render. The default is `"off"`. An explicit `mode` or `crop_x` on the render
+request takes precedence. All three tools accept `face_min_height` (default
+`0.1`, a fraction of the frame height) and `min_segment` (default `2` seconds).
+
+Install `opencv-python-headless>=4.8,<5` in the Python environment used by Cutso
+(`CUTSO_PYTHON` defaults to `python3`). For Docker builds use
+`--build-arg CUTSO_INSTALL_OPENCV=1`. To use YuNet, set `CUTSO_YUNET_MODEL` to a
+local path to the [YuNet ONNX file from OpenCV Zoo](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx)
+(mount it inside the container for Docker).
+OpenCV's bundled Haar cascade is the fallback. The render job analyzes only
+the clip, offline, on the CPU. If analysis is unavailable, the render uses the
+manual settings and returns a warning in `get_render_status` and the render
+details in `get_job_status`.
+
+The computed `layout` uses seconds relative to the clip start and is returned
+by `list_clips`, `update_clip`, and `get_video_config_and_transcript`. A render
+with multiple layout segments uses a 30 fps video grid for the cuts and maps
+the original audio interval as a single stream.
+
 ## Deploy with Docker / Dokploy
 
 1. Point Dokploy Compose (or a Docker app) to this repository (`Dockerfile` / `docker-compose.yml`).
