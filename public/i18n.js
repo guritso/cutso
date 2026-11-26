@@ -605,6 +605,18 @@
 
   // ---- Portuguese dictionary (translates EN backend strings & OAuth view -> PT-BR) ----
   var PT = {
+    "Subtitle language": "Idioma da legenda",
+    "Keep the original language": "Manter o idioma original",
+    "Portuguese": "Português",
+    "English": "Inglês",
+    "Spanish": "Espanhol",
+    "French": "Francês",
+    "German": "Alemão",
+    "Italian": "Italiano",
+    "Japanese": "Japonês",
+    "Waiting for the MCP client to translate the subtitles.": "Aguardando a tradução das legendas pelo cliente MCP.",
+    "No AI provider is configured. The original subtitles were kept.": "Nenhum provedor de IA configurado. As legendas originais foram mantidas.",
+    "The translation API failed. The original subtitles were kept.": "Falha na API de tradução. As legendas originais foram mantidas.",
     "OpenAI-compatible (Groq, DeepSeek, etc.)": "Compatível OpenAI (Groq, DeepSeek, etc.)",
     "Authorize MCP client": "Autorizar cliente MCP",
     "Signed in as": "Conectado como",
@@ -770,6 +782,18 @@
 
   // ---- Spanish dictionary (translates both PT UI strings and EN backend strings -> ES) ----
   var ES = {
+    "Subtitle language": "Idioma de los subtítulos",
+    "Keep the original language": "Mantener el idioma original",
+    "Portuguese": "Portugués",
+    "English": "Inglés",
+    "Spanish": "Español",
+    "French": "Francés",
+    "German": "Alemán",
+    "Italian": "Italiano",
+    "Japanese": "Japonés",
+    "Waiting for the MCP client to translate the subtitles.": "Esperando a que el cliente MCP traduzca los subtítulos.",
+    "No AI provider is configured. The original subtitles were kept.": "No hay ningún proveedor de IA configurado. Se conservaron los subtítulos originales.",
+    "The translation API failed. The original subtitles were kept.": "Falló la API de traducción. Se conservaron los subtítulos originales.",
     "Cortes": "Clips",
     "Cortar vídeo": "Cortar video",
     "Editor": "Editor",

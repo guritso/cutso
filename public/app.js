@@ -76,6 +76,7 @@ function saveConfigurePrefs(st) {
         maxClips: st.maxClips,
         mode: st.mode,
         framingMode: st.smartFraming === "auto" ? "auto" : st.mode,
+        captionLanguage: st.captionLanguage,
         captionStyle: st.captionStyle,
         captionSize: st.captionSize,
         captions: st.captions,
@@ -834,6 +835,7 @@ function viewConfigure() {
     mode: savedPrefs?.framingMode === "blur" ||
       (savedPrefs?.framingMode !== "fill" && savedPrefs?.mode === "blur") ? "blur" : "fill",
     smartFraming: ["fill", "blur"].includes(savedPrefs?.framingMode) ? "off" : "auto",
+    captionLanguage: savedPrefs?.captionLanguage || "",
     captionStyle: ["yellow", "white", "violet"].includes(savedPrefs?.captionStyle)
       ? savedPrefs.captionStyle
       : "yellow",
@@ -1019,6 +1021,10 @@ function viewConfigure() {
                 </label>
               </div>
             </div>
+            <label class="field-label" for="cfgCaptionLanguage">Subtitle language</label>
+            <select class="field" id="cfgCaptionLanguage">
+              ${Object.entries({"":"Keep the original language",pt:"Portuguese",en:"English",es:"Spanish",fr:"French",de:"German",it:"Italian",ja:"Japanese"}).map(([code,label]) => `<option value="${code}" ${state.captionLanguage === code ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
             <div class="style-grid">
               ${STYLES.map(
                 (st) => `
@@ -1224,6 +1230,10 @@ function viewConfigure() {
       if (framingMode !== "auto") state.mode = framingMode;
       saveConfigurePrefs(state);
     };
+    $("#cfgCaptionLanguage").onchange = (e) => {
+      state.captionLanguage = e.target.value;
+      saveConfigurePrefs(state);
+    };
     $("#cfgCapSize").onchange = (e) => {
       state.captionSize = e.target.value;
       saveConfigurePrefs(state);
@@ -1304,6 +1314,7 @@ function viewConfigure() {
         mode: state.mode,
         smart_framing: state.smartFraming,
         captions: state.captions,
+        caption_language: state.captionLanguage,
         caption_style: state.captionStyle,
         caption_size: state.captionSize,
         uppercase: state.uppercase,

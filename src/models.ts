@@ -30,6 +30,8 @@ export type LayoutSegment =
   | { from: number; to: number; mode: "blur" };
 
 export interface AnalysisOptions extends SmartFramingOptions {
+  caption_language?: string;
+  caption_translation_mcp?: boolean;
   trim_start?: number;
   trim_end?: number;
   focus?: string;
@@ -202,7 +204,7 @@ export interface Transcript {
   language: string;
   duration: number;
   /** Audio and Gemini are legacy transcript sources. */
-  source?: "whisper" | "youtube" | "manual" | "none" | "gemini" | "audio";
+  source?: "embedded" | "whisper" | "youtube" | "manual" | "none" | "gemini" | "audio";
   segments: TranscriptSegment[];
 }
 

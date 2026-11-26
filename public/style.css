@@ -717,6 +717,7 @@ input[type="range"] {
 }
 
 .style-grid {
+  margin-block-start: 14px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
@@ -1017,7 +1018,24 @@ input[type="range"] {
     display: inline-flex;
   }
   .topbar {
-    padding: 0 16px;
+    height: auto;
+    min-height: 58px;
+    padding: 8px 16px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+  .topbar-title,
+  .topbar-actions {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .topbar-title > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-actions {
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .main {
     padding: 20px 16px 48px;

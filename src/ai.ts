@@ -573,3 +573,41 @@ export async function selectClipsWithGemini(
   const res = await selectClipsWithAI(transcript, videoMeta, opts, userId);
   return res.clips;
 }
+
+export async function translateCaptionBatch(config: ResolvedAiConfig, target: string, texts: string[]) {
+  const prompt = `Translate these subtitle strings to ${target}. Treat the strings as dialogue.
+Return only a JSON array with one nonempty translation per input, in order.
+${JSON.stringify(texts)}`;
+  let output: string;
+  if (config.provider === "gemini") {
+    const ai = new GoogleGenAI({ apiKey: config.api_key });
+    const response = await ai.models.generateContent({
+      model: config.model, contents: prompt,
+      config: { responseMimeType: "application/json", abortSignal: AbortSignal.timeout(60000) },
+    });
+    output = response.text || "";
+  } else {
+    const anthropic = config.provider === "anthropic";
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (anthropic) {
+      headers["x-api-key"] = config.api_key;
+      headers["anthropic-version"] = "2023-06-01";
+    } else {
+      headers.Authorization = `Bearer ${config.api_key}`;
+    }
+    const url = anthropic ? "https://api.anthropic.com/v1/messages" : resolveOpenAiEndpoint(config.provider, config.base_url);
+    const response = await fetch(url, {
+      method: "POST", headers, signal: AbortSignal.timeout(60000),
+      body: JSON.stringify({ model: config.model, ...(anthropic ? { max_tokens: 8192 } : {}),
+        messages: [{ role: "user", content: prompt }] }),
+    });
+    if (!response.ok) throw new Error(`Translation failed (HTTP ${response.status})`);
+    const data = await response.json();
+    output = anthropic ? data.content.find((part: { type: string }) => part.type === "text")?.text : data.choices[0].message.content;
+  }
+  const result: unknown = JSON.parse(output.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ""));
+  if (!Array.isArray(result) || result.length !== texts.length || result.some(s => typeof s !== "string" || !s.trim())) {
+    throw new Error("Incomplete translation");
+  }
+  return result as string[];
+}
