@@ -1,13 +1,14 @@
 import { matchesCaptionLanguage, pendingCaptionWarning, translatedTranscript } from "./captionLanguage.js";
 import { translateCaptionBatch } from "./ai.js";
 import { onCommit } from "./database.js";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
 import { isAiConfigured, resolveAiConfig, selectClipsWithAI, truncateClean } from "./ai.js";
-import { publicRenderUrl } from "./auth.js";
+import { getSecret, isAdmin, publicRenderUrl } from "./auth.js";
 import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { checkPotProvider, getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
 import { lastLine, log } from "./log.js";
@@ -353,6 +354,8 @@ export interface MediaProbe {
   duration_detected: boolean;
   resolution: string | null;
   thumbnail_url: string | null;
+  thumbnail_proxy_url?: string | null;
+  is_live?: boolean;
 }
 
 function decodeXmlEntities(str: string): string {
@@ -562,7 +565,15 @@ async function hasYtDlp(): Promise<boolean> {
 
 function buildYtDlpBaseArgs(
   userId?: number,
-  opts: { quiet?: boolean; useCookies?: boolean; extractorArgs?: string; potUrl?: string; ipv4?: boolean; verbose?: boolean } = {}
+  opts: {
+    quiet?: boolean;
+    useCookies?: boolean;
+    extractorArgs?: string;
+    potUrl?: string;
+    ipv4?: boolean;
+    verbose?: boolean;
+    impersonate?: string;
+  } = {}
 ): string[] {
   const args = [
     "--no-playlist",
@@ -574,6 +585,9 @@ function buildYtDlpBaseArgs(
   if (opts.quiet) args.push("--no-warnings");
   if (opts.verbose && !opts.quiet) args.push("-v");
   if (opts.ipv4) args.push("-4");
+  if (opts.impersonate) {
+    args.push("--impersonate", opts.impersonate);
+  }
   if (opts.potUrl) {
     args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${opts.potUrl}`);
   }
@@ -587,24 +601,265 @@ function buildYtDlpBaseArgs(
   return args;
 }
 
-async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe | null> {
-  if (!(await hasYtDlp())) return null;
+export class UnsupportedVideoUrlError extends Error {
+  status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedVideoUrlError";
+  }
+}
+
+const NON_VIDEO_EXT_RE =
+  /\.(?:jpe?g|png|gif|webp|svg|ico|bmp|pdf|zip|rar|7z|tar|gz|txt|csv|json|xml|css|js|mjs|woff2?|ttf|eot|exe|dmg|apk|ipa)$/i;
+
+const PORTAL_ROOT_HOSTS_RE =
+  /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|reddit\.com|vimeo\.com|dailymotion\.com|rumble\.com|github\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|yahoo\.com)$/i;
+
+const SEARCH_ENGINE_HOSTS_RE = /^(?:www\.)?(?:google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i;
+
+export function assertValidVideoCandidateUrl(rawUrl: string): URL {
+  const parsed = assertSafeExternalUrl(rawUrl);
+  const host = parsed.hostname.toLowerCase();
+  if (NON_VIDEO_EXT_RE.test(parsed.pathname)) {
+    throw new UnsupportedVideoUrlError("Unsupported URL or no video found at this link.");
+  }
+  if (SEARCH_ENGINE_HOSTS_RE.test(host)) {
+    throw new UnsupportedVideoUrlError("Unsupported URL or no video found at this link.");
+  }
+  if (
+    parsed.pathname === "/" &&
+    !parsed.search &&
+    !parsed.hash &&
+    PORTAL_ROOT_HOSTS_RE.test(host)
+  ) {
+    throw new UnsupportedVideoUrlError("Paste the direct link to a video, livestream, or media file.");
+  }
+  return parsed;
+}
+
+function pickBestThumbnail(
+  thumbs?: Array<{ url?: string; width?: number; height?: number; preference?: number }>
+): string | null {
+  if (!Array.isArray(thumbs) || thumbs.length === 0) return null;
+  const valid = thumbs.filter((t) => typeof t?.url === "string" && /^https?:\/\//i.test(t.url));
+  if (!valid.length) return null;
+  valid.sort((a, b) => {
+    const scoreA = (a.preference ?? 0) * 10000 + (a.width ?? 0) * (a.height ?? 0);
+    const scoreB = (b.preference ?? 0) * 10000 + (b.width ?? 0) * (b.height ?? 0);
+    return scoreB - scoreA;
+  });
+  return valid[0].url || null;
+}
+
+function signThumbnailProxyToken(imageUrl: string, refererUrl?: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      u: imageUrl,
+      r: refererUrl || "",
+      exp: Date.now() + 3600_000,
+    })
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", getSecret()).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifyThumbnailProxyToken(token: string): { url: string; referer: string } | null {
+  try {
+    const [payloadB64, sigB64] = String(token || "").split(".");
+    if (!payloadB64 || !sigB64) return null;
+    const expected = crypto.createHmac("sha256", getSecret()).update(payloadB64).digest();
+    const actual = Buffer.from(sigB64, "base64url");
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      return null;
+    }
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as {
+      u?: string;
+      r?: string;
+      exp?: number;
+    };
+    if (!parsed.u || typeof parsed.exp !== "number" || parsed.exp < Date.now()) {
+      return null;
+    }
+    assertSafeExternalUrl(parsed.u);
+    let referer = "";
+    if (parsed.r) {
+      try {
+        referer = assertSafeExternalUrl(parsed.r).origin + "/";
+      } catch {
+        referer = "";
+      }
+    }
+    return { url: parsed.u, referer };
+  } catch {
+    return null;
+  }
+}
+
+export function getThumbnailProxyUrl(imageUrl: string | null | undefined, sourceUrl?: string | null): string | null {
+  if (!imageUrl) return null;
+  try {
+    assertSafeExternalUrl(imageUrl);
+    return `/api/videos/thumb-proxy?t=${encodeURIComponent(signThumbnailProxyToken(imageUrl, sourceUrl || undefined))}`;
+  } catch {
+    return null;
+  }
+}
+
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+async function fetchKickThumbnail(rawUrl: string): Promise<{ thumbnail_url: string | null; title?: string; author?: string; is_live?: boolean }> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!/(?:^|\.)kick\.com$/i.test(parsed.hostname)) return { thumbnail_url: null };
+    const headers: Record<string, string> = {
+      "User-Agent": BROWSER_UA,
+      Accept: "application/json, text/html;q=0.9, */*;q=0.8",
+      Referer: "https://kick.com/",
+      Origin: "https://kick.com",
+    };
+
+    const vodMatch = parsed.pathname.match(/\/videos\/([0-9a-f-]{8,})/i) || parsed.pathname.match(/^\/video\/([0-9a-f-]{8,})/i);
+    if (vodMatch) {
+      const r = await fetch(`https://kick.com/api/v1/video/${encodeURIComponent(vodMatch[1])}`, {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      }).catch(() => null);
+      if (r?.ok) {
+        const data = (await r.json()) as {
+          thumbnail?: string | { src?: string; url?: string };
+          livestream?: { session_title?: string; thumbnail?: { src?: string; url?: string }; channel?: { slug?: string; user?: { username?: string } } };
+        };
+        const thumb =
+          (typeof data.thumbnail === "string" ? data.thumbnail : data.thumbnail?.src || data.thumbnail?.url) ||
+          data.livestream?.thumbnail?.src ||
+          data.livestream?.thumbnail?.url ||
+          null;
+        if (thumb) {
+          return {
+            thumbnail_url: thumb,
+            title: data.livestream?.session_title,
+            author: data.livestream?.channel?.user?.username || data.livestream?.channel?.slug,
+          };
+        }
+      }
+    }
+
+    const clipMatch = parsed.pathname.match(/\/clips\/([A-Za-z0-9_-]+)/i);
+    const clipId = clipMatch?.[1] || parsed.searchParams.get("clip");
+    if (clipId) {
+      const r = await fetch(`https://kick.com/api/v2/clips/${encodeURIComponent(clipId)}`, {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      }).catch(() => null);
+      if (r?.ok) {
+        const data = (await r.json()) as {
+          clip?: { thumbnail_url?: string; title?: string; channel?: { username?: string; slug?: string } };
+          thumbnail_url?: string;
+        };
+        const thumb = data.clip?.thumbnail_url || data.thumbnail_url || null;
+        if (thumb) {
+          return {
+            thumbnail_url: thumb,
+            title: data.clip?.title,
+            author: data.clip?.channel?.username || data.clip?.channel?.slug,
+          };
+        }
+      }
+    }
+
+    const chanMatch = parsed.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/);
+    if (chanMatch && !["categories", "browse", "following", "transactions"].includes(chanMatch[1].toLowerCase())) {
+      const r = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(chanMatch[1])}`, {
+        headers,
+        signal: AbortSignal.timeout(6000),
+      }).catch(() => null);
+      if (r?.ok) {
+        const data = (await r.json()) as {
+          slug?: string;
+          user?: { username?: string; profile_pic?: string };
+          banner_image?: { url?: string };
+          livestream?: { session_title?: string; is_live?: boolean; thumbnail?: { url?: string; src?: string } };
+          previous_livestreams?: Array<{ thumbnail?: { src?: string; url?: string } }>;
+        };
+        const thumb =
+          data.livestream?.thumbnail?.url ||
+          data.livestream?.thumbnail?.src ||
+          data.previous_livestreams?.[0]?.thumbnail?.src ||
+          data.previous_livestreams?.[0]?.thumbnail?.url ||
+          data.banner_image?.url ||
+          data.user?.profile_pic ||
+          null;
+        if (thumb) {
+          return {
+            thumbnail_url: thumb,
+            title: data.livestream?.session_title,
+            author: data.user?.username || data.slug,
+            is_live: Boolean(data.livestream?.is_live),
+          };
+        }
+      }
+    }
+
+    const pageRes = await fetch(rawUrl, {
+      headers: { ...headers, Accept: "text/html,application/xhtml+xml" },
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+    if (pageRes?.ok) {
+      const html = await pageRes.text();
+      const og =
+        html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+        html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
+      if (og?.[1] && /^https?:\/\//i.test(og[1])) {
+        return { thumbnail_url: og[1] };
+      }
+    }
+  } catch {
+    // ignore Kick thumbnail fallback error
+  }
+  return { thumbnail_url: null };
+}
+
+interface YtDlpProbeResult {
+  probe: MediaProbe | null;
+  error?: string;
+  notSupported?: boolean;
+}
+
+async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeResult> {
+  if (!(await hasYtDlp())) {
+    return { probe: null, error: "yt-dlp is not installed on the server" };
+  }
   assertSafeExternalUrl(url);
   const pot = await checkPotProvider();
   const potUrl = pot.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
   const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
-  const attempts: Array<{ useCookies: boolean; potUrl?: string; ipv4?: boolean; extractorArgs?: string }> = potUrl
-    ? [
-        { useCookies: false, potUrl },
-        ...(isYouTube
-          ? [{ useCookies: false, potUrl, ipv4: true, extractorArgs: "youtube:player_client=mweb,tv_simply,web_safari" }]
-          : []),
-        ...(hasCookies ? [{ useCookies: true, potUrl, ipv4: true }] : []),
-      ]
-    : [{ useCookies: true }];
 
-  for (const att of attempts) {
+  const attempts: Array<{
+    useCookies: boolean;
+    potUrl?: string;
+    ipv4?: boolean;
+    extractorArgs?: string;
+    impersonate?: string;
+  }> = isYouTube
+    ? potUrl
+      ? [
+          { useCookies: false, potUrl },
+          { useCookies: false, potUrl, ipv4: true, extractorArgs: "youtube:player_client=mweb,tv_simply,web_safari" },
+          ...(hasCookies ? [{ useCookies: true, potUrl, ipv4: true }] : []),
+        ]
+      : [{ useCookies: true }]
+    : [
+        { useCookies: false },
+        ...(hasCookies ? [{ useCookies: true }] : []),
+        { useCookies: false, impersonate: "chrome" },
+        ...(hasCookies ? [{ useCookies: true, impersonate: "chrome" }] : []),
+      ];
+
+  let lastErr = "";
+  for (let i = 0; i < attempts.length; i++) {
+    const att = attempts[i];
     try {
       const args = [
         "--dump-single-json",
@@ -615,7 +870,9 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
           potUrl: att.potUrl,
           ipv4: att.ipv4,
           extractorArgs: att.extractorArgs,
+          impersonate: att.impersonate,
         }),
+        "--",
         url,
       ];
       const { stdout } = await execFileAsync("yt-dlp", args, {
@@ -623,32 +880,217 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
         maxBuffer: 10 * 1024 * 1024,
       });
       const info = JSON.parse(stdout) as {
+        _type?: string;
         title?: string;
         uploader?: string;
         channel?: string;
         duration?: number;
         height?: number;
         thumbnail?: string;
+        thumbnails?: Array<{ url?: string; width?: number; height?: number; preference?: number }>;
+        is_live?: boolean;
+        url?: string;
+        manifest_url?: string;
+        formats?: unknown[];
+        entries?: unknown[];
       };
+
+      const hasPlayableMedia =
+        Boolean(info.url) ||
+        Boolean(info.manifest_url) ||
+        (Array.isArray(info.formats) && info.formats.length > 0);
+      if (info._type === "playlist" && !hasPlayableMedia) {
+        return {
+          probe: null,
+          error: "Paste the direct link to a video or livestream, not a channel or playlist.",
+          notSupported: true,
+        };
+      }
+
       const duration = Number(info.duration || 0);
+      const thumb = info.thumbnail || pickBestThumbnail(info.thumbnails);
       return {
-        title: info.title || url,
-        author: info.uploader || info.channel || "External link",
-        duration: duration > 0 ? Math.round(duration) : 0,
-        duration_detected: duration > 0,
-        resolution: info.height ? `${info.height}p` : null,
-        thumbnail_url: info.thumbnail || null,
+        probe: {
+          title: info.title || url,
+          author: info.uploader || info.channel || "External link",
+          duration: duration > 0 ? Math.round(duration) : 0,
+          duration_detected: duration > 0,
+          resolution: info.height ? `${info.height}p` : null,
+          thumbnail_url: thumb,
+          is_live: Boolean(info.is_live),
+        },
       };
     } catch (err) {
-      log.warn("yt-dlp", "failed to read metadata", lastLine((err as { stderr?: string }).stderr || "") || err);
+      const stderr = (err as { stderr?: string }).stderr || "";
+      lastErr = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
+      log.warn("yt-dlp", "failed to read metadata", lastErr || err);
+
+      // Don't burn attempts retrying clearly unsupported/missing URLs unless it's a 403/bot/auth challenge.
+      const retryable =
+        /HTTP Error 403|Forbidden|Cloudflare|impersonat|Sign in to confirm|not a bot|player response|cookies|login required|authentication/i.test(
+          stderr + "\n" + lastErr
+        );
+      if (!retryable) break;
     }
   }
-  return null;
+
+  const notSupported =
+    /Unsupported URL|Unable to extract|No video formats found|HTTP Error 404|Video unavailable|is offline|not currently live|currently offline|does not exist|Private video/i.test(
+      lastErr
+    );
+  return {
+    probe: null,
+    error: lastErr ? translateDownloadError(lastErr) : undefined,
+    notSupported,
+  };
+}
+
+async function fetchWithSafeRedirects(
+  initialUrl: string,
+  init: RequestInit,
+  maxRedirects = 3
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    assertSafeExternalUrl(currentUrl);
+    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) return res;
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error("too many redirects");
+}
+
+async function probeDirectMediaUrl(url: string): Promise<MediaProbe | null> {
+  const parsed = assertSafeExternalUrl(url);
+  const isDirectExt = /\.(mp4|mov|webm|mkv|m4v|m3u8|mpd)(\?|$)/i.test(url);
+
+  let contentType = "";
+  let headOk = false;
+  try {
+    const head = await fetchWithSafeRedirects(url, {
+      method: "HEAD",
+      headers: { "User-Agent": BROWSER_UA },
+      signal: AbortSignal.timeout(5000),
+    });
+    headOk = head.ok;
+    contentType = (head.headers.get("content-type") || "").toLowerCase();
+  } catch {
+    // Some CDNs block HEAD; fall through if extension matches direct media
+  }
+
+  const isMediaContentType =
+    contentType.startsWith("video/") ||
+    contentType.startsWith("audio/") ||
+    contentType.includes("mpegurl") ||
+    contentType.includes("dash+xml") ||
+    (isDirectExt && contentType.includes("octet-stream"));
+
+  if (!isMediaContentType && !(isDirectExt && (headOk || !contentType))) {
+    return null;
+  }
+
+  let duration = 0;
+  let duration_detected = false;
+  let resolution: string | null = null;
+  try {
+    const { stdout } = await execFileAsync(
+      "ffprobe",
+      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", url],
+      { timeout: 10000 }
+    );
+    const ff = JSON.parse(stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{ codec_type?: string; height?: number }>;
+    };
+    const streams = ff?.streams || [];
+    if (streams.length > 0) {
+      const dur = Number(ff?.format?.duration || 0);
+      if (Number.isFinite(dur) && dur > 0) {
+        duration = Math.round(dur);
+        duration_detected = true;
+      }
+      const vs = streams.find((s) => s.codec_type === "video");
+      if (vs?.height) resolution = `${vs.height}p`;
+    }
+  } catch {
+    if (!headOk || !isMediaContentType) {
+      return null;
+    }
+  }
+
+  if (!duration_detected && !headOk) {
+    return null;
+  }
+
+  return {
+    title: parsed.hostname + parsed.pathname,
+    author: "External link",
+    duration: duration > 0 ? duration : 180,
+    duration_detected,
+    resolution,
+    thumbnail_url: null,
+  };
+}
+
+const verifiedProbeCache = new Map<string, { probe: MediaProbe; expiresAt: number }>();
+
+function cacheProbe(userId: number | undefined, url: string, probe: MediaProbe): MediaProbe {
+  const key = `${userId ?? 0}:${url}`;
+  verifiedProbeCache.set(key, { probe, expiresAt: Date.now() + 10 * 60_000 });
+  if (verifiedProbeCache.size > 300) {
+    const firstKey = verifiedProbeCache.keys().next().value;
+    if (firstKey) verifiedProbeCache.delete(firstKey);
+  }
+  return probe;
+}
+
+function finalizeProbeResult(url: string, probe: MediaProbe, userId?: number): MediaProbe {
+  const out: MediaProbe = {
+    ...probe,
+    duration: probe.duration > 0 ? probe.duration : 180,
+    thumbnail_proxy_url: probe.thumbnail_url ? getThumbnailProxyUrl(probe.thumbnail_url, url) : null,
+  };
+  return cacheProbe(userId, url, out);
+}
+
+export async function ensureSupportedVideoUrl(
+  url: string,
+  userId: number,
+  clientMeta?: Partial<MediaProbe>
+): Promise<MediaProbe> {
+  assertValidVideoCandidateUrl(url);
+  const cached = verifiedProbeCache.get(`${userId}:${url}`);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      ...cached.probe,
+      ...(clientMeta?.title ? { title: clientMeta.title } : {}),
+      ...(clientMeta?.author ? { author: clientMeta.author } : {}),
+      ...(typeof clientMeta?.duration === "number" && clientMeta.duration > 0
+        ? { duration: clientMeta.duration }
+        : {}),
+    };
+  }
+  return await probeUrlMetadata(url, userId);
 }
 
 export async function probeUrlMetadata(url: string, userId?: number): Promise<MediaProbe> {
-  const parsed = assertSafeExternalUrl(url);
+  const parsed = assertValidVideoCandidateUrl(url);
   const ytId = extractYouTubeId(url);
+  const isDirectVideoFile = /\.(mp4|mov|webm|mkv|m4v|m3u8|mpd)(\?|$)/i.test(url);
+
+  const direct = await probeDirectMediaUrl(url);
+  if (direct) {
+    return finalizeProbeResult(url, direct, userId);
+  }
+  if (isDirectVideoFile) {
+    throw new UnsupportedVideoUrlError("Could not load video from this URL.");
+  }
+
   let title = parsed.hostname + parsed.pathname;
   let author = "External link";
   let duration = 0;
@@ -657,30 +1099,46 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
     ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
     : null;
   let resolution: string | null = null;
+  let is_live = false;
 
-  const isDirectVideoFile = /\.(mp4|mov|webm|mkv)(\?|$)/i.test(url);
+  const ytDlpAvailable = await hasYtDlp();
+  let ytDlpRes: YtDlpProbeResult = { probe: null };
 
-  if (!isDirectVideoFile) {
-    const ytDlpMeta = await probeWithYtDlp(url, userId);
-    if (ytDlpMeta) {
-      if (ytDlpMeta.title) title = ytDlpMeta.title;
-      if (ytDlpMeta.author) author = ytDlpMeta.author;
-      if (ytDlpMeta.duration_detected && ytDlpMeta.duration > 0) {
-        duration = ytDlpMeta.duration;
+  if (ytDlpAvailable) {
+    ytDlpRes = await probeWithYtDlp(url, userId);
+    if (ytDlpRes.probe) {
+      title = ytDlpRes.probe.title || title;
+      author = ytDlpRes.probe.author || author;
+      if (ytDlpRes.probe.duration_detected && ytDlpRes.probe.duration > 0) {
+        duration = ytDlpRes.probe.duration;
         duration_detected = true;
       }
-      if (ytDlpMeta.resolution) resolution = ytDlpMeta.resolution;
-      if (ytDlpMeta.thumbnail_url) thumbnail_url = ytDlpMeta.thumbnail_url;
+      if (ytDlpRes.probe.resolution) resolution = ytDlpRes.probe.resolution;
+      if (ytDlpRes.probe.thumbnail_url) thumbnail_url = ytDlpRes.probe.thumbnail_url;
+      is_live = Boolean(ytDlpRes.probe.is_live);
+
+      if (!thumbnail_url && /(?:^|\.)kick\.com$/i.test(parsed.hostname)) {
+        const kickMeta = await fetchKickThumbnail(url);
+        if (kickMeta.thumbnail_url) thumbnail_url = kickMeta.thumbnail_url;
+      }
+
+      return finalizeProbeResult(
+        url,
+        { title, author, duration, duration_detected, resolution, thumbnail_url, is_live },
+        userId
+      );
     }
   }
 
-  if (ytId && !duration_detected) {
+  if (ytId) {
+    let oembedOk = false;
     try {
       const oe = await fetch(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
         { signal: AbortSignal.timeout(6000) }
       );
       if (oe.ok) {
+        oembedOk = true;
         const data = (await oe.json()) as {
           title?: string;
           author_name?: string;
@@ -725,24 +1183,26 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
         author = player.author;
       }
     }
-  } else if (isDirectVideoFile) {
-    try {
-      const info = await probeLocalMedia(url);
-      if (info.duration > 0) {
-        duration = Math.round(info.duration);
-        duration_detected = true;
-      }
-      if (info.resolution) resolution = info.resolution;
-    } catch {
-      // ignore direct ffprobe failure
+
+    if (ytDlpRes.notSupported && !oembedOk && !duration_detected) {
+      throw new UnsupportedVideoUrlError(ytDlpRes.error || "Video is unavailable or unsupported.");
     }
+    if (!oembedOk && !duration_detected && title === parsed.hostname + parsed.pathname) {
+      throw new UnsupportedVideoUrlError(ytDlpRes.error || "Video not found or unavailable.");
+    }
+
+    return finalizeProbeResult(
+      url,
+      { title, author, duration, duration_detected, resolution, thumbnail_url, is_live },
+      userId
+    );
   }
 
-  if (!duration_detected || duration <= 0) {
-    duration = 180;
-  }
-
-  return { title, author, duration, duration_detected, resolution, thumbnail_url };
+  throw new UnsupportedVideoUrlError(
+    ytDlpAvailable
+      ? ytDlpRes.error || "Unsupported URL or no video found at this link."
+      : "Unsupported URL or video downloader is unavailable on this server."
+  );
 }
 
 function extractJsonArrayAfterKey(text: string, key: string): unknown[] | null {
@@ -1050,6 +1510,10 @@ const jobTranscriptionTelemetry = new Map<
   string,
   { startedAt: number; audioFrac: number; duration: number; phase: "extracting" | "transcribing" }
 >();
+const jobDownloadTelemetry = new Map<
+  string,
+  { startedAt: number; frac: number; etaSec?: number }
+>();
 
 export function skipTranscription(videoId: string, userId: number): { skipped: boolean; status: string } {
   const video = db.videos.get(videoId);
@@ -1227,6 +1691,20 @@ export function estimateJobEtaSeconds(
   }
 
   const dur = Math.max(30, Number(mediaDurationSec || 180));
+  const dlTel = jobDownloadTelemetry.get(job.id);
+  if (dlTel && entityStatus === "downloading") {
+    const trEst = hasWhisperCached() ? Math.min(360, Math.max(12, Math.round(dur * 0.25))) : 8;
+    const postDlEst = trEst + 6;
+    const dlElapsed = Math.max(1, now() - dlTel.startedAt);
+    const dlRem =
+      typeof dlTel.etaSec === "number" && dlTel.etaSec > 0
+        ? dlTel.etaSec
+        : dlTel.frac >= 0.02
+          ? Math.round((dlElapsed * (1 - dlTel.frac)) / dlTel.frac)
+          : Math.min(45, Math.max(8, Math.round(dur * 0.08)));
+    return Math.max(2, Math.min(900, Math.round(dlRem + postDlEst)));
+  }
+
   const trTel = jobTranscriptionTelemetry.get(job.id);
   if (trTel) {
     const trElapsed = Math.max(0, now() - trTel.startedAt);
@@ -1256,7 +1734,146 @@ export function findRenderJob(renderId: string): Job | undefined {
   return findEntityJob("render", renderId);
 }
 
-export function getVideoProgressInfo(v: Video): {
+const INTERNAL_TOOL_PATTERN =
+  /(yt-dlp|faster-whisper|whisper|bgutil|ffprobe|ffmpeg|POT provider|ENOENT|EACCES|spawn |\/tmp\/|\/app\/|cookies_u\d+)/i;
+
+export function sanitizeMessageForUser(msg: string | null | undefined): string | null {
+  if (!msg) return null;
+  let s = String(msg).trim();
+  if (!s) return null;
+  s = s.replace(/\s*\(Whisper\)/gi, "");
+  if (/^selecting clips with .+$/i.test(s)) return "selecting best clips";
+  if (/^fetching YouTube captions$/i.test(s)) return "fetching captions";
+  if (/^YouTube captions loaded$/i.test(s)) return "captions loaded";
+  if (/^resuming download after server restart$/i.test(s)) return "resuming download";
+  if (/^resuming transcription after server restart$/i.test(s)) return "resuming transcription";
+  if (/^resuming clip selection after server restart$/i.test(s)) return "resuming clip selection";
+  if (/^paused for server update; will resume on startup$/i.test(s)) return "queued";
+  if (INTERNAL_TOOL_PATTERN.test(s)) return "processing";
+  return s;
+}
+
+export function sanitizeErrorForUser(err: string | null | undefined): string | null {
+  if (!err) return null;
+  const s = String(err).trim();
+  if (!s) return null;
+  if (/^Could not download video:/i.test(s)) return "Could not download video.";
+  if (/^local transcription failed:/i.test(s)) return "Audio transcription failed.";
+  if (/^ffmpeg failed:/i.test(s)) return "Video processing failed.";
+  if (/^failed to extract audio:/i.test(s)) return "Audio extraction failed.";
+  if (INTERNAL_TOOL_PATTERN.test(s)) return "Processing failed on server.";
+  return s;
+}
+
+export function sanitizeWarningForUser(warn: string | null | undefined): string | null {
+  if (!warn) return null;
+  const parts = String(warn)
+    .split(" · ")
+    .map((part) => {
+      const p = part.trim();
+      if (!p) return null;
+      if (/^local transcription failed:/i.test(p)) {
+        return /using YouTube captions/i.test(p)
+          ? "Captions loaded automatically."
+          : "Audio transcription failed.";
+      }
+      if (/video file missing on disk after server restart/i.test(p)) {
+        return "Original video is unavailable on the server; import it again.";
+      }
+      if (INTERNAL_TOOL_PATTERN.test(p)) return "Automatic processing warning.";
+      return p;
+    })
+    .filter((p): p is string => Boolean(p));
+  return parts.length ? parts.join(" · ") : null;
+}
+
+export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
+  const baseTs = job?.created_at ?? video.created_at;
+  const logs: JobLogEntry[] = [
+    { ts: baseTs, step: "probe", level: "info", text: "Analysis started" },
+  ];
+
+  if (video.has_real_media) {
+    logs.push({ ts: baseTs + 1, step: "download", level: "info", text: "Video media ready" });
+  } else if (video.status === "downloading") {
+    logs.push({ ts: baseTs + 1, step: "download", level: "info", text: "Obtaining video media..." });
+  } else if (video.status === "failed" && !video.has_real_media) {
+    logs.push({
+      ts: job?.updated_at ?? baseTs + 1,
+      step: "download",
+      level: "error",
+      text: "Failed to obtain video media",
+    });
+  }
+
+  const tr = db.transcripts.get(video.id);
+  if (video.status === "transcribing") {
+    logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Processing audio and captions..." });
+  } else if (video.options?.skip_transcription) {
+    logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Transcription skipped" });
+  } else if (tr && tr.segments.length > 0) {
+    logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Transcript ready" });
+  } else if (["selecting", "ready", "draft"].includes(video.status)) {
+    logs.push({ ts: baseTs + 2, step: "transcribe", level: "warn", text: "Continuing without transcript" });
+  }
+
+  if (video.status === "selecting") {
+    logs.push({ ts: baseTs + 3, step: "select", level: "info", text: "Selecting best clips..." });
+  } else if (video.status === "ready") {
+    logs.push({ ts: baseTs + 3, step: "select", level: "info", text: "Clip selection completed" });
+  }
+
+  const endTs = Math.max(baseTs + 4, job?.updated_at ?? baseTs + 4);
+  if (video.status === "ready") {
+    logs.push({ ts: endTs, step: "done", level: "info", text: "Ready" });
+  } else if (video.status === "draft") {
+    logs.push({ ts: endTs, step: "done", level: "info", text: "Draft saved" });
+  } else if (video.status === "failed") {
+    logs.push({
+      ts: endTs,
+      step: "error",
+      level: "error",
+      text: sanitizeErrorForUser(video.error) || "Processing failed",
+    });
+  }
+
+  return logs;
+}
+
+export function sanitizeVideoForUser(
+  v: Video,
+  includeDetails: boolean,
+  latestJob?: Job
+): Video & { has_thumbnail: boolean; thumbnail_proxy_url: string | null } {
+  const has_thumbnail = Boolean(v.thumbnail_path);
+  const thumbnail_proxy_url =
+    !has_thumbnail && v.thumbnail_url ? getThumbnailProxyUrl(v.thumbnail_url, v.source_url) : null;
+  if (includeDetails) {
+    return { ...v, has_thumbnail, thumbnail_proxy_url };
+  }
+  return {
+    ...v,
+    path: null,
+    thumbnail_path: null,
+    has_thumbnail,
+    thumbnail_proxy_url,
+    error: sanitizeErrorForUser(v.error),
+    error_detail: null,
+    warning: sanitizeWarningForUser(v.warning),
+    logs: buildGenericVideoLogs(v, latestJob),
+  };
+}
+
+export function sanitizeRenderForUser<T extends Render>(r: T, includeDetails: boolean): T {
+  if (includeDetails) return { ...r };
+  return {
+    ...r,
+    path: null,
+    error: sanitizeErrorForUser(r.error),
+  };
+}
+
+export function getVideoProgressInfo(v: Video, includeDetails = false): {
   progress: number;
   message: string | null;
   job_id: string | null;
@@ -1271,7 +1888,8 @@ export function getVideoProgressInfo(v: Video): {
       ? (job?.progress ?? 0)
       : 100
     : (job?.progress ?? (v.status === "queued" ? 10 : v.status === "downloading" ? 25 : v.status === "transcribing" ? 55 : 85));
-  const message = job?.message ?? (v.status === "ready" ? "ready" : v.status === "draft" ? "draft saved for MCP" : null);
+  const rawMessage = job?.message ?? (v.status === "ready" ? "ready" : v.status === "draft" ? "draft saved for MCP" : null);
+  const message = includeDetails ? rawMessage : sanitizeMessageForUser(rawMessage);
   const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? v.created_at));
   return {
     progress,
@@ -1283,12 +1901,15 @@ export function getVideoProgressInfo(v: Video): {
   };
 }
 
-export function getRenderProgressInfo(r: {
-  id: string;
-  status: string;
-  duration: number | null;
-  created_at: number;
-}): {
+export function getRenderProgressInfo(
+  r: {
+    id: string;
+    status: string;
+    duration: number | null;
+    created_at: number;
+  },
+  includeDetails = false
+): {
   progress: number;
   message: string | null;
   job_id: string | null;
@@ -1304,7 +1925,8 @@ export function getRenderProgressInfo(r: {
       : r.status === "failed"
         ? (job?.progress ?? 0)
         : (job?.progress ?? (r.status === "processing" ? 35 : 10));
-  const message = job?.message ?? (r.status === "completed" ? "ready" : r.status === "failed" ? "failed" : "rendering");
+  const rawMessage = job?.message ?? (r.status === "completed" ? "ready" : r.status === "failed" ? "failed" : "rendering");
+  const message = includeDetails ? rawMessage : sanitizeMessageForUser(rawMessage);
   const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? r.created_at));
   return {
     progress,
@@ -1316,7 +1938,12 @@ export function getRenderProgressInfo(r: {
   };
 }
 
-export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string): Record<string, unknown> {
+export function getJobSnapshot(
+  jobId: string,
+  userId: number,
+  reqOrigin?: string,
+  includeDetails = isAdmin(userId)
+): Record<string, unknown> {
   const job = db.jobs.get(jobId);
   if (!job || job.user_id !== userId) throw new Error("job not found");
   let payload: { video_id?: string; render_id?: string } = {};
@@ -1343,9 +1970,9 @@ export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string
         analysis_engine: resolveAnalysisEngine(v),
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
-        error: v.error,
-        error_detail: v.error_detail ?? null,
-        warning: v.warning ?? null,
+        error: includeDetails ? v.error : sanitizeErrorForUser(v.error),
+        error_detail: includeDetails ? (v.error_detail ?? null) : null,
+        warning: includeDetails ? (v.warning ?? null) : sanitizeWarningForUser(v.warning),
       };
     }
   }
@@ -1363,7 +1990,7 @@ export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string
         status: r.status,
         duration: r.duration,
         size: r.size,
-        error: r.error,
+        error: includeDetails ? r.error : sanitizeErrorForUser(r.error),
         warnings: r.warnings ?? [],
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
         public_url: r.status === "completed" ? publicRenderUrl(r.id, reqOrigin) : null,
@@ -1386,9 +2013,9 @@ export function getJobSnapshot(jobId: string, userId: number, reqOrigin?: string
     status: job.status,
     completed,
     progress: completed && job.status === "done" ? 100 : job.progress,
-    message: job.message,
-    error: job.error,
-    error_detail: job.error_detail ?? null,
+    message: includeDetails ? job.message : sanitizeMessageForUser(job.message),
+    error: includeDetails ? job.error : sanitizeErrorForUser(job.error),
+    error_detail: includeDetails ? (job.error_detail ?? null) : null,
     elapsed_seconds: elapsed,
     estimated_remaining_seconds: estimateJobEtaSeconds(job, mediaDur, entityStatus),
     created_at: job.created_at,
@@ -1410,6 +2037,7 @@ export async function waitForVideo(
   const initialVideo = db.videos.get(videoId);
   if (!initialVideo || initialVideo.user_id !== userId) throw new Error("video not found");
 
+  const includeDetails = isAdmin(userId);
   const startStatus = initialVideo.status;
   const waitUntil = opts.wait_until === "stage_change" ? "stage_change" : "terminal";
   const timeoutSec = Math.max(1, Math.min(60, Number(opts.timeout_seconds ?? 45) || 45));
@@ -1423,7 +2051,7 @@ export async function waitForVideo(
         value: { video_id: videoId, status: "deleted", completed: true, progress: 0 },
       };
     }
-    const p = getVideoProgressInfo(v);
+    const p = getVideoProgressInfo(v, includeDetails);
     const isTerminal = terminalStatuses.has(v.status);
     const isDone = waitUntil === "stage_change" ? v.status !== startStatus || isTerminal : isTerminal;
     return {
@@ -1439,9 +2067,9 @@ export async function waitForVideo(
         ai_label: v.ai_label ?? null,
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
-        error: v.error,
-        error_detail: v.error_detail ?? null,
-        warning: v.warning ?? null,
+        error: includeDetails ? v.error : sanitizeErrorForUser(v.error),
+        error_detail: includeDetails ? (v.error_detail ?? null) : null,
+        warning: includeDetails ? (v.warning ?? null) : sanitizeWarningForUser(v.warning),
         ...p,
       },
     };
@@ -1787,48 +2415,143 @@ export function patchTranscriptSegments(
   return { transcript: cloned, replacements_applied: totalApplied };
 }
 
-async function downloadThumbnail(url: string | null, destPath: string): Promise<boolean> {
-  if (!url) return false;
+export async function fetchSafeImageBuffer(
+  url: string,
+  refererUrl?: string
+): Promise<{ buf: Buffer; contentType: string } | null> {
   try {
     assertSafeExternalUrl(url);
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000), redirect: "error" });
-    if (!res.ok) return false;
+    const headers: Record<string, string> = {
+      "User-Agent": BROWSER_UA,
+      Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    };
+    if (refererUrl) {
+      try {
+        const refOrigin = assertSafeExternalUrl(refererUrl).origin;
+        headers.Referer = `${refOrigin}/`;
+      } catch {
+        // ignore invalid referer
+      }
+    } else if (/kick\.com$/i.test(new URL(url).hostname)) {
+      headers.Referer = "https://kick.com/";
+    }
+    const res = await fetchWithSafeRedirects(url, {
+      headers,
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return null;
+    const rawCt = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    const lenHeader = Number(res.headers.get("content-length") || 0);
+    if (lenHeader > 5 * 1024 * 1024) return null;
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 500) return false;
-    fs.writeFileSync(destPath, buf);
+    if (buf.length < 300 || buf.length > 5 * 1024 * 1024) return null;
+    const detectedCt =
+      buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP"
+        ? "image/webp"
+        : buf[0] === 0x89 && buf[1] === 0x50
+          ? "image/png"
+          : buf[0] === 0xff && buf[1] === 0xd8
+            ? "image/jpeg"
+            : rawCt.startsWith("image/")
+              ? rawCt
+              : "";
+    if (!detectedCt) return null;
+    return { buf, contentType: detectedCt };
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadThumbnail(
+  url: string | null,
+  destPath: string,
+  refererUrl?: string
+): Promise<boolean> {
+  if (!url) return false;
+  const img = await fetchSafeImageBuffer(url, refererUrl);
+  if (!img) return false;
+  try {
+    fs.writeFileSync(destPath, img.buf);
     return true;
   } catch {
     return false;
   }
 }
 
-async function tryDownloadDirectMedia(url: string, destPath: string, workerSignal?: AbortSignal): Promise<boolean> {
+async function tryDownloadDirectMedia(
+  url: string,
+  destPath: string,
+  workerSignal?: AbortSignal,
+  onProgress?: (pct: number, etaSec?: number) => void
+): Promise<boolean> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   const partPath = `${destPath}.part`;
+  let outStream: fs.WriteStream | null = null;
   try {
     assertSafeExternalUrl(url);
     const headCombo = combineAbortSignals(AbortSignal.timeout(5000), workerSignal);
-    const head = await fetch(url, { method: "HEAD", signal: headCombo.signal, redirect: "error" })
+    const head = await fetchWithSafeRedirects(url, {
+      method: "HEAD",
+      headers: { "User-Agent": BROWSER_UA },
+      signal: headCombo.signal,
+    })
       .catch(() => null)
       .finally(() => headCombo.cleanup());
     if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-    const ct = head?.headers.get("content-type") || "";
+    const ct = (head?.headers.get("content-type") || "").toLowerCase();
     const isMediaUrl =
       ct.startsWith("video/") || /\.(mp4|mov|webm|mkv)(\?|$)/i.test(url);
     if (!isMediaUrl) return false;
 
-    const dlCombo = combineAbortSignals(AbortSignal.timeout(30000), workerSignal);
-    const res = await fetch(url, { signal: dlCombo.signal, redirect: "error" }).finally(() => dlCombo.cleanup());
-    if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-    if (!res.ok) return false;
-    const len = Number(res.headers.get("content-length") || 0);
-    if (len > 200 * 1024 * 1024) return false;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-    fs.writeFileSync(partPath, buf);
-    fs.renameSync(partPath, destPath);
-    return true;
+    const dlCombo = combineAbortSignals(AbortSignal.timeout(120_000), workerSignal);
+    const res = await fetchWithSafeRedirects(url, {
+      headers: { "User-Agent": BROWSER_UA },
+      signal: dlCombo.signal,
+    });
+    try {
+      if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+      if (!res.ok || !res.body) return false;
+      const len = Number(res.headers.get("content-length") || 0);
+      const maxBytes = 200 * 1024 * 1024;
+      if (len > maxBytes) return false;
+
+      outStream = fs.createWriteStream(partPath);
+      const reader = res.body.getReader();
+      let received = 0;
+      const startedMs = Date.now();
+      while (true) {
+        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        received += value.byteLength;
+        if (received > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return false;
+        }
+        await new Promise<void>((resolve, reject) => {
+          outStream!.write(value, (err) => (err ? reject(err) : resolve()));
+        });
+        if (len > 0 && onProgress) {
+          const pct = Math.min(99, (received / len) * 100);
+          const elapsedSec = Math.max(0.5, (Date.now() - startedMs) / 1000);
+          const etaSec = pct >= 2 ? Math.round((elapsedSec * (100 - pct)) / pct) : undefined;
+          onProgress(pct, etaSec);
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        outStream!.end((err?: Error | null) => (err ? reject(err) : resolve()));
+      });
+      outStream = null;
+      if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+      fs.renameSync(partPath, destPath);
+      onProgress?.(100, 0);
+      return true;
+    } finally {
+      dlCombo.cleanup();
+    }
   } catch (err) {
+    if (outStream) outStream.destroy();
     fs.rmSync(partPath, { force: true });
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
@@ -2088,6 +2811,9 @@ export function translateDownloadError(raw: string): string {
   if (/not available in your country|unavailable in your country|geo-restricted|blocked it in your country/i.test(txt)) {
     return "Video is blocked in the server region.";
   }
+  if (/is offline|not currently live|currently offline|not live/i.test(txt)) {
+    return "This channel or livestream is currently offline.";
+  }
   if (/HTTP Error 404|404: Not Found/i.test(txt)) {
     return "Video not found (HTTP 404). Check that the URL is valid.";
   }
@@ -2100,8 +2826,8 @@ export function translateDownloadError(raw: string): string {
   if (/HTTP Error 429|Too Many Requests/i.test(txt)) {
     return "Rate limit exceeded on source platform (HTTP 429); try again shortly.";
   }
-  if (/Unsupported URL/i.test(txt)) {
-    return "Unsupported URL for direct download.";
+  if (/Unsupported URL|No video formats found|Unable to extract/i.test(txt)) {
+    return "Unsupported URL or no video found at this link.";
   }
   if (/max-filesize|File is larger/i.test(txt)) {
     return "Video exceeds the maximum download file size allowed on the server.";
@@ -2206,12 +2932,152 @@ export function validateAndSanitizeAnalysisOptions(
   return out;
 }
 
+function runYtDlpWithProgress(
+  args: string[],
+  timeoutMs: number,
+  workerSignal?: AbortSignal,
+  onProgress?: (pct: number, etaSec?: number) => void
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("yt-dlp", args, {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let carry = "";
+    let pass = 0;
+    let lastRawPct = 0;
+    let settled = false;
+
+    const killChild = () => {
+      if (child.killed) return;
+      child.kill("SIGTERM");
+      setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 2000).unref();
+    };
+
+    const onAbort = () => {
+      killChild();
+    };
+    if (workerSignal?.aborted || shuttingDown) {
+      killChild();
+    }
+    workerSignal?.addEventListener("abort", onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      killChild();
+      if (!settled) {
+        settled = true;
+        workerSignal?.removeEventListener("abort", onAbort);
+        const err = new Error(`yt-dlp timed out after ${Math.round(timeoutMs / 1000)}s`) as Error & { stderr?: string };
+        err.stderr = stderr;
+        reject(err);
+      }
+    }, timeoutMs);
+
+    const reportRawProgress = (rawPct: number, etaSec?: number) => {
+      if (!onProgress || !Number.isFinite(rawPct)) return;
+      if (lastRawPct >= 92 && rawPct < 20) {
+        pass = 1;
+      }
+      lastRawPct = rawPct;
+      const overall = pass === 0 ? rawPct * 0.88 : 88 + rawPct * 0.11;
+      onProgress(Math.min(99, Math.max(0, overall)), etaSec);
+    };
+
+    const processLine = (line: string) => {
+      const tpl = line.match(/CUTSO_DL:\s*([\d.]+)%?:(\d+):(\d+):(\d+):([^\s]*)/);
+      if (tpl) {
+        const pct = parseFloat(tpl[1]);
+        const etaNum = Number(tpl[5]);
+        reportRawProgress(pct, Number.isFinite(etaNum) && etaNum > 0 ? etaNum : undefined);
+        return;
+      }
+      const dlMatch = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%(?:.*?ETA\s+(?:(\d+):)?(\d+):(\d+))?/);
+      if (dlMatch) {
+        const pct = parseFloat(dlMatch[1]);
+        let etaSec: number | undefined;
+        if (dlMatch[3] && dlMatch[4]) {
+          etaSec = Number(dlMatch[2] || 0) * 3600 + Number(dlMatch[3]) * 60 + Number(dlMatch[4]);
+        }
+        reportRawProgress(pct, etaSec);
+        return;
+      }
+      const fragMatch = line.match(/\[download\].*?frag\s+(\d+)\/(\d+)/i);
+      if (fragMatch) {
+        const cur = Number(fragMatch[1]);
+        const tot = Number(fragMatch[2]);
+        if (tot > 0) reportRawProgress((cur / tot) * 100);
+        return;
+      }
+      if (/\[Merger\]|Merging formats into/i.test(line)) {
+        onProgress?.(99, 1);
+      }
+    };
+
+    const feedChunk = (chunk: Buffer, target: "out" | "err") => {
+      const str = chunk.toString("utf8");
+      if (target === "out") {
+        stdout = (stdout + str).slice(-65_536);
+      } else {
+        stderr = (stderr + str).slice(-65_536);
+      }
+      const combined = carry + str;
+      const lines = combined.split(/[\r\n]+/);
+      carry = lines.pop() || "";
+      for (const l of lines) {
+        if (l) processLine(l);
+      }
+    };
+
+    child.stdout?.on("data", (c: Buffer) => feedChunk(c, "out"));
+    child.stderr?.on("data", (c: Buffer) => feedChunk(c, "err"));
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      workerSignal?.removeEventListener("abort", onAbort);
+      const outErr = err as Error & { stderr?: string };
+      outErr.stderr = stderr;
+      reject(outErr);
+    });
+
+    child.on("close", (code, sig) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      workerSignal?.removeEventListener("abort", onAbort);
+      if (carry) processLine(carry);
+      if (workerSignal?.aborted || shuttingDown) {
+        const abortErr = new Error("Aborted");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+        return;
+      }
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        const err = new Error(`yt-dlp exited with code ${code ?? sig ?? "unknown"}`) as Error & { stderr?: string };
+        err.stderr = stderr;
+        reject(err);
+      }
+    });
+  });
+}
+
 async function downloadMediaWithYtDlp(
   url: string,
   destPath: string,
   userId?: number,
   onLog?: (text: string, level?: "info" | "warn") => void,
-  workerSignal?: AbortSignal
+  workerSignal?: AbortSignal,
+  onProgress?: (pct: number, etaSec?: number) => void
 ): Promise<{ ok: boolean; error?: string; errorDetail?: string }> {
   if (workerSignal?.aborted || shuttingDown) {
     throw new ShutdownInterruptedError();
@@ -2238,6 +3104,7 @@ async function downloadMediaWithYtDlp(
     extractorArgs?: string;
     potUrl?: string;
     ipv4?: boolean;
+    impersonate?: string;
     label: string;
   }> = potUrl
     ? [{ useCookies: false, potUrl, label: "pot-token" }]
@@ -2272,6 +3139,11 @@ async function downloadMediaWithYtDlp(
       extractorArgs: "youtube:player_client=android_vr,tv_simply,web",
       label: "youtube-android_vr-fallback",
     });
+  } else {
+    strategies.push({ useCookies: false, impersonate: "chrome", label: "impersonate-chrome" });
+    if (hasCookies) {
+      strategies.push({ useCookies: true, impersonate: "chrome", label: "cookies-impersonate" });
+    }
   }
 
   let lastReason = "unknown error";
@@ -2289,8 +3161,7 @@ async function downloadMediaWithYtDlp(
     try {
       fs.rmSync(destPath, { force: true });
       cleanupPartialVideoFiles(path.dirname(destPath));
-      await execFileAsync(
-        "yt-dlp",
+      await runYtDlpWithProgress(
         [
           "-f",
           formatSelector,
@@ -2298,18 +3169,26 @@ async function downloadMediaWithYtDlp(
           "mp4",
           "--max-filesize",
           maxFileSize,
+          "--newline",
+          "--progress",
+          "--progress-template",
+          "download:CUTSO_DL:%(progress._percent_str)s:%(progress.downloaded_bytes|0)s:%(progress.total_bytes|0)s:%(progress.total_bytes_estimate|0)s:%(progress.eta|0)s",
           ...buildYtDlpBaseArgs(userId, {
             useCookies: strat.useCookies,
             extractorArgs: strat.extractorArgs,
             potUrl: strat.potUrl,
             ipv4: strat.ipv4,
+            impersonate: strat.impersonate,
             verbose: Boolean(strat.potUrl),
           }),
           "-o",
           destPath,
+          "--",
           url,
         ],
-        { timeout: 600_000, maxBuffer: 10 * 1024 * 1024, signal: workerSignal }
+        600_000,
+        workerSignal,
+        onProgress
       );
       if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
         const sizeMb = (fs.statSync(destPath).size / 1_048_576).toFixed(1);
@@ -2341,7 +3220,7 @@ async function downloadMediaWithYtDlp(
       onLog?.(`yt-dlp (${strat.label}) failed: ${lastReason}`, "warn");
 
       const shouldRetry =
-        /Requested format is not available|HTTP Error 403|Sign in to confirm|not a bot|player response|age[- ]restricted|confirm your age|members[- ]only|login required|authentication required/i.test(
+        /Requested format is not available|HTTP Error 403|Forbidden|Cloudflare|impersonat|Sign in to confirm|not a bot|player response|age[- ]restricted|confirm your age|members[- ]only|login required|authentication required/i.test(
           lastReason + "\n" + stderr
         );
       if (!shouldRetry) break;
@@ -2673,7 +3552,13 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
       );
 
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-      const meta = await probeUrlMetadata(url, video.user_id);
+      let meta: MediaProbe | null = null;
+      const cachedProbe = verifiedProbeCache.get(`${video.user_id}:${url}`);
+      if (cachedProbe && cachedProbe.expiresAt > Date.now()) {
+        meta = cachedProbe.probe;
+      } else {
+        meta = await probeUrlMetadata(url, video.user_id);
+      }
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
       video.title = meta.title;
       video.author = meta.author;
@@ -2690,31 +3575,57 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         "info"
       );
 
-      if (await downloadThumbnail(video.thumbnail_url, thumbPath)) {
+      if (await downloadThumbnail(video.thumbnail_url, thumbPath, url)) {
         video.thumbnail_path = thumbPath;
+        db.videos.update(video);
       }
 
-      setJob(job, 25, "downloading video");
-      let downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal);
-      if (downloaded) {
-        const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
-        appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
-      }
+      setJob(job, 18, "downloading video");
+      const dlStart = now();
+      let lastDlEmitMs = 0;
+      jobDownloadTelemetry.set(job.id, { startedAt: dlStart, frac: 0 });
+      const handleDownloadProgress = (pct: number, etaSec?: number) => {
+        if (workerSignal?.aborted || shuttingDown) return;
+        const clampedPct = Math.min(99, Math.max(0, pct));
+        const mapped = Math.round(18 + (clampedPct / 100) * 30);
+        jobDownloadTelemetry.set(job.id, {
+          startedAt: dlStart,
+          frac: Math.max(0.01, clampedPct / 100),
+          etaSec,
+        });
+        const msNow = Date.now();
+        if (mapped > job.progress || msNow - lastDlEmitMs >= 900) {
+          lastDlEmitMs = msNow;
+          setJob(job, Math.max(job.progress, mapped), `downloading video (${Math.round(clampedPct)}%)`);
+        }
+      };
+
+      let downloaded = false;
       let downloadError: string | undefined;
       let downloadDetail: string | undefined;
-      if (!downloaded) {
-        const dl = await downloadMediaWithYtDlp(
-          url,
-          directPath,
-          video.user_id,
-          (msg, level) => {
-            appendLog(video, job, "download", msg, level || "info");
-          },
-          workerSignal
-        );
-        downloaded = dl.ok;
-        downloadError = dl.error;
-        downloadDetail = dl.errorDetail;
+      try {
+        downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal, handleDownloadProgress);
+        if (downloaded) {
+          const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
+          appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
+        }
+        if (!downloaded) {
+          const dl = await downloadMediaWithYtDlp(
+            url,
+            directPath,
+            video.user_id,
+            (msg, level) => {
+              appendLog(video, job, "download", msg, level || "info");
+            },
+            workerSignal,
+            handleDownloadProgress
+          );
+          downloaded = dl.ok;
+          downloadError = dl.error;
+          downloadDetail = dl.errorDetail;
+        }
+      } finally {
+        jobDownloadTelemetry.delete(job.id);
       }
       if (!downloaded) {
         throw new DownloadMediaError(

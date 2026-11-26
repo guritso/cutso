@@ -921,6 +921,7 @@ async function executeMcpTool(
   switch (name) {
     case "list_drafts": {
       // Include drafts still processing so they remain visible right after add_video_url.
+      const admin = auth.isAdmin(uid);
       const pending = ["queued", "downloading", "transcribing"];
       const drafts = db.videos.where("user_id", uid)
         .filter(
@@ -930,7 +931,8 @@ async function executeMcpTool(
         .sort((a, b) => b.created_at - a.created_at)
         .map((v) => {
           const tr = db.transcripts.get(v.id);
-          const p = services.getVideoProgressInfo(v);
+          const p = services.getVideoProgressInfo(v, admin);
+          const rawSrc = tr?.source ?? "none";
           return {
             video_id: v.id,
             title: v.title,
@@ -941,8 +943,8 @@ async function executeMcpTool(
             ready_for_clips: v.status === "draft",
             has_real_media: v.has_real_media,
             has_transcript: (tr?.segments.length ?? 0) > 0,
-            transcript_source: tr?.source ?? "none",
-            warning: v.warning ?? null,
+            transcript_source: !admin && rawSrc === "whisper" ? "automatic" : rawSrc,
+            warning: admin ? (v.warning ?? null) : services.sanitizeWarningForUser(v.warning),
             options: v.options,
             created_at: v.created_at,
           };
@@ -958,6 +960,7 @@ async function executeMcpTool(
     }
 
     case "list_videos": {
+      const admin = auth.isAdmin(uid);
       const statusFilter = typeof args.status === "string" ? args.status : null;
       const includeFailed = args.include_failed === true || statusFilter === "failed";
       const allUserVideos = db.videos.where("user_id", uid);
@@ -972,7 +975,7 @@ async function executeMcpTool(
         })
         .sort((a, b) => b.created_at - a.created_at)
         .map((v) => {
-          const p = services.getVideoProgressInfo(v);
+          const p = services.getVideoProgressInfo(v, admin);
           return {
             video_id: v.id,
             title: v.title,
@@ -983,8 +986,8 @@ async function executeMcpTool(
             analysis_engine: services.resolveAnalysisEngine(v),
             ai_label: v.ai_label ?? null,
             clips_count: services.listClips(v.id).length,
-            error: v.error,
-            error_detail: v.error_detail ?? null,
+            error: admin ? v.error : services.sanitizeErrorForUser(v.error),
+            error_detail: admin ? (v.error_detail ?? null) : null,
             options: v.options,
             created_at: v.created_at,
           };
@@ -997,6 +1000,7 @@ async function executeMcpTool(
 
     case "get_video_config_and_transcript": {
       const v = requireOwnedVideo(String(args.video_id || ""));
+      const admin = auth.isAdmin(uid);
       const sort = args.sort === "chronological" ? "chronological" : "score";
       const tr = db.transcripts.get(v.id) || {
         language: "und",
@@ -1004,7 +1008,8 @@ async function executeMcpTool(
         source: "none",
         segments: [],
       };
-      const p = services.getVideoProgressInfo(v);
+      const p = services.getVideoProgressInfo(v, admin);
+      const rawSrc = tr.source || "none";
       return {
         video_id: v.id,
         title: v.title,
@@ -1017,9 +1022,9 @@ async function executeMcpTool(
         analysis_engine: services.resolveAnalysisEngine(v),
         ai_label: v.ai_label ?? null,
         has_real_media: v.has_real_media,
-        error: v.error,
-        error_detail: v.error_detail ?? null,
-        warning: v.warning ?? null,
+        error: admin ? v.error : services.sanitizeErrorForUser(v.error),
+        error_detail: admin ? (v.error_detail ?? null) : null,
+        warning: admin ? (v.warning ?? null) : services.sanitizeWarningForUser(v.warning),
         options: { smart_framing: "off", ...v.options },
         smart_framing: v.options.smart_framing ?? "off",
         gemini_api_configured: isAiConfigured(uid),
@@ -1028,7 +1033,7 @@ async function executeMcpTool(
           ? { target: v.options.caption_language, revision: transcriptRevision(tr), next_tool: "save_caption_translation" } : null,
         transcript: {
           language: tr.language,
-          source: tr.source || "none",
+          source: !admin && rawSrc === "whisper" ? "automatic" : rawSrc,
           segments_count: tr.segments.length,
           segments: tr.segments.map((s) => ({
             start: s.start,
@@ -1146,13 +1151,14 @@ async function executeMcpTool(
       if (typeof args.max_len === "number") override.max_len = args.max_len;
       if (typeof args.max_clips === "number") override.max_clips = args.max_clips;
       const result = await services.generateClipsForVideo(v.id, override);
+      const admin = auth.isAdmin(uid);
       return {
         ok: true,
         video_id: v.id,
         engine: result.engine,
         analysis_engine: result.engine,
         ai_error: result.ai_error,
-        warning: result.warning,
+        warning: admin ? result.warning : services.sanitizeWarningForUser(result.warning),
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
         clips_count: result.clips.length,
@@ -1331,7 +1337,8 @@ async function executeMcpTool(
       const r = db.renders.get(rid);
       if (!r) throw new Error("render not found");
       const clip = requireOwnedClip(r.clip_id);
-      const p = services.getRenderProgressInfo(r);
+      const admin = auth.isAdmin(uid);
+      const p = services.getRenderProgressInfo(r, admin);
       return {
         id: r.id,
         clip_id: r.clip_id,
@@ -1340,7 +1347,7 @@ async function executeMcpTool(
         ...p,
         duration: r.duration,
         size: r.size,
-        error: r.error,
+        error: admin ? r.error : services.sanitizeErrorForUser(r.error),
         warnings: r.warnings ?? [],
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
         public_url: r.status === "completed" ? auth.publicRenderUrl(r.id, reqOrigin) : null,
@@ -1348,6 +1355,7 @@ async function executeMcpTool(
     }
 
     case "list_renders": {
+      const admin = auth.isAdmin(uid);
       const filterVid = typeof args.video_id === "string" ? args.video_id : null;
       const filterCid = typeof args.clip_id === "string" ? args.clip_id : null;
       const renders = [...db.renders.values()]
@@ -1357,7 +1365,7 @@ async function executeMcpTool(
           if (!clip || !video || video.user_id !== uid) return null;
           if (filterVid && video.id !== filterVid) return null;
           if (filterCid && clip.id !== filterCid) return null;
-          const p = services.getRenderProgressInfo(r);
+          const p = services.getRenderProgressInfo(r, admin);
           return {
             id: r.id,
             clip_id: r.clip_id,
@@ -1368,7 +1376,7 @@ async function executeMcpTool(
             ...p,
             duration: r.duration,
             size: r.size,
-            error: r.error,
+            error: admin ? r.error : services.sanitizeErrorForUser(r.error),
             warnings: r.warnings ?? [],
             public_url: r.status === "completed" ? auth.publicRenderUrl(r.id, reqOrigin) : null,
             created_at: r.created_at,

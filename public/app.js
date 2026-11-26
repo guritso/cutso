@@ -541,13 +541,14 @@ async function viewHome() {
     <div class="hero-drop">
       <div class="hero-input-bar">
         <span style="color:var(--mut);display:inline-flex">${ICONS.link}</span>
-        <input id="url" type="url" autocomplete="off" placeholder="Cole o link do YouTube ou vídeo MP4 aqui...">
+        <input id="url" type="url" autocomplete="off" placeholder="Cole o link de um vídeo, live ou MP4 aqui...">
         <label class="btn ghost sm" style="margin:0;cursor:pointer">
           ${ICONS.upload}
           <span>Enviar arquivo</span>
           <input id="file" type="file" accept="video/*" hidden>
         </label>
       </div>
+      <div id="urlErr" class="err" style="display:none;margin-top:8px;text-align:left"></div>
       <button class="hero-cta" id="goConfig">Gerar cortes agora ›</button>
       <div class="hero-note">Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP</div>
     </div>
@@ -575,12 +576,54 @@ async function viewHome() {
     <div id="list" class="projects-grid"></div>
   `;
 
+  function setUrlError(msg) {
+    const errEl = $("#urlErr");
+    if (!errEl) return;
+    if (msg) {
+      errEl.textContent = I18N.tr(msg);
+      errEl.style.display = "block";
+    } else {
+      errEl.textContent = "";
+      errEl.style.display = "none";
+    }
+  }
+
   function isValidVideoUrl(raw) {
     const u = String(raw || "").trim();
     if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
     try {
       const parsed = new URL(u);
-      return Boolean(parsed.hostname && parsed.hostname.includes("."));
+      if (parsed.username || parsed.password) return false;
+      const host = (parsed.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+      if (
+        !host ||
+        host === "localhost" ||
+        host.endsWith(".localhost") ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        host === "::1" ||
+        /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+      ) {
+        return false;
+      }
+      const isIpV4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+      if (!isIpV4 && !/\.[a-z0-9-]{2,}$/i.test(host)) return false;
+      if (/\.(?:jpe?g|png|gif|webp|svg|ico|bmp|pdf|zip|rar|7z|tar|gz|txt|csv|json|xml|css|js|mjs|woff2?|ttf|eot|exe|dmg|apk|ipa)$/i.test(parsed.pathname)) {
+        return false;
+      }
+      if (/^(?:www\.)?(?:google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i.test(host)) {
+        return false;
+      }
+      if (
+        parsed.pathname === "/" &&
+        !parsed.search &&
+        !parsed.hash &&
+        /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|reddit\.com|vimeo\.com|dailymotion\.com|rumble\.com|github\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|yahoo\.com)$/i.test(host)
+      ) {
+        return false;
+      }
+      return true;
     } catch {
       return false;
     }
@@ -590,18 +633,29 @@ async function viewHome() {
     const u = String(rawUrl || "").trim();
     if (!u) {
       if (explicitTrigger) {
+        setUrlError("Cole um link ou envie um arquivo de vídeo");
         toast("Cole um link ou envie um arquivo de vídeo");
         $("#url")?.focus();
       }
       return;
     }
     if (!u.startsWith("http://") && !u.startsWith("https://")) {
-      if (explicitTrigger) toast("Informe um link http(s) válido");
+      if (explicitTrigger) {
+        setUrlError("Informe um link http(s) válido");
+        toast("Informe um link http(s) válido");
+      }
       return;
     }
-    if (!explicitTrigger && !isValidVideoUrl(u)) return;
+    if (!isValidVideoUrl(u)) {
+      if (explicitTrigger) {
+        setUrlError("Informe o link direto de um vídeo, live ou arquivo MP4.");
+        toast("Informe o link direto de um vídeo, live ou arquivo MP4.");
+      }
+      return;
+    }
     if (probingUrl) return;
 
+    setUrlError("");
     const btn = $("#goConfig");
     if (!btn) return;
     probingUrl = true;
@@ -620,6 +674,7 @@ async function viewHome() {
         duration_detected: Boolean(meta.duration_detected),
         resolution: meta.resolution || null,
         thumbnail_url: meta.thumbnail_url || null,
+        thumbnail_proxy_url: meta.thumbnail_proxy_url || null,
         max_clips: defaultMaxClips(),
       };
       if (location.hash === "#/" || location.hash === "") {
@@ -627,6 +682,7 @@ async function viewHome() {
       }
     } catch (e) {
       lastFailedUrl = u;
+      setUrlError(e.message);
       toast(e.message);
       if ($("#goConfig")) {
         $("#goConfig").disabled = false;
@@ -645,12 +701,14 @@ async function viewHome() {
       const el = $("#url");
       if (!el) return;
       const u = el.value.trim();
+      setUrlError("");
       if (isValidVideoUrl(u)) probeAndOpenConfigure(u, false);
     }, 20);
   };
 
   $("#url").oninput = () => {
     clearTimeout(probeTimer);
+    setUrlError("");
     const u = $("#url").value.trim();
     if (!isValidVideoUrl(u) || u === lastFailedUrl) return;
     probeTimer = setTimeout(() => {
@@ -718,9 +776,17 @@ async function viewHome() {
     el.className = "projects-grid";
     el.innerHTML = list
       .map((v) => {
-        const thumbSrc = v.thumbnail_path
+        const hasLocalThumb = Boolean(v.has_thumbnail || v.thumbnail_path);
+        const proxyThumb = v.thumbnail_proxy_url ? fileUrl(v.thumbnail_proxy_url) : "";
+        const preferProxy = Boolean(proxyThumb && /kick\.com/i.test((v.thumbnail_url || "") + " " + (v.source_url || "")));
+        const thumbSrc = hasLocalThumb
           ? fileUrl(`/api/videos/${v.id}/thumb.jpg`)
-          : v.thumbnail_url || "";
+          : preferProxy
+            ? proxyThumb
+            : v.thumbnail_url || proxyThumb || "";
+        const fallbackAttr = !hasLocalThumb && !preferProxy && proxyThumb
+          ? ` data-proxy="${esc(proxyThumb)}"`
+          : "";
         const statusCls = v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "warn";
         const statusLabel =
           v.status === "ready"
@@ -735,7 +801,7 @@ async function viewHome() {
             <div class="thumb-wrap">
               ${
                 thumbSrc
-                  ? `<img src="${esc(thumbSrc)}" alt="${esc(v.title)}" referrerpolicy="no-referrer" onerror="this.remove()">`
+                  ? `<img src="${esc(thumbSrc)}"${fallbackAttr} alt="${esc(v.title)}" referrerpolicy="no-referrer" onerror="if(this.dataset.proxy&&!this.dataset.proxied){this.dataset.proxied='1';this.src=this.dataset.proxy;}else{this.remove();}">`
                   : `<div class="thumb-fallback">${ICONS.film}<span>${esc(v.author || "Vídeo")}</span></div>`
               }
               ${v.duration ? `<span class="thumb-duration">${fmt(v.duration)}</span>` : ""}
@@ -896,7 +962,8 @@ function viewConfigure() {
     const analyzedMin = Math.max(1, Math.ceil((state.trimEnd - state.trimStart) / 60));
 
     const youtubeReady = CFG.youtube_ready !== undefined ? CFG.youtube_ready : CFG.cookies_configured !== false;
-    const showCookieAlert = d.kind === "url" && youtubeReady === false;
+    const isYtUrl = d.kind === "url" && /(?:youtube\.com|youtu\.be)/i.test(d.url || "");
+    const showCookieAlert = isYtUrl && youtubeReady === false;
     const cookieAlertHtml = showCookieAlert
       ? `<div class="warn-box" style="margin:0 0 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
            <div>
@@ -1078,11 +1145,15 @@ function viewConfigure() {
         <aside class="summary-card">
           <div class="summary-video">
             <div class="summary-thumb">
-              ${
-                d.thumbnail_url
-                  ? `<img src="${esc(d.thumbnail_url)}" alt="${esc(d.title)}" referrerpolicy="no-referrer">`
-                  : `<div class="thumb-fallback" style="height:100%">${ICONS.film}</div>`
-              }
+              ${(() => {
+                const cfgProxy = d.thumbnail_proxy_url ? fileUrl(d.thumbnail_proxy_url) : "";
+                const cfgPreferProxy = Boolean(cfgProxy && /kick\.com/i.test((d.thumbnail_url || "") + " " + (d.url || "")));
+                const cfgSrc = cfgPreferProxy ? cfgProxy : d.thumbnail_url || cfgProxy || "";
+                const cfgFallback = !cfgPreferProxy && cfgProxy ? ` data-proxy="${esc(cfgProxy)}"` : "";
+                return cfgSrc
+                  ? `<img src="${esc(cfgSrc)}"${cfgFallback} alt="${esc(d.title)}" referrerpolicy="no-referrer" onerror="if(this.dataset.proxy&&!this.dataset.proxied){this.dataset.proxied='1';this.src=this.dataset.proxy;}else{this.remove();}">`
+                  : `<div class="thumb-fallback" style="height:100%">${ICONS.film}</div>`;
+              })()}
             </div>
             <div class="grow">
               <div class="project-title">${esc(d.title)}</div>
@@ -1410,14 +1481,17 @@ function renderPipelineSteps(v, tr, engineLabel) {
   let s2Sub = "aguardando";
   if (st === "transcribing") {
     s2State = "active";
-    s2Sub = v.message || "transcrevendo o áudio (Whisper)";
+    s2Sub = v.message || (isAdmin() ? "transcrevendo o áudio (Whisper)" : "transcrevendo o áudio");
   } else if (st === "failed" && v.has_real_media && segCount === 0) {
     s2State = "error";
     s2Sub = "sem transcrição";
   } else if (["selecting", "ready", "draft"].includes(st)) {
     if (segCount > 0) {
       s2State = "done";
-      s2Sub = `${segCount} trechos (${tr.source || "whisper"})`;
+      const src = tr.source && tr.source !== "none"
+        ? (isAdmin() ? tr.source : (tr.source === "whisper" || tr.source === "automatic" ? "automática" : tr.source))
+        : null;
+      s2Sub = src ? `${segCount} trechos (${src})` : `${segCount} trechos`;
     } else {
       s2State = "warn";
       s2Sub = "sem transcrição";
@@ -1458,16 +1532,28 @@ function renderPipelineSteps(v, tr, engineLabel) {
   </div>`;
 }
 
+const GENERIC_LOG_STEPS = {
+  probe: "Análise",
+  download: "Mídia",
+  transcribe: "Transcrição",
+  select: "Clipes",
+  done: "Concluído",
+  error: "Erro",
+};
+
 function renderLogsPanel(logs) {
+  const admin = isAdmin();
   const rows = (logs || []).length
     ? logs
-        .map(
-          (l) => `<div class="log-row ${esc(l.level || "info")}" data-no-i18n>
+        .map((l) => {
+          const step = admin ? (l.step || "info") : I18N.tr(GENERIC_LOG_STEPS[l.step] || l.step || "info");
+          const msg = admin ? l.text : I18N.tr(l.text);
+          return `<div class="log-row ${esc(l.level || "info")}"${admin ? " data-no-i18n" : ""}>
             <span class="log-ts">${fmtLogTime(l.ts)}</span>
-            <span class="log-step">[${esc(l.step || "info")}]</span>
-            <span class="log-msg">${esc(l.text)}</span>
-          </div>`
-        )
+            <span class="log-step">[${esc(step)}]</span>
+            <span class="log-msg">${esc(msg)}</span>
+          </div>`;
+        })
         .join("")
     : `<div class="mut">Aguardando registros de execução...</div>`;
 
@@ -1559,7 +1645,9 @@ async function viewVideo(id) {
         isProcessing
           ? `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
              <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
-               <div class="mut">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span></div>
+               <div class="mut">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span>${
+                 v.estimated_remaining_seconds > 0 ? ` · <span class="num">~${fmt(v.estimated_remaining_seconds)}</span>` : ""
+               }</div>
                ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
              </div>`
           : ""
@@ -1596,7 +1684,11 @@ async function viewVideo(id) {
       prevTrOpen !== null ? (prevTrOpen ? "open" : "") : tr.segments?.length ? "" : "open"
     }>
       <summary style="cursor:pointer;font-weight:600">
-        Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(tr.source && tr.source !== "none" ? tr.source : "nenhuma")}${tr.language && tr.language !== "und" ? ` · idioma: ${esc(tr.language)}` : ""})
+        Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(
+          tr.source && tr.source !== "none"
+            ? (isAdmin() ? tr.source : (tr.source === "whisper" || tr.source === "automatic" ? "automática" : tr.source))
+            : "nenhuma"
+        )}${tr.language && tr.language !== "und" ? ` · idioma: ${esc(tr.language)}` : ""})
       </summary>
       <div style="margin-top:12px">
         ${
@@ -1674,8 +1766,13 @@ async function viewVideo(id) {
 
   if ($("#copyLogsBtn")) {
     $("#copyLogsBtn").onclick = () => {
+      const admin = isAdmin();
       const txt = logs
-        .map((l) => `${fmtLogTime(l.ts)} [${l.step || "info"}] ${l.text}`)
+        .map((l) => {
+          const step = admin ? (l.step || "info") : I18N.tr(GENERIC_LOG_STEPS[l.step] || l.step || "info");
+          const msg = admin ? l.text : I18N.tr(l.text);
+          return `${fmtLogTime(l.ts)} [${step}] ${msg}`;
+        })
         .join("\n");
       copyText(txt || "Sem logs ainda.", "Logs copiados");
     };

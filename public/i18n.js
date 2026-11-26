@@ -90,7 +90,8 @@
     "Login realizado": "Signed in",
     "Não foi possível autenticar.": "Could not sign in.",
     "Erro na autenticação": "Authentication error",
-    "Cole o link do YouTube ou vídeo MP4 aqui...": "Paste a YouTube link or MP4 video here...",
+    "Cole o link de um vídeo, live ou MP4 aqui...": "Paste a video, stream, or MP4 link here...",
+    "Informe o link direto de um vídeo, live ou arquivo MP4.": "Enter the direct link to a video, livestream, or MP4 file.",
     "Enviar arquivo": "Upload file",
     "Gerar cortes agora ›": "Generate clips now ›",
     "Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP": "Clip only your own or authorized content · Generate on the web or save as a draft for your AI via MCP",
@@ -528,7 +529,12 @@
     "Usado automaticamente por todos os usuários como padrão do servidor (cookies pessoais continuam tendo prioridade se o usuário configurar).": "Used automatically by all users as the server default (personal cookies still take priority if a user configures them).",
     "Salvar cookies globais": "Save global cookies",
     "Cookies globais atualizados no servidor": "Global cookies updated on server",
-    "Cookies globais removidos": "Global cookies removed"
+    "Cookies globais removidos": "Global cookies removed",
+    "transcrevendo o áudio": "transcribing audio",
+    "automática": "automatic",
+    "Análise": "Analysis",
+    "Mídia": "Media",
+    "Clipes": "Clips"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -743,7 +749,47 @@
     "publish interrupted by server restart — verify before retrying": "publicação interrompida pelo reinício do servidor — verifique antes de tentar novamente",
     "uploaded video file is no longer on disk after server restart": "o arquivo enviado não está mais em disco após o reinício do servidor",
     "source video missing after server restart": "vídeo original ausente após o reinício do servidor",
-    "video file missing on disk after server restart": "arquivo de vídeo ausente em disco após o reinício do servidor"
+    "video file missing on disk after server restart": "arquivo de vídeo ausente em disco após o reinício do servidor",
+    "Analysis started": "Análise iniciada",
+    "Video media ready": "Mídia do vídeo pronta",
+    "Obtaining video media...": "Obtendo mídia do vídeo...",
+    "Failed to obtain video media": "Falha ao obter a mídia do vídeo",
+    "Processing audio and captions...": "Processando áudio e legendas...",
+    "Transcription skipped": "Transcrição pulada",
+    "Transcript ready": "Transcrição pronta",
+    "Continuing without transcript": "Continuando sem transcrição",
+    "Selecting best clips...": "Selecionando melhores clipes...",
+    "Clip selection completed": "Seleção de clipes concluída",
+    "Ready": "Pronto",
+    "Draft saved": "Rascunho salvo",
+    "Processing failed": "Falha no processamento",
+    "transcribing audio": "transcrevendo o áudio",
+    "fetching captions": "buscando legendas",
+    "captions loaded": "legendas carregadas",
+    "resuming download": "retomando download",
+    "resuming transcription": "retomando transcrição",
+    "resuming clip selection": "retomando seleção de cortes",
+    "queued": "na fila",
+    "Could not download video.": "Não foi possível baixar o vídeo.",
+    "Audio transcription failed.": "Falha na transcrição do áudio.",
+    "Video processing failed.": "Falha ao processar o vídeo.",
+    "Audio extraction failed.": "Falha ao extrair o áudio.",
+    "Processing failed on server.": "Falha no processamento no servidor.",
+    "Captions loaded automatically.": "Legendas carregadas automaticamente.",
+    "Original video is unavailable on the server; import it again.": "O vídeo original não está disponível no servidor; importe novamente.",
+    "Automatic processing warning.": "Aviso de processamento automático.",
+    "Paste the direct link to a video, livestream, or media file.": "Cole o link direto de um vídeo, live ou arquivo de mídia.",
+    "Paste the direct link to a video or livestream, not a channel or playlist.": "Cole o link direto de um vídeo ou live, não de um canal ou playlist.",
+    "Could not load video from this URL.": "Não foi possível carregar o vídeo a partir deste link.",
+    "This channel or livestream is currently offline.": "Este canal ou live está offline no momento.",
+    "Unsupported URL or no video found at this link.": "Link não suportado ou nenhum vídeo encontrado neste endereço.",
+    "Unsupported URL or video downloader is unavailable on this server.": "Link não suportado ou baixador de vídeos indisponível neste servidor.",
+    "Video is unavailable or unsupported.": "Vídeo indisponível ou não suportado.",
+    "Video not found or unavailable.": "Vídeo não encontrado ou indisponível.",
+    "Video unavailable or invalid YouTube link.": "Vídeo indisponível ou link do YouTube inválido.",
+    "Invalid thumbnail link": "Link de miniatura inválido",
+    "Could not load thumbnail": "Não foi possível carregar a miniatura",
+    "processing": "processando"
   };
 
   var PT_PATTERNS = [
@@ -777,6 +823,12 @@
     }],
     [/^video is still being processed \(status: (.+?)\)(?:; wait for it to finish)?$/, function (m) {
       return "o vídeo ainda está sendo processado (status: " + m[1] + ")";
+    }],
+    [/^downloading video \((\d+)%\)$/, function (m) {
+      return "baixando o vídeo (" + m[1] + "%)";
+    }],
+    [/^transcribing audio \((\d+)%\)$/, function (m) {
+      return "transcrevendo o áudio (" + m[1] + "%)";
     }]
   ];
 
@@ -833,7 +885,8 @@
     "Login realizado": "Sesión iniciada",
     "Não foi possível autenticar.": "No se pudo iniciar sesión.",
     "Erro na autenticação": "Error de autenticación",
-    "Cole o link do YouTube ou vídeo MP4 aqui...": "Pega un enlace de YouTube o video MP4 aquí...",
+    "Cole o link de um vídeo, live ou MP4 aqui...": "Pega el enlace de un video, directo o MP4 aquí...",
+    "Informe o link direto de um vídeo, live ou arquivo MP4.": "Ingresa el enlace directo de un video, directo o archivo MP4.",
     "Enviar arquivo": "Subir archivo",
     "Gerar cortes agora ›": "Generar clips ahora ›",
     "Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP": "Recorta solo contenido tuyo o autorizado · Genera en la web o guarda como borrador para tu IA vía MCP",
@@ -1398,7 +1451,52 @@
     "Usado automaticamente por todos os usuários como padrão do servidor (cookies pessoais continuam tendo prioridade se o usuário configurar).": "Se usa automáticamente para todos los usuarios como predeterminado del servidor (las cookies personales siguen teniendo prioridad si un usuario las configura).",
     "Salvar cookies globais": "Guardar cookies globales",
     "Cookies globais atualizados no servidor": "Cookies globales actualizadas en el servidor",
-    "Cookies globais removidos": "Cookies globales eliminadas"
+    "Cookies globais removidos": "Cookies globales eliminadas",
+    "transcrevendo o áudio": "transcribiendo el audio",
+    "automática": "automática",
+    "Análise": "Análisis",
+    "Mídia": "Video",
+    "Clipes": "Clips",
+    "Analysis started": "Análisis iniciado",
+    "Video media ready": "Video listo",
+    "Obtaining video media...": "Obteniendo el video...",
+    "Failed to obtain video media": "Error al obtener el video",
+    "Processing audio and captions...": "Procesando audio y subtítulos...",
+    "Transcription skipped": "Transcripción omitida",
+    "Transcript ready": "Transcripción lista",
+    "Continuing without transcript": "Continuando sin transcripción",
+    "Selecting best clips...": "Seleccionando mejores clips...",
+    "Clip selection completed": "Selección de clips completada",
+    "Ready": "Listo",
+    "Draft saved": "Borrador guardado",
+    "Processing failed": "Error en el procesamiento",
+    "transcribing audio": "transcribiendo el audio",
+    "fetching captions": "buscando subtítulos",
+    "captions loaded": "subtítulos cargados",
+    "resuming download": "reanudando descarga",
+    "resuming transcription": "reanudando transcripción",
+    "resuming clip selection": "reanudando selección de clips",
+    "queued": "en cola",
+    "Could not download video.": "No se pudo descargar el video.",
+    "Audio transcription failed.": "Falló la transcripción del audio.",
+    "Video processing failed.": "Error al procesar el video.",
+    "Audio extraction failed.": "Error al extraer el audio.",
+    "Processing failed on server.": "Error de procesamiento en el servidor.",
+    "Captions loaded automatically.": "Subtítulos cargados automáticamente.",
+    "Original video is unavailable on the server; import it again.": "El video original no está disponible en el servidor; impórtalo de nuevo.",
+    "Automatic processing warning.": "Aviso de procesamiento automático.",
+    "Paste the direct link to a video, livestream, or media file.": "Pega el enlace directo de un video, directo o archivo de medios.",
+    "Paste the direct link to a video or livestream, not a channel or playlist.": "Pega el enlace directo de un video o directo, no de un canal o playlist.",
+    "Could not load video from this URL.": "No se pudo cargar el video desde este enlace.",
+    "This channel or livestream is currently offline.": "Este canal o directo está desconectado en este momento.",
+    "Unsupported URL or no video found at this link.": "Enlace no compatible o no se encontró ningún video aquí.",
+    "Unsupported URL or video downloader is unavailable on this server.": "Enlace no compatible o descargador de videos no disponible en este servidor.",
+    "Video is unavailable or unsupported.": "Video no disponible o no compatible.",
+    "Video not found or unavailable.": "Video no encontrado o no disponible.",
+    "Video unavailable or invalid YouTube link.": "Video no disponible o enlace de YouTube inválido.",
+    "Invalid thumbnail link": "Enlace de miniatura inválido",
+    "Could not load thumbnail": "No se pudo cargar la miniatura",
+    "processing": "procesando"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
@@ -1498,7 +1596,9 @@
     }],
     [/^Ativo \((\d+) ms\)$/, function (m) { return "Activo (" + m[1] + " ms)"; }],
     [/^Indisponível \((.+)\)$/, function (m) { return "No disponible (" + m[1] + ")"; }],
-    [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }]
+    [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }],
+    [/^downloading video \((\d+)%\)$/, function (m) { return "descargando el video (" + m[1] + "%)"; }],
+    [/^transcribing audio \((\d+)%\)$/, function (m) { return "transcribiendo el audio (" + m[1] + "%)"; }]
   ];
 
   var DICTS = { en: EN, pt: PT, es: ES };

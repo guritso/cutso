@@ -365,30 +365,42 @@ app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
 
 // ---------- videos ----------
 
+app.get("/api/videos/thumb-proxy", currentUser, async (req: AuthedRequest, res) => {
+  const token = String(req.query.t || "");
+  const verified = services.verifyThumbnailProxyToken(token);
+  if (!verified) {
+    res.status(400).end();
+    return;
+  }
+  const img = await services.fetchSafeImageBuffer(verified.url, verified.referer || undefined);
+  if (!img) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader("Cache-Control", "private, max-age=300");
+  res.type(img.contentType).send(img.buf);
+});
+
 app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   try {
     services.assertSafeExternalUrl(url);
+    const meta = await services.probeUrlMetadata(url, req.uid);
+    res.json(meta);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid URL" });
-    return;
+    const status = err instanceof services.UnsupportedVideoUrlError ? err.status : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : "invalid URL" });
   }
-  const meta = await services.probeUrlMetadata(url, req.uid);
-  res.json(meta);
 });
 
-app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
+app.post("/api/videos", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
+  const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
+  const rawMeta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
   try {
     services.assertSafeExternalUrl(url);
-  } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid URL" });
-    return;
-  }
-  const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
-  const meta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
-  try {
-    res.json(services.addVideoUrl(url, req.uid!, options, meta));
+    const verifiedMeta = await services.ensureSupportedVideoUrl(url, req.uid!, rawMeta);
+    res.json(services.addVideoUrl(url, req.uid!, options, verifiedMeta));
   } catch (err) {
     const status = err instanceof services.MaintenanceModeError ? 503 : 400;
     res.status(status).json({ detail: err instanceof Error ? err.message : "invalid parameters" });
@@ -421,17 +433,24 @@ app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: A
 });
 
 app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
+  const admin = auth.isAdmin(req.uid!);
   const vs = db.videos.where("user_id", req.uid!)
     .sort((a, b) => b.created_at - a.created_at)
     .map((v) => {
       const clipsCount = db.clips.where("video_id", v.id).length;
       const latestJob = services.findLatestVideoJob(v.id);
+      const safeVideo = services.sanitizeVideoForUser(v, admin, latestJob);
       return {
-        ...v,
+        ...safeVideo,
         analysis_engine: services.resolveAnalysisEngine(v),
         clips_count: clipsCount,
         progress: latestJob?.progress ?? null,
-        message: latestJob?.message ?? null,
+        message: admin
+          ? (latestJob?.message ?? null)
+          : services.sanitizeMessageForUser(latestJob?.message),
+        estimated_remaining_seconds: latestJob
+          ? services.estimateJobEtaSeconds(latestJob, v.duration, v.status)
+          : null,
       };
     });
   res.json(vs);
@@ -439,25 +458,62 @@ app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
 
 app.get("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
+  const admin = auth.isAdmin(req.uid!);
   const sort = req.query.sort === "chronological" ? "chronological" : "score";
   const latestJob = services.findLatestVideoJob(v.id);
+  const safeVideo = services.sanitizeVideoForUser(v, admin, latestJob);
   res.json({
-    ...v,
+    ...safeVideo,
     analysis_engine: services.resolveAnalysisEngine(v),
     clips: services.listClips(v.id, sort),
     progress: latestJob?.progress ?? (v.status === "ready" || v.status === "draft" ? 100 : null),
-    message: latestJob?.message ?? null,
-    logs: latestJob?.logs ?? v.logs ?? [],
+    message: admin
+      ? (latestJob?.message ?? null)
+      : services.sanitizeMessageForUser(latestJob?.message),
+    estimated_remaining_seconds: latestJob
+      ? services.estimateJobEtaSeconds(latestJob, v.duration, v.status)
+      : null,
+    logs: admin
+      ? (latestJob?.logs ?? v.logs ?? [])
+      : services.buildGenericVideoLogs(v, latestJob),
   });
 });
 
-app.get("/api/videos/:videoId/thumb.jpg", currentUser, (req: AuthedRequest, res) => {
+app.get("/api/videos/:videoId/thumb.jpg", currentUser, async (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
-  if (!v.thumbnail_path || !fs.existsSync(v.thumbnail_path)) {
+  let thumbFile = v.thumbnail_path && fs.existsSync(v.thumbnail_path) ? path.resolve(v.thumbnail_path) : null;
+  if (!thumbFile && v.thumbnail_url) {
+    const vDir = path.join(VIDEOS_DIR, v.id);
+    fs.mkdirSync(vDir, { recursive: true });
+    const targetPath = path.join(vDir, "thumb.jpg");
+    if (await services.downloadThumbnail(v.thumbnail_url, targetPath, v.source_url || undefined)) {
+      v.thumbnail_path = targetPath;
+      db.videos.update(v);
+      thumbFile = path.resolve(targetPath);
+    }
+  }
+  if (!thumbFile || !fs.existsSync(thumbFile)) {
     res.status(404).end();
     return;
   }
-  res.type("image/jpeg").sendFile(path.resolve(v.thumbnail_path));
+  try {
+    const head = Buffer.alloc(12);
+    const fd = fs.openSync(thumbFile, "r");
+    try {
+      fs.readSync(fd, head, 0, 12, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const ct =
+      head.subarray(0, 4).toString("ascii") === "RIFF" && head.subarray(8, 12).toString("ascii") === "WEBP"
+        ? "image/webp"
+        : head[0] === 0x89 && head[1] === 0x50
+          ? "image/png"
+          : "image/jpeg";
+    res.type(ct).sendFile(thumbFile);
+  } catch {
+    res.type("image/jpeg").sendFile(thumbFile);
+  }
 });
 
 app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) => {
@@ -471,7 +527,12 @@ app.get("/api/videos/:videoId/source", currentUser, (req: AuthedRequest, res) =>
 
 app.get("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
-  res.json(db.transcripts.get(v.id) || { language: "und", duration: v.duration || 0, source: "none", segments: [] });
+  const tr = db.transcripts.get(v.id) || { language: "und", duration: v.duration || 0, source: "none", segments: [] };
+  if (!auth.isAdmin(req.uid!) && tr.source === "whisper") {
+    res.json({ ...tr, source: "automatic" });
+    return;
+  }
+  res.json(tr);
 });
 
 app.post("/api/videos/:videoId/transcribe", currentUser, (req: AuthedRequest, res) => {
@@ -537,7 +598,7 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
       clips: out.clips,
       engine: out.engine,
       ai_error: out.ai_error,
-      warning: out.warning,
+      warning: auth.isAdmin(req.uid!) ? out.warning : services.sanitizeWarningForUser(out.warning),
     });
   } catch (err) {
     const status = err instanceof services.MaintenanceModeError ? 503 : 400;
@@ -583,20 +644,23 @@ app.post("/api/clips/:clipId/render", currentUser, (req: AuthedRequest, res) => 
 
 app.get("/api/clips/:clipId/renders", currentUser, (req: AuthedRequest, res) => {
   const c = ownClip(String(req.params.clipId), req.uid!);
+  const admin = auth.isAdmin(req.uid!);
   const rs = [...db.renders.values()]
     .filter((r) => r.clip_id === c.id)
-    .sort((a, b) => b.created_at - a.created_at);
+    .sort((a, b) => b.created_at - a.created_at)
+    .map((r) => services.sanitizeRenderForUser(r, admin));
   res.json(rs);
 });
 
 app.get("/api/renders", currentUser, (req: AuthedRequest, res) => {
+  const admin = auth.isAdmin(req.uid!);
   const rows = [...db.renders.values()]
     .map((r) => {
       const clip = db.clips.get(r.clip_id);
       const video = clip ? db.videos.get(clip.video_id) : undefined;
       if (!clip || !video || video.user_id !== req.uid) return null;
       return {
-        ...r,
+        ...services.sanitizeRenderForUser(r, admin),
         clip_title: clip.title,
         video_id: video.id,
         video_title: video.title,
@@ -634,7 +698,17 @@ app.get("/api/jobs/:jobId", currentUser, (req: AuthedRequest, res) => {
     res.status(404).json({ detail: "job not found" });
     return;
   }
-  const snap = services.getJobSnapshot(j.id, req.uid!, auth.getRequestOrigin(req));
+  const admin = auth.isAdmin(req.uid!);
+  const snap = services.getJobSnapshot(j.id, req.uid!, auth.getRequestOrigin(req), admin);
+  if (!admin) {
+    res.json({
+      id: j.id,
+      kind: j.kind,
+      user_id: j.user_id,
+      ...snap,
+    });
+    return;
+  }
   res.json({ ...j, ...snap });
 });
 

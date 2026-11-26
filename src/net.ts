@@ -12,6 +12,15 @@ export function isPrivateOrLocalHost(hostname: string): boolean {
     return true;
   }
   if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
+  const v4MappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (v4MappedHex) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    const lo = parseInt(v4MappedHex[2], 16);
+    const mappedIp = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    return isPrivateOrLocalHost(mappedIp);
+  }
+  const v4MappedDot = h.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
+  if (v4MappedDot) return isPrivateOrLocalHost(v4MappedDot[1]);
   const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
     const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
@@ -19,6 +28,7 @@ export function isPrivateOrLocalHost(hostname: string): boolean {
       a === 0 ||
       a === 10 ||
       a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) ||
@@ -39,6 +49,9 @@ export function assertSafeExternalUrl(rawUrl: string): URL {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("enter a valid http(s) URL");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("invalid URL");
   }
   if (isPrivateOrLocalHost(parsed.hostname)) {
     throw new Error("private or local network address not allowed");
