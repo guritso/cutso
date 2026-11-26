@@ -16,6 +16,22 @@ const STATUS_LABELS = {
 };
 const statusText = (st) => STATUS_LABELS[st] || st || "";
 
+function queueStageLabel(stage) {
+  if (stage === "transcribe") return "Na fila de transcrição";
+  if (stage === "render") return "Na fila de renderização";
+  if (stage === "download") return "Na fila de download";
+  return "Na fila";
+}
+
+function queueStatusText(item) {
+  const base = queueStageLabel(item?.queue_stage);
+  const pos = Number(item?.queue_position || 0);
+  const tot = Number(item?.queue_total || 0);
+  if (pos > 0 && tot > 0) return `${base} (${pos} de ${tot})`;
+  if (pos > 0) return `${base} (posição ${pos})`;
+  return base;
+}
+
 const $ = (s, r = document) => r.querySelector(s);
 const app = $("#app");
 const sidebar = $("#sidebar");
@@ -88,6 +104,7 @@ function saveConfigurePrefs(st) {
         showCredits: st.showCredits,
         creditsText: st.creditsText,
         skipTranscription: st.skipTranscription,
+        autoRenderOnAi: Boolean(st.autoRenderOnAi),
       })
     );
   } catch {}
@@ -787,7 +804,8 @@ async function viewHome() {
         const fallbackAttr = !hasLocalThumb && !preferProxy && proxyThumb
           ? ` data-proxy="${esc(proxyThumb)}"`
           : "";
-        const statusCls = v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "warn";
+        const isQueued = v.status === "queued";
+        const statusCls = v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : isQueued ? "queue" : "warn";
         const statusLabel =
           v.status === "ready"
             ? `${v.clips_count} cortes`
@@ -795,7 +813,9 @@ async function viewHome() {
               ? "Rascunho MCP"
               : v.status === "failed"
                 ? "Falhou"
-                : v.message || statusText(v.status);
+                : isQueued
+                  ? queueStatusText(v)
+                  : v.message || statusText(v.status);
         return `
           <a class="project-card" href="#/v/${v.id}">
             <div class="thumb-wrap">
@@ -816,7 +836,9 @@ async function viewHome() {
               ${
                 ["ready", "failed", "draft"].includes(v.status)
                   ? ""
-                  : `<div class="bar"><i style="width:${v.progress || 10}%"></i></div>`
+                  : isQueued
+                    ? `<div class="bar queued"><i style="width:100%"></i></div>`
+                    : `<div class="bar"><i style="width:${v.progress || 10}%"></i></div>`
               }
               ${v.error ? `<div class="err">${esc(v.error)}</div>` : ""}
             </div>
@@ -923,6 +945,7 @@ function viewConfigure() {
     showCredits: Boolean(savedPrefs?.showCredits),
     creditsText: typeof savedPrefs?.creditsText === "string" ? savedPrefs.creditsText : "",
     skipTranscription: Boolean(savedPrefs?.skipTranscription),
+    autoRenderOnAi: Boolean(savedPrefs?.autoRenderOnAi),
     showLogs: autoLogsEnabled(),
   };
 
@@ -1184,6 +1207,15 @@ function viewConfigure() {
             <input type="checkbox" id="cfgSkipTr" ${state.skipTranscription ? "checked" : ""}>
             <span>Pular transcrição (vídeo sem fala)</span>
           </label>
+          <label class="check-row" style="margin-top:2px" title="${(CFG.ai?.configured || CFG.gemini_configured) ? "" : "Configure uma IA nas Configurações ou no servidor para ativar"}">
+            <input type="checkbox" id="cfgAutoRender" ${state.autoRenderOnAi && (CFG.ai?.configured || CFG.gemini_configured) ? "checked" : ""} ${(CFG.ai?.configured || CFG.gemini_configured) ? "" : "disabled"}>
+            <span>Renderizar todos automaticamente (apenas com IA)</span>
+          </label>
+          ${
+            !(CFG.ai?.configured || CFG.gemini_configured)
+              ? `<div class="mut" style="font-size:11.5px;margin:-8px 0 0 23px">Requer IA configurada (não executa em heurística ou rascunho).</div>`
+              : ""
+          }
           <label class="check-row" style="margin-top:2px">
             <input type="checkbox" id="cfgShowLogs" ${state.showLogs ? "checked" : ""}>
             <span>Abrir logs ao gerar</span>
@@ -1350,6 +1382,12 @@ function viewConfigure() {
       state.skipTranscription = e.target.checked;
       saveConfigurePrefs(state);
     };
+    if ($("#cfgAutoRender")) {
+      $("#cfgAutoRender").onchange = (e) => {
+        state.autoRenderOnAi = e.target.checked;
+        saveConfigurePrefs(state);
+      };
+    }
     $("#cfgShowLogs").onchange = (e) => {
       state.showLogs = e.target.checked;
       setAutoLogsEnabled(state.showLogs);
@@ -1374,6 +1412,7 @@ function viewConfigure() {
         startBtn.textContent = d.kind === "file" ? "Enviando arquivo..." : "Iniciando análise...";
       }
 
+      const aiReady = Boolean(CFG.ai?.configured || CFG.gemini_configured);
       const options = {
         trim_start: state.trimStart,
         trim_end: state.trimEnd,
@@ -1396,6 +1435,7 @@ function viewConfigure() {
         show_credits: state.showCredits,
         credits_text: state.creditsText,
         skip_transcription: state.skipTranscription,
+        auto_render_on_ai: saveAsDraft ? false : Boolean(state.autoRenderOnAi && aiReady),
         save_as_draft: saveAsDraft,
       };
       try {
@@ -1466,20 +1506,26 @@ function renderPipelineSteps(v, tr, engineLabel) {
 
   let s1State = "pending";
   let s1Sub = "aguardando";
-  if (st === "queued" || st === "downloading") {
+  if (st === "queued" && v.queue_stage !== "transcribe" && !v.has_real_media) {
+    s1State = "queued";
+    s1Sub = queueStatusText({ ...v, queue_stage: v.queue_stage || "download" });
+  } else if (st === "downloading") {
     s1State = "active";
     s1Sub = v.message || "baixando o vídeo";
   } else if (st === "failed" && !v.has_real_media) {
     s1State = "error";
     s1Sub = "falha no download";
-  } else if (v.has_real_media || ["transcribing", "selecting", "ready", "draft"].includes(st)) {
+  } else if (v.has_real_media || ["transcribing", "selecting", "ready", "draft"].includes(st) || (st === "queued" && v.queue_stage === "transcribe")) {
     s1State = "done";
     s1Sub = `${v.resolution || "MP4"}${v.duration ? ` · ${fmt(v.duration)}` : ""}`;
   }
 
   let s2State = "pending";
   let s2Sub = "aguardando";
-  if (st === "transcribing") {
+  if (st === "queued" && (v.queue_stage === "transcribe" || v.has_real_media)) {
+    s2State = "queued";
+    s2Sub = queueStatusText({ ...v, queue_stage: "transcribe" });
+  } else if (st === "transcribing") {
     s2State = "active";
     s2Sub = v.message || (isAdmin() ? "transcrevendo o áudio (Whisper)" : "transcrevendo o áudio");
   } else if (st === "failed" && v.has_real_media && segCount === 0) {
@@ -1567,6 +1613,8 @@ function renderLogsPanel(logs) {
 }
 
 const CLIP_SORT = new Map();
+const CLIP_VIEW_MODE = new Map(); // videoId -> "grid" | "full"
+const EXPANDED_CLIPS = new Set(); // clipId
 
 async function viewVideo(id) {
   const prevTrEl = $("#trEdit");
@@ -1590,10 +1638,13 @@ async function viewVideo(id) {
   renderShell("home", v.title || "Vídeo", "#/");
 
   const isDraft = v.status === "draft";
+  const isQueued = v.status === "queued";
   const isProcessing = !["ready", "failed", "draft"].includes(v.status);
   const logs = Array.isArray(v.logs) ? v.logs : [];
   const logsOpen = OPEN_LOGS.has(id);
   const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
+  const defaultViewMode = (v.options?.auto_render_on_ai || v.has_renders) ? "grid" : "full";
+  const viewMode = CLIP_VIEW_MODE.get(id) || defaultViewMode;
   const engineLabel =
     v.ai_label
       ? v.ai_label
@@ -1617,8 +1668,8 @@ async function viewVideo(id) {
             ${v.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(v.duration)}</span>` : ""}
             ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
             <span aria-hidden="true">·</span>
-            <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : "warn"}">${
-              esc(statusText(v.status))
+            <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : isQueued ? "queue" : "warn"}">${
+              esc(isQueued ? queueStatusText(v) : statusText(v.status))
             }</span>
             ${v.status === "ready" ? `<span aria-hidden="true">·</span><span>${esc(engineLabel)}</span>` : ""}
           </div>
@@ -1643,13 +1694,19 @@ async function viewVideo(id) {
 
       ${
         isProcessing
-          ? `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
-             <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
-               <div class="mut">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span>${
-                 v.estimated_remaining_seconds > 0 ? ` · <span class="num">~${fmt(v.estimated_remaining_seconds)}</span>` : ""
-               }</div>
-               ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
-             </div>`
+          ? isQueued
+            ? `<div class="bar queued" style="margin-top:12px"><i style="width:100%"></i></div>
+               <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
+                 <div class="mut"><span class="status-text queue">${esc(queueStatusText(v))}</span> · Aguardando vaga disponível na fila...</div>
+                 ${v.queue_stage === "transcribe" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
+               </div>`
+            : `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
+               <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
+                 <div class="mut">${esc(v.message || "Analisando vídeo e preparando transcrição...")} · <span class="num">${pct}%</span>${
+                   v.estimated_remaining_seconds > 0 ? ` · <span class="num">~${fmt(v.estimated_remaining_seconds)}</span>` : ""
+                 }</div>
+                 ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
+               </div>`
           : ""
       }
 
@@ -1723,7 +1780,11 @@ async function viewVideo(id) {
       <h2 class="section-title">Cortes sugeridos (${v.clips.length})</h2>
       ${
         v.clips.length
-          ? `<div class="row" style="gap:8px">
+          ? `<div class="row" style="gap:8px;flex-wrap:wrap">
+               <div class="seg-tabs" role="tablist" aria-label="Modo de exibição dos cortes">
+                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" id="clipViewGrid">Prévias (Grid)</button>
+                 <button type="button" class="seg-tab ${viewMode === "full" ? "active" : ""}" id="clipViewFull">Editor completo</button>
+               </div>
                ${v.clips.length > 1 ? `<select class="field" id="clipSort" style="width:auto;padding:5px 10px;font-size:12.5px">
                  <option value="score" ${sortMode === "score" ? "selected" : ""}>Ordem: Melhor nota</option>
                  <option value="chronological" ${sortMode === "chronological" ? "selected" : ""}>Ordem: Cronológica</option>
@@ -1733,9 +1794,9 @@ async function viewVideo(id) {
           : ""
       }
     </div>
-    <div id="clips" class="clips-list">
+    <div id="clips" class="${viewMode === "grid" ? "clips-grid" : "clips-list"}">
       ${
-        v.clips.map((c) => clipCard(c, v)).join("") ||
+        v.clips.map((c) => clipCard(c, v, viewMode)).join("") ||
         `<div class="empty-state">${
           isProcessing
             ? "Aguardando análise concluir..."
@@ -1792,6 +1853,19 @@ async function viewVideo(id) {
         btn.disabled = false;
         btn.textContent = "Pular transcrição";
       }
+    };
+  }
+
+  if ($("#clipViewGrid")) {
+    $("#clipViewGrid").onclick = () => {
+      CLIP_VIEW_MODE.set(id, "grid");
+      viewVideo(id).catch((err) => toast(err.message));
+    };
+  }
+  if ($("#clipViewFull")) {
+    $("#clipViewFull").onclick = () => {
+      CLIP_VIEW_MODE.set(id, "full");
+      viewVideo(id).catch((err) => toast(err.message));
     };
   }
 
@@ -1869,8 +1943,9 @@ async function viewVideo(id) {
       for (const c of v.clips) {
         try {
           const cardEl = $("#c" + c.id);
-          const f = cardEl ? readClipFields(cardEl) : null;
-          const o = cardEl ? readClipOptions(cardEl) : {
+          const hasEditForm = Boolean(cardEl && $('[data-o="smart_framing"]', cardEl));
+          const f = hasEditForm ? readClipFields(cardEl) : null;
+          const o = hasEditForm ? readClipOptions(cardEl) : {
             smart_framing: c.options?.smart_framing ?? null,
             mode: c.options?.mode ?? v.options?.mode ?? "fill",
             crop_x: c.options?.crop_x ?? 0.5,
@@ -1902,13 +1977,17 @@ async function viewVideo(id) {
           }
         }
       }
-      if (started) toast(`${started} renderizações iniciadas`);
-      else toast("Não foi possível iniciar as renderizações");
+      if (started) {
+        if (!CLIP_VIEW_MODE.has(id)) CLIP_VIEW_MODE.set(id, "grid");
+        toast(`${started} renderizações iniciadas`);
+      } else {
+        toast("Não foi possível iniciar as renderizações");
+      }
       viewVideo(id);
     };
   }
 
-  v.clips.forEach((c) => wireClip(c, v));
+  v.clips.forEach((c) => wireClip(c, v, viewMode));
 }
 
 function readClipFields(el) {
@@ -1954,8 +2033,35 @@ function formatCropLabel(cropVal) {
   return `${pct}% (${side})`;
 }
 
-function clipCard(c, v) {
+function clipCard(c, v, viewMode = "full") {
   const d = c.end - c.start;
+  const isExpanded = viewMode !== "grid" || EXPANDED_CLIPS.has(c.id);
+  if (!isExpanded) {
+    return `
+      <div class="clip-grid-card" id="c${c.id}">
+        <div class="clip-grid-head">
+          <span class="score-box sm">${c.score ?? "-"}</span>
+          <div class="grow" style="min-width:0">
+            <div class="clip-grid-title" data-no-i18n>${esc(c.title || "Corte")}</div>
+            <div class="meta-line" style="margin-top:2px;font-size:11.5px">
+              <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
+            </div>
+          </div>
+        </div>
+        <div class="render-preview-box" data-r>
+          <div class="render-slot-frame">
+            <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
+            <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
+          </div>
+        </div>
+        <div class="row clip-grid-foot">
+          <button type="button" class="btn ghost sm grow" data-expand-clip="${c.id}">Expandir / Editar</button>
+          <button type="button" class="btn sm" data-a="render-quick">Renderizar</button>
+        </div>
+      </div>
+    `;
+  }
+
   const opts = c.options || {};
   const videoSmartFraming = v.options?.smart_framing ?? "off";
   const clipSmartFraming = opts.smart_framing ?? "";
@@ -1976,12 +2082,15 @@ function clipCard(c, v) {
   const defCropX = Number.isFinite(Number(opts.crop_x)) ? Number(opts.crop_x) : 0.5;
 
   return `
-    <div class="clip-card" id="c${c.id}">
+    <div class="clip-card${viewMode === "grid" ? " clip-card-expanded" : ""}" id="c${c.id}">
       <div>
         <div class="row" style="align-items:flex-start;margin-bottom:12px">
           <span class="score-box">${c.score ?? "-"}</span>
           <div class="grow">
-            <input class="field" data-f="title" value="${esc(c.title)}">
+            <div class="row" style="gap:8px;align-items:center">
+              <input class="field grow" data-f="title" value="${esc(c.title)}">
+              ${viewMode === "grid" ? `<button type="button" class="btn ghost sm" data-collapse-clip="${c.id}">Recolher prévia</button>` : ""}
+            </div>
             <div class="meta-line" style="margin-top:6px">
               <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
               <span aria-hidden="true">·</span>
@@ -2086,21 +2195,40 @@ function clipCard(c, v) {
   `;
 }
 
-function wireClip(c, v) {
+function wireClip(c, v, viewMode = "full") {
   const el = $("#c" + c.id);
+  if (!el) return;
   const fields = () => readClipFields(el);
   const clipOptions = () => readClipOptions(el);
+
+  const toggleExpand = (expand) => {
+    if (expand) EXPANDED_CLIPS.add(c.id);
+    else EXPANDED_CLIPS.delete(c.id);
+    const holder = document.createElement("div");
+    holder.innerHTML = clipCard(c, v, viewMode).trim();
+    const nextEl = holder.firstElementChild;
+    if (nextEl && el.parentNode) {
+      el.replaceWith(nextEl);
+      wireClip(c, v, viewMode);
+    }
+  };
+  const expBtn = $("[data-expand-clip]", el);
+  if (expBtn) expBtn.onclick = () => toggleExpand(true);
+  const colBtn = $("[data-collapse-clip]", el);
+  if (colBtn) colBtn.onclick = () => toggleExpand(false);
 
   const cropRange = $('[data-o="crop_x"]', el);
   const framingSelect = $('[data-o="smart_framing"]', el);
   const modeSelect = $('[data-o="mode"]', el);
-  const syncFraming = () => {
-    const automatic = (framingSelect.value || v.options?.smart_framing) === "auto";
-    modeSelect.disabled = automatic;
-    cropRange.disabled = automatic;
-  };
-  framingSelect.onchange = syncFraming;
-  syncFraming();
+  if (framingSelect && modeSelect && cropRange) {
+    const syncFraming = () => {
+      const automatic = (framingSelect.value || v.options?.smart_framing) === "auto";
+      modeSelect.disabled = automatic;
+      cropRange.disabled = automatic;
+    };
+    framingSelect.onchange = syncFraming;
+    syncFraming();
+  }
 
   const cropLbl = $("[data-croplbl]", el);
   if (cropRange && cropLbl) {
@@ -2153,10 +2281,19 @@ function wireClip(c, v) {
           ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
         </div>`;
     }
+    if (r.status === "queued") {
+      return `
+        <div class="render-slot-frame queued">
+          <span class="status-text queue">${esc(queueStatusText({ ...r, queue_stage: "render" }))}</span>
+          <div class="bar queued" style="width:100%;max-width:180px"><i style="width:100%"></i></div>
+          <div class="mut" style="font-size:12px">Aguardando vaga na fila de renderização...</div>
+        </div>`;
+    }
+    const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
     return `
       <div class="render-slot-frame active">
-        <span class="status-text warn">${esc(statusText(r.status))}</span>
-        <div class="bar" style="width:100%;max-width:180px"><i style="width:55%"></i></div>
+        <span class="status-text warn">${esc(statusText(r.status))} · <span class="num">${rPct}%</span></span>
+        <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
         <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
       </div>`;
   }
@@ -2302,6 +2439,41 @@ function wireClip(c, v) {
     };
   }
 
+  const quickRenderBtn = $('[data-a="render-quick"]', el);
+  if (quickRenderBtn) {
+    quickRenderBtn.onclick = async () => {
+      quickRenderBtn.disabled = true;
+      try {
+        const opts = c.options || {};
+        const reqOpts = clipRenderRequest({
+          smart_framing: opts.smart_framing ?? null,
+          mode: opts.mode ?? v.options?.mode ?? "fill",
+          crop_x: Number.isFinite(Number(opts.crop_x)) ? Number(opts.crop_x) : 0.5,
+          caption_style: opts.caption_style ?? v.options?.caption_style ?? "yellow",
+          caption_size: opts.caption_size ?? v.options?.caption_size ?? "md",
+          captions: (opts.captions ?? v.options?.captions) !== false,
+          uppercase: (opts.uppercase ?? v.options?.uppercase) !== false,
+          show_title: Boolean(opts.show_title ?? v.options?.show_title),
+          title_position: opts.title_position ?? v.options?.title_position ?? "top",
+          title_duration: opts.title_duration ?? v.options?.title_duration ?? "always",
+          title_background: opts.title_background ?? v.options?.title_background ?? "none",
+          show_credits: Boolean(opts.show_credits ?? v.options?.show_credits),
+          credits_text: typeof (opts.credits_text ?? v.options?.credits_text) === "string"
+            ? (opts.credits_text ?? v.options?.credits_text)
+            : "",
+        }, v);
+        await api(`/clips/${c.id}/render`, { method: "POST", body: reqOpts });
+        CLIP_PREVIEW_TAB.set(c.id, "current");
+        toast("Renderização iniciada");
+        renders();
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        if (document.body.contains(quickRenderBtn)) quickRenderBtn.disabled = false;
+      }
+    };
+  }
+
   const delClipBtn = $('[data-a="delclip"]', el);
   if (delClipBtn) {
     delClipBtn.onclick = async () => {
@@ -2345,7 +2517,9 @@ async function viewExports() {
           <div>
             <div class="project-title">${esc(r.clip_title || "Corte")}</div>
             <div class="meta-line" style="margin-top:4px">
-              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : "warn"}">${esc(statusText(r.status))}</span>
+              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : r.status === "queued" ? "queue" : "warn"}">${
+                esc(r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : r.status === "processing" ? `${statusText(r.status)} (${Math.max(8, Math.min(99, Number(r.progress ?? 35)))}%)` : statusText(r.status))
+              }</span>
               ${r.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(r.duration)}</span>` : ""}
               ${r.size ? `<span aria-hidden="true">·</span><span class="num">${(r.size / 1e6).toFixed(1)} MB</span>` : ""}
             </div>
@@ -2361,7 +2535,10 @@ async function viewExports() {
               : `${
                   r.error
                     ? `<div class="err">${esc(r.error)}</div>`
-                    : `<div class="bar"><i style="width:55%"></i></div>`
+                    : r.status === "queued"
+                      ? `<div class="bar queued"><i style="width:100%"></i></div>
+                         <div class="mut" style="font-size:12px">Aguardando vaga na fila de renderização...</div>`
+                      : `<div class="bar"><i style="width:${Math.max(8, Math.min(99, Number(r.progress ?? 35)))}%"></i></div>`
                 }
                  <div class="row">
                    <a class="btn ghost sm grow" href="#/v/${r.video_id}">Abrir</a>
@@ -2387,6 +2564,14 @@ async function viewExports() {
       }
     };
   });
+
+  if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
+    poll = setTimeout(() => {
+      if (location.hash === "#/exports") {
+        viewExports().catch(() => {});
+      }
+    }, 2500);
+  }
 }
 
 // ---------- agendar ----------
@@ -3217,6 +3402,7 @@ async function viewPosts() {
 let COOKIE_EDITOR_OPEN = false;
 let AI_EDITOR_OPEN = false;
 let ADMIN_COOKIE_EDITOR_OPEN = false;
+let ADMIN_AI_EDITOR_OPEN = false;
 
 function renderMaintCardHtml(st) {
   const s = st || {
@@ -3345,7 +3531,7 @@ async function viewSettings(freshToken = null) {
   const aiSummaryHtml = !ai.configured
     ? `<span class="status-text warn">Não configurado</span> — configure Gemini, OpenAI, Claude, OpenRouter ou API compatível`
     : ai.source === "server"
-      ? `<span class="status-text ok">Ativo</span> · <strong>IA padrão do servidor</strong>`
+      ? `<span class="status-text ok">Ativo</span> · <strong>IA padrão do servidor</strong>${ai.model ? ` <span class="mut">(${esc(ai.provider_name)} · <span class="mono">${esc(ai.model)}</span>)</span>` : ""}`
       : `<span class="status-text ok">Ativo</span> · <strong>${esc(ai.provider_name)}</strong>${ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""}${ai.api_key_hint ? ` · <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
 
   app.innerHTML = `
@@ -3763,6 +3949,42 @@ async function viewAdmin() {
   const pot = data.pot || {};
   const serverCookies = data.server_cookies || { configured: false, source: "none", cookie_count: 0, domains: [], updated_at: null };
   const envDefaults = data.env_defaults || {};
+  const conc = data.concurrency || {
+    download_concurrency: 2,
+    transcribe_concurrency: 1,
+    render_concurrency: 2,
+    queues: {
+      download: { active: 0, waiting: 0 },
+      transcribe: { active: 0, waiting: 0 },
+      render: { active: 0, waiting: 0 },
+    },
+  };
+  const qStats = conc.queues || {};
+  const defaultAi = data.default_ai || {
+    configured: false,
+    source: "none",
+    provider: "gemini",
+    provider_name: "Google Gemini",
+    model: "gemini-2.5-flash",
+    base_url: null,
+    api_key_hint: null,
+    providers: [],
+  };
+  const admProviders = Array.isArray(defaultAi.providers) ? defaultAi.providers : [];
+  const activeAdmProv = admProviders.find((p) => p.id === defaultAi.provider) || admProviders[0] || {
+    id: "gemini",
+    name: "Google Gemini",
+    default_model: "gemini-2.5-flash",
+    models: ["gemini-2.5-flash"],
+    needs_base_url: false,
+  };
+  const showAdminAiBox = !defaultAi.configured || ADMIN_AI_EDITOR_OPEN;
+  const adminAiSummary = !defaultAi.configured
+    ? `<span class="status-text warn">Não configurado</span> — defina provedor, modelo e chave padrão para todos os usuários`
+    : defaultAi.source === "env"
+      ? `<span class="status-text ok">Ativo via .env</span> · <strong>${esc(defaultAi.provider_name)}</strong>${defaultAi.model ? ` · <span class="mono">${esc(defaultAi.model)}</span>` : ""}${defaultAi.api_key_hint ? ` · <span class="mono">${esc(defaultAi.api_key_hint)}</span>` : ""}`
+      : `<span class="status-text ok">Ativo no painel</span> · <strong>${esc(defaultAi.provider_name)}</strong>${defaultAi.model ? ` · <span class="mono">${esc(defaultAi.model)}</span>` : ""}${defaultAi.api_key_hint ? ` · <span class="mono">${esc(defaultAi.api_key_hint)}</span>` : ""}`;
+
   const showAdminCookieBox = !serverCookies.configured || ADMIN_COOKIE_EDITOR_OPEN;
   const adminCookieSummary = !serverCookies.configured
     ? `<span class="status-text warn">Não configurado</span> — defina um cookies.txt geral para todos os usuários`
@@ -3774,6 +3996,94 @@ async function viewAdmin() {
     <div class="settings-compact">
       <div class="compact-card" id="maintCard">
         ${renderMaintCardHtml(SYS_STATUS)}
+      </div>
+
+      <div class="compact-card">
+        <div class="cookie-row" style="margin-bottom:12px">
+          <div>
+            <div style="font-weight:700;font-size:15px">Processamento simultâneo (filas)</div>
+            <div class="mut" style="margin-top:2px">Defina quantos downloads, transcrições (Whisper) e renderizações rodam ao mesmo tempo no servidor (1 a 16).</div>
+          </div>
+          <button class="btn sm" type="button" id="saveConcurrencyBtn">Salvar limites</button>
+        </div>
+        <div class="conc-grid">
+          <div class="conc-box">
+            <label class="field-label" style="margin-top:0" for="admDlConc">Downloads simultâneos</label>
+            <input class="field num" id="admDlConc" type="number" min="1" max="16" value="${esc(conc.download_concurrency)}">
+            <div class="mut" style="font-size:12px;margin-top:6px">Ativos: <span class="num">${qStats.download?.active ?? 0}</span> · Na fila: <span class="num">${qStats.download?.waiting ?? 0}</span></div>
+          </div>
+          <div class="conc-box">
+            <label class="field-label" style="margin-top:0" for="admTrConc">Transcrições simultâneas (Whisper)</label>
+            <input class="field num" id="admTrConc" type="number" min="1" max="16" value="${esc(conc.transcribe_concurrency)}">
+            <div class="mut" style="font-size:12px;margin-top:6px">Ativos: <span class="num">${qStats.transcribe?.active ?? 0}</span> · Na fila: <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
+          </div>
+          <div class="conc-box">
+            <label class="field-label" style="margin-top:0" for="admRnConc">Renderizações simultâneas</label>
+            <input class="field num" id="admRnConc" type="number" min="1" max="16" value="${esc(conc.render_concurrency)}">
+            <div class="mut" style="font-size:12px;margin-top:6px">Ativos: <span class="num">${qStats.render?.active ?? 0}</span> · Na fila: <span class="num">${qStats.render?.waiting ?? 0}</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="compact-card">
+        <div class="cookie-row">
+          <div>
+            <div style="font-weight:700;font-size:15px">IA padrão do servidor</div>
+            <div class="mut" style="margin-top:2px">${adminAiSummary}</div>
+          </div>
+          <div class="row" style="gap:8px">
+            ${
+              defaultAi.configured && !ADMIN_AI_EDITOR_OPEN
+                ? `<button class="btn ghost sm" type="button" id="testAdminAiQuick">Testar</button>
+                   <button class="btn ghost sm" type="button" id="editAdminAiBtn">${defaultAi.source === "env" ? "Substituir no painel" : "Alterar"}</button>`
+                : ""
+            }
+            ${
+              defaultAi.source === "server"
+                ? `<button class="btn danger sm" type="button" id="delAdminAiBtn">Remover</button>`
+                : ""
+            }
+          </div>
+        </div>
+        ${
+          showAdminAiBox
+            ? `<div style="margin-top:12px">
+                 <div class="mut" style="font-size:12px;margin-bottom:8px">Usada automaticamente por todos os usuários que não configurarem uma chave pessoal. Usuários comuns veem apenas "IA padrão do servidor", sem acesso ao modelo ou chave.</div>
+                 <div class="settings-split" style="margin-top:0">
+                   <div>
+                     <label class="field-label" style="margin-top:0">Provedor padrão</label>
+                     <select class="field" id="admAiProvider">
+                       ${admProviders
+                         .map(
+                           (p) => `<option value="${esc(p.id)}" ${p.id === activeAdmProv.id ? "selected" : ""}>${esc(p.name)}</option>`
+                         )
+                         .join("")}
+                     </select>
+                   </div>
+                   <div>
+                     <label class="field-label" style="margin-top:0">Modelo padrão</label>
+                     <input class="field mono" id="admAiModel" list="admAiModelList" value="${esc(defaultAi.model || activeAdmProv.default_model)}" placeholder="${esc(activeAdmProv.default_model)}">
+                     <datalist id="admAiModelList">
+                       ${(activeAdmProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
+                     </datalist>
+                   </div>
+                 </div>
+                 <div id="admAiBaseWrap" style="margin-top:10px;${activeAdmProv.needs_base_url ? "" : "display:none"}">
+                   <label class="field-label" style="margin-top:0">URL base da API (OpenAI-compatível)</label>
+                   <input class="field mono" id="admAiBaseUrl" value="${esc(defaultAi.base_url || "")}" placeholder="${esc(activeAdmProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
+                 </div>
+                 <div style="margin-top:10px">
+                   <label class="field-label" style="margin-top:0">Chave de API padrão</label>
+                   <input class="field mono secret-input" id="admAiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${defaultAi.source === "server" ? "Deixe em branco para manter a chave salva no painel" : "Cole a API key padrão do servidor..."}">
+                 </div>
+                 <div class="row" style="margin-top:10px">
+                   <button class="btn sm" type="button" id="saveAdmAiBtn">Salvar IA padrão</button>
+                   <button class="btn ghost sm" type="button" id="testAdmAiBtn">Testar</button>
+                   ${defaultAi.configured ? `<button class="btn ghost sm" type="button" id="cancelAdmAiBtn">Cancelar</button>` : ""}
+                 </div>
+               </div>`
+            : ""
+        }
       </div>
 
       <div class="compact-card">
@@ -3887,6 +4197,125 @@ async function viewAdmin() {
   `;
 
   wireMaintCard();
+
+  if ($("#saveConcurrencyBtn")) {
+    $("#saveConcurrencyBtn").onclick = async () => {
+      const btn = $("#saveConcurrencyBtn");
+      btn.disabled = true;
+      try {
+        await api("/admin/concurrency", {
+          method: "PUT",
+          body: {
+            download_concurrency: Number($("#admDlConc").value),
+            transcribe_concurrency: Number($("#admTrConc").value),
+            render_concurrency: Number($("#admRnConc").value),
+          },
+        });
+        toast("Limites de processamento atualizados");
+        viewAdmin();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+      }
+    };
+  }
+
+  if ($("#editAdminAiBtn")) {
+    $("#editAdminAiBtn").onclick = () => {
+      ADMIN_AI_EDITOR_OPEN = true;
+      viewAdmin();
+    };
+  }
+  if ($("#cancelAdmAiBtn")) {
+    $("#cancelAdmAiBtn").onclick = () => {
+      ADMIN_AI_EDITOR_OPEN = false;
+      viewAdmin();
+    };
+  }
+  if ($("#delAdminAiBtn")) {
+    $("#delAdminAiBtn").onclick = async () => {
+      await api("/admin/ai", { method: "DELETE" });
+      ADMIN_AI_EDITOR_OPEN = false;
+      await refreshConfig();
+      toast("IA padrão removida do painel");
+      viewAdmin();
+    };
+  }
+  if ($("#testAdminAiQuick")) {
+    $("#testAdminAiQuick").onclick = async () => {
+      const btn = $("#testAdminAiQuick");
+      btn.disabled = true;
+      btn.textContent = "Testando...";
+      try {
+        const res = await api("/admin/ai/test", { method: "POST", body: {} });
+        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Testar";
+      }
+    };
+  }
+  if ($("#admAiProvider")) {
+    $("#admAiProvider").onchange = () => {
+      const pid = $("#admAiProvider").value;
+      const p = admProviders.find((x) => x.id === pid);
+      if (!p) return;
+      $("#admAiModel").value = p.default_model;
+      $("#admAiModel").placeholder = p.default_model;
+      $("#admAiModelList").innerHTML = (p.models || []).map((m) => `<option value="${esc(m)}">`).join("");
+      $("#admAiBaseWrap").style.display = p.needs_base_url ? "" : "none";
+    };
+  }
+  if ($("#saveAdmAiBtn")) {
+    $("#saveAdmAiBtn").onclick = async () => {
+      const btn = $("#saveAdmAiBtn");
+      btn.disabled = true;
+      try {
+        await api("/admin/ai", {
+          method: "PUT",
+          body: {
+            provider: $("#admAiProvider").value,
+            model: $("#admAiModel").value,
+            base_url: $("#admAiBaseUrl")?.value || "",
+            api_key: $("#admAiKey").value,
+          },
+        });
+        ADMIN_AI_EDITOR_OPEN = false;
+        await refreshConfig();
+        toast("IA padrão do servidor salva");
+        viewAdmin();
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+      }
+    };
+  }
+  if ($("#testAdmAiBtn")) {
+    $("#testAdmAiBtn").onclick = async () => {
+      const btn = $("#testAdmAiBtn");
+      btn.disabled = true;
+      btn.textContent = "Testando...";
+      try {
+        const res = await api("/admin/ai/test", {
+          method: "POST",
+          body: {
+            provider: $("#admAiProvider").value,
+            model: $("#admAiModel").value,
+            base_url: $("#admAiBaseUrl")?.value || "",
+            api_key: $("#admAiKey").value,
+          },
+        });
+        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Testar";
+      }
+    };
+  }
 
   async function saveAdminCookiesRaw(raw) {
     const clean = String(raw || "").trim();

@@ -63,7 +63,7 @@ export interface ResolvedAiConfig {
   api_key: string;
   model: string;
   base_url?: string;
-  source: "web" | "env";
+  source: "web" | "server" | "env";
   updated_at?: number;
 }
 
@@ -72,6 +72,33 @@ export function maskSecret(key: string): string {
   if (!s) return "";
   if (s.length <= 8) return "••••" + s.slice(-2);
   return `${s.slice(0, 4)}••••${s.slice(-4)}`;
+}
+
+export function getServerDefaultAiConfig(): ResolvedAiConfig | null {
+  const panelCfg = db.siteSettings?.default_ai;
+  if (panelCfg && panelCfg.api_key?.trim()) {
+    const desc = PROVIDER_BY_ID.get(panelCfg.provider) || AI_PROVIDERS[0];
+    return {
+      provider: desc.id,
+      provider_name: desc.name,
+      api_key: panelCfg.api_key.trim(),
+      model: (panelCfg.model || "").trim() || desc.default_model,
+      base_url: panelCfg.base_url?.trim() || undefined,
+      source: "server",
+      updated_at: panelCfg.updated_at,
+    };
+  }
+  const envKey = process.env.GEMINI_API_KEY?.trim();
+  if (envKey) {
+    return {
+      provider: "gemini",
+      provider_name: "Google Gemini",
+      api_key: envKey,
+      model: ENV_GEMINI_MODEL,
+      source: "env",
+    };
+  }
+  return null;
 }
 
 export function resolveAiConfig(userId?: number): ResolvedAiConfig | null {
@@ -90,17 +117,7 @@ export function resolveAiConfig(userId?: number): ResolvedAiConfig | null {
       };
     }
   }
-  const envKey = process.env.GEMINI_API_KEY?.trim();
-  if (envKey) {
-    return {
-      provider: "gemini",
-      provider_name: "Google Gemini",
-      api_key: envKey,
-      model: ENV_GEMINI_MODEL,
-      source: "env",
-    };
-  }
-  return null;
+  return getServerDefaultAiConfig();
 }
 
 export function isAiConfigured(userId?: number): boolean {
@@ -127,7 +144,7 @@ export function getUserAiPublicInfo(userId?: number, includeServerDetails = fals
       providers: AI_PROVIDERS,
     };
   }
-  if (cfg.source === "env" && !includeServerDetails) {
+  if ((cfg.source === "env" || cfg.source === "server") && !includeServerDetails) {
     return {
       configured: true,
       source: "server" as const,
@@ -148,7 +165,37 @@ export function getUserAiPublicInfo(userId?: number, includeServerDetails = fals
     provider_name: cfg.provider_name,
     model: cfg.model,
     base_url: cfg.base_url || "",
-    api_key_hint: cfg.source === "web" ? maskSecret(cfg.api_key) : ".env",
+    api_key_hint: cfg.source === "env" ? ".env" : maskSecret(cfg.api_key),
+    engine_label: `${cfg.provider_name} · ${cfg.model}`,
+    updated_at: cfg.updated_at ?? null,
+    providers: AI_PROVIDERS,
+  };
+}
+
+export function getAdminDefaultAiPublicInfo() {
+  const cfg = getServerDefaultAiConfig();
+  if (!cfg) {
+    return {
+      configured: false,
+      source: "none" as const,
+      provider: "gemini" as AiProviderId,
+      provider_name: "Google Gemini",
+      model: "gemini-2.5-flash",
+      base_url: "",
+      api_key_hint: "",
+      engine_label: "",
+      updated_at: null as number | null,
+      providers: AI_PROVIDERS,
+    };
+  }
+  return {
+    configured: true,
+    source: cfg.source,
+    provider: cfg.provider,
+    provider_name: cfg.provider_name,
+    model: cfg.model,
+    base_url: cfg.base_url || "",
+    api_key_hint: cfg.source === "env" ? ".env" : maskSecret(cfg.api_key),
     engine_label: `${cfg.provider_name} · ${cfg.model}`,
     updated_at: cfg.updated_at ?? null,
     providers: AI_PROVIDERS,
@@ -163,13 +210,12 @@ function normalizeProvider(raw: unknown): AiProviderId {
   return p;
 }
 
-export function saveUserAiConfig(
-  userId: number,
-  input: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
-) {
+function buildValidatedAiInput(
+  input: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown },
+  existing: { provider: AiProviderId; api_key: string; model: string; base_url?: string } | null | undefined
+): { provider: AiProviderId; api_key: string; model: string; base_url?: string } {
   const provider = normalizeProvider(input.provider);
   const desc = PROVIDER_BY_ID.get(provider)!;
-  const existing = db.userAiConfigs.get(userId);
 
   const rawKey = typeof input.api_key === "string" ? input.api_key.trim() : "";
   const apiKey = rawKey || (existing?.provider === provider ? existing.api_key : "");
@@ -190,12 +236,22 @@ export function saveUserAiConfig(
     baseUrl = rawUrl;
   }
 
-  db.userAiConfigs.set(userId, {
-    user_id: userId,
+  return {
     provider,
     api_key: apiKey,
     model: model.slice(0, 120),
     base_url: baseUrl,
+  };
+}
+
+export function saveUserAiConfig(
+  userId: number,
+  input: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
+) {
+  const validated = buildValidatedAiInput(input, db.userAiConfigs.get(userId));
+  db.userAiConfigs.set(userId, {
+    user_id: userId,
+    ...validated,
     updated_at: now(),
   });
   return getUserAiPublicInfo(userId);
@@ -203,6 +259,30 @@ export function saveUserAiConfig(
 
 export function deleteUserAiConfig(userId: number): void {
   db.userAiConfigs.delete(userId);
+}
+
+export function saveServerDefaultAiConfig(
+  input: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
+) {
+  const current = db.siteSettings;
+  const validated = buildValidatedAiInput(input, current.default_ai);
+  db.settings.set(1, {
+    ...current,
+    default_ai: {
+      ...validated,
+      updated_at: now(),
+    },
+  });
+  return getAdminDefaultAiPublicInfo();
+}
+
+export function deleteServerDefaultAiConfig() {
+  const current = db.siteSettings;
+  db.settings.set(1, {
+    ...current,
+    default_ai: null,
+  });
+  return getAdminDefaultAiPublicInfo();
 }
 
 function resolveOpenAiEndpoint(provider: AiProviderId, baseUrl?: string): string {
@@ -213,16 +293,15 @@ function resolveOpenAiEndpoint(provider: AiProviderId, baseUrl?: string): string
   return clean.endsWith("/chat/completions") ? clean : `${clean}/chat/completions`;
 }
 
-export async function testUserAiConfig(
-  userId: number,
+async function runAiConnectivityTest(
+  saved: ResolvedAiConfig | null,
   candidate?: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
 ): Promise<{ ok: true; provider: AiProviderId; model: string; latency_ms: number }> {
-  const saved = resolveAiConfig(userId);
   const provider = candidate?.provider ? normalizeProvider(candidate.provider) : (saved?.provider || "gemini");
   const desc = PROVIDER_BY_ID.get(provider)!;
   const rawKey = typeof candidate?.api_key === "string" ? candidate.api_key.trim() : "";
   const apiKey = rawKey || (saved && (!candidate?.provider || saved.provider === provider) ? saved.api_key : "");
-  if (!apiKey) throw new Error("informe a chave de API para testar");
+  if (!apiKey) throw new Error("enter the provider API key");
   const model =
     (typeof candidate?.model === "string" && candidate.model.trim()) ||
     (saved?.provider === provider ? saved.model : "") ||
@@ -237,7 +316,7 @@ export async function testUserAiConfig(
     const ai = new GoogleGenAI({ apiKey });
     await ai.models.generateContent({
       model,
-      contents: "Responda apenas: OK",
+      contents: "Reply OK",
       config: { maxOutputTokens: 8 },
     });
   } else if (provider === "anthropic") {
@@ -283,6 +362,31 @@ export async function testUserAiConfig(
   }
 
   return { ok: true, provider, model, latency_ms: Date.now() - t0 };
+}
+
+export async function testUserAiConfig(
+  userId: number,
+  candidate?: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
+): Promise<{ ok: true; provider: AiProviderId; model: string; latency_ms: number }> {
+  const userCfg = db.userAiConfigs.get(userId);
+  const saved: ResolvedAiConfig | null = userCfg && userCfg.api_key.trim()
+    ? {
+        provider: (PROVIDER_BY_ID.get(userCfg.provider) || AI_PROVIDERS[0]).id,
+        provider_name: (PROVIDER_BY_ID.get(userCfg.provider) || AI_PROVIDERS[0]).name,
+        api_key: userCfg.api_key.trim(),
+        model: userCfg.model.trim() || (PROVIDER_BY_ID.get(userCfg.provider) || AI_PROVIDERS[0]).default_model,
+        base_url: userCfg.base_url?.trim() || undefined,
+        source: "web",
+        updated_at: userCfg.updated_at,
+      }
+    : null;
+  return runAiConnectivityTest(saved, candidate);
+}
+
+export async function testServerDefaultAiConfig(
+  candidate?: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
+): Promise<{ ok: true; provider: AiProviderId; model: string; latency_ms: number }> {
+  return runAiConnectivityTest(getServerDefaultAiConfig(), candidate);
 }
 
 function languageName(code: string | undefined): string {

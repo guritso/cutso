@@ -534,7 +534,40 @@
     "automática": "automatic",
     "Análise": "Analysis",
     "Mídia": "Media",
-    "Clipes": "Clips"
+    "Clipes": "Clips",
+    "Na fila de download": "Queued for download",
+    "Na fila de transcrição": "Queued for transcription",
+    "Na fila de renderização": "Queued for rendering",
+    "Aguardando vaga disponível na fila...": "Waiting for a free slot in the queue...",
+    "Aguardando vaga na fila de renderização...": "Waiting for a free slot in the render queue...",
+    "Renderizar todos automaticamente (apenas com IA)": "Auto-render all clips (AI only)",
+    "Requer IA configurada (não executa em heurística ou rascunho).": "Requires configured AI (skipped in heuristic or draft mode).",
+    "Configure uma IA nas Configurações ou no servidor para ativar": "Configure an AI provider in Settings or on the server to enable",
+    "Prévias (Grid)": "Previews (Grid)",
+    "Editor completo": "Full editor",
+    "Expandir / Editar": "Expand / Edit",
+    "Recolher prévia": "Collapse preview",
+    "Renderizar": "Render",
+    "Modo de exibição dos cortes": "Clips display mode",
+    "Processamento simultâneo (filas)": "Concurrent processing (queues)",
+    "Defina quantos downloads, transcrições (Whisper) e renderizações rodam ao mesmo tempo no servidor (1 a 16).": "Set how many downloads, transcriptions (Whisper), and renders run at once on the server (1 to 16).",
+    "Salvar limites": "Save limits",
+    "Downloads simultâneos": "Concurrent downloads",
+    "Transcrições simultâneas (Whisper)": "Concurrent transcriptions (Whisper)",
+    "Renderizações simultâneas": "Concurrent renders",
+    "Limites de processamento atualizados": "Processing limits updated",
+    "Ativo via .env": "Active via .env",
+    "Ativo no painel": "Active in panel",
+    "— defina provedor, modelo e chave padrão para todos os usuários": "— set default provider, model, and key for all users",
+    "Usada automaticamente por todos os usuários que não configurarem uma chave pessoal. Usuários comuns veem apenas \"IA padrão do servidor\", sem acesso ao modelo ou chave.": "Used automatically for all users who have not configured a personal key. Standard users only see \"Default server AI\", with no access to the model or key.",
+    "Provedor padrão": "Default provider",
+    "Modelo padrão": "Default model",
+    "Chave de API padrão": "Default API key",
+    "Deixe em branco para manter a chave salva no painel": "Leave blank to keep the panel-saved key",
+    "Cole a API key padrão do servidor...": "Paste the server default API key...",
+    "Salvar IA padrão": "Save default AI",
+    "IA padrão do servidor salva": "Server default AI saved",
+    "IA padrão removida do painel": "Panel default AI removed"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -606,7 +639,24 @@
     }],
     [/^Ativo \((\d+) ms\)$/, function (m) { return "Active (" + m[1] + " ms)"; }],
     [/^Indisponível \((.+)\)$/, function (m) { return "Unavailable (" + m[1] + ")"; }],
-    [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }]
+    [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }],
+    [/^Na fila de (download|transcrição|renderização) \((\d+) de (\d+)\)$/, function (m) {
+      var st = m[1] === "transcrição" ? "transcription" : m[1] === "renderização" ? "rendering" : "download";
+      return "Queued for " + st + " (" + m[2] + " of " + m[3] + ")";
+    }],
+    [/^Na fila de (download|transcrição|renderização) \(posição (\d+)\)$/, function (m) {
+      var st = m[1] === "transcrição" ? "transcription" : m[1] === "renderização" ? "rendering" : "download";
+      return "Queued for " + st + " (position " + m[2] + ")";
+    }],
+    [/^Ativos: (\d+) · Na fila: (\d+)$/, function (m) {
+      return "Active: " + m[1] + " · Queued: " + m[2];
+    }],
+    [/^queued for (download|transcription|render) \(position (\d+) of (\d+)\)$/, function (m) {
+      return "Queued for " + m[1] + " (" + m[2] + " of " + m[3] + ")";
+    }],
+    [/^queued for (download|transcription|render)$/, function (m) {
+      return "Queued for " + m[1];
+    }]
   ];
 
   // ---- Portuguese dictionary (translates EN backend strings & OAuth view -> PT-BR) ----
@@ -789,7 +839,14 @@
     "Video unavailable or invalid YouTube link.": "Vídeo indisponível ou link do YouTube inválido.",
     "Invalid thumbnail link": "Link de miniatura inválido",
     "Could not load thumbnail": "Não foi possível carregar a miniatura",
-    "processing": "processando"
+    "processing": "processando",
+    "Waiting in download queue...": "Aguardando na fila de download...",
+    "Waiting in transcription queue...": "Aguardando na fila de transcrição...",
+    "Auto-render queued after AI selection": "Renderização automática colocada na fila após seleção com IA",
+    "Auto-render skipped because clip selection fell back to automatic heuristic": "Renderização automática ignorada porque a seleção usou modo automático sem IA",
+    "download_concurrency must be an integer between 1 and 16": "Downloads simultâneos deve ser um número inteiro entre 1 e 16",
+    "transcribe_concurrency must be an integer between 1 and 16": "Transcrições simultâneas deve ser um número inteiro entre 1 e 16",
+    "render_concurrency must be an integer between 1 and 16": "Renderizações simultâneas deve ser um número inteiro entre 1 e 16"
   };
 
   var PT_PATTERNS = [
@@ -829,6 +886,14 @@
     }],
     [/^transcribing audio \((\d+)%\)$/, function (m) {
       return "transcrevendo o áudio (" + m[1] + "%)";
+    }],
+    [/^queued for (download|transcription|render) \(position (\d+) of (\d+)\)$/, function (m) {
+      var st = m[1] === "transcription" ? "transcrição" : m[1] === "render" ? "renderização" : "download";
+      return "na fila de " + st + " (posição " + m[2] + " de " + m[3] + ")";
+    }],
+    [/^queued for (download|transcription|render)$/, function (m) {
+      var st = m[1] === "transcription" ? "transcrição" : m[1] === "render" ? "renderização" : "download";
+      return "na fila de " + st;
     }]
   ];
 
@@ -1496,7 +1561,47 @@
     "Video unavailable or invalid YouTube link.": "Video no disponible o enlace de YouTube inválido.",
     "Invalid thumbnail link": "Enlace de miniatura inválido",
     "Could not load thumbnail": "No se pudo cargar la miniatura",
-    "processing": "procesando"
+    "processing": "procesando",
+    "Na fila de download": "En cola de descarga",
+    "Na fila de transcrição": "En cola de transcripción",
+    "Na fila de renderização": "En cola de renderizado",
+    "Aguardando vaga disponível na fila...": "Esperando un lugar disponible en la cola...",
+    "Aguardando vaga na fila de renderização...": "Esperando un lugar en la cola de renderizado...",
+    "Renderizar todos automaticamente (apenas com IA)": "Renderizar todos automáticamente (solo con IA)",
+    "Requer IA configurada (não executa em heurística ou rascunho).": "Requiere IA configurada (no se ejecuta en modo heurístico ni borrador).",
+    "Configure uma IA nas Configurações ou no servidor para ativar": "Configura una IA en Configuración o en el servidor para activar",
+    "Prévias (Grid)": "Vistas previas (Grid)",
+    "Editor completo": "Editor completo",
+    "Expandir / Editar": "Expandir / Editar",
+    "Recolher prévia": "Contraer vista",
+    "Renderizar": "Renderizar",
+    "Modo de exibição dos cortes": "Modo de visualización de clips",
+    "Processamento simultâneo (filas)": "Procesamiento simultáneo (colas)",
+    "Defina quantos downloads, transcrições (Whisper) e renderizações rodam ao mesmo tempo no servidor (1 a 16).": "Define cuántas descargas, transcripciones (Whisper) y renderizados se ejecutan a la vez en el servidor (1 a 16).",
+    "Salvar limites": "Guardar límites",
+    "Downloads simultâneos": "Descargas simultáneas",
+    "Transcrições simultâneas (Whisper)": "Transcripciones simultáneas (Whisper)",
+    "Renderizações simultâneas": "Renderizados simultáneos",
+    "Limites de processamento atualizados": "Límites de procesamiento actualizados",
+    "Ativo via .env": "Activo vía .env",
+    "Ativo no painel": "Activo en el panel",
+    "— defina provedor, modelo e chave padrão para todos os usuários": "— define proveedor, modelo y clave predeterminados para todos los usuarios",
+    "Usada automaticamente por todos os usuários que não configurarem uma chave pessoal. Usuários comuns veem apenas \"IA padrão do servidor\", sem acesso ao modelo ou chave.": "Se usa automáticamente para todos los usuarios que no configuren una clave personal. Los usuarios estándar solo ven \"IA predeterminada del servidor\", sin acceso al modelo ni a la clave.",
+    "Provedor padrão": "Proveedor predeterminado",
+    "Modelo padrão": "Modelo predeterminado",
+    "Chave de API padrão": "Clave de API predeterminada",
+    "Deixe em branco para manter a chave salva no painel": "Déjalo vacío para mantener la clave guardada en el panel",
+    "Cole a API key padrão do servidor...": "Pega la clave de API predeterminada del servidor...",
+    "Salvar IA padrão": "Guardar IA predeterminada",
+    "IA padrão do servidor salva": "IA predeterminada del servidor guardada",
+    "IA padrão removida do painel": "IA predeterminada eliminada del panel",
+    "Waiting in download queue...": "Esperando en la cola de descarga...",
+    "Waiting in transcription queue...": "Esperando en la cola de transcripción...",
+    "Auto-render queued after AI selection": "Renderizado automático agregado a la cola tras selección con IA",
+    "Auto-render skipped because clip selection fell back to automatic heuristic": "Renderizado automático omitido porque la selección usó modo automático sin IA",
+    "download_concurrency must be an integer between 1 and 16": "Descargas simultáneas debe ser un entero entre 1 y 16",
+    "transcribe_concurrency must be an integer between 1 and 16": "Transcripciones simultáneas debe ser un entero entre 1 y 16",
+    "render_concurrency must be an integer between 1 and 16": "Renderizados simultáneos debe ser un entero entre 1 y 16"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
@@ -1598,7 +1703,26 @@
     [/^Indisponível \((.+)\)$/, function (m) { return "No disponible (" + m[1] + ")"; }],
     [/^PO Token OK \((\d+) ms\)$/, function (m) { return "PO Token OK (" + m[1] + " ms)"; }],
     [/^downloading video \((\d+)%\)$/, function (m) { return "descargando el video (" + m[1] + "%)"; }],
-    [/^transcribing audio \((\d+)%\)$/, function (m) { return "transcribiendo el audio (" + m[1] + "%)"; }]
+    [/^transcribing audio \((\d+)%\)$/, function (m) { return "transcribiendo el audio (" + m[1] + "%)"; }],
+    [/^Na fila de (download|transcrição|renderização) \((\d+) de (\d+)\)$/, function (m) {
+      var st = m[1] === "transcrição" ? "transcripción" : m[1] === "renderização" ? "renderizado" : "descarga";
+      return "En cola de " + st + " (" + m[2] + " de " + m[3] + ")";
+    }],
+    [/^Na fila de (download|transcrição|renderização) \(posição (\d+)\)$/, function (m) {
+      var st = m[1] === "transcrição" ? "transcripción" : m[1] === "renderização" ? "renderizado" : "descarga";
+      return "En cola de " + st + " (posición " + m[2] + ")";
+    }],
+    [/^Ativos: (\d+) · Na fila: (\d+)$/, function (m) {
+      return "Activos: " + m[1] + " · En cola: " + m[2];
+    }],
+    [/^queued for (download|transcription|render) \(position (\d+) of (\d+)\)$/, function (m) {
+      var st = m[1] === "transcription" ? "transcripción" : m[1] === "render" ? "renderizado" : "descarga";
+      return "en cola de " + st + " (posición " + m[2] + " de " + m[3] + ")";
+    }],
+    [/^queued for (download|transcription|render)$/, function (m) {
+      var st = m[1] === "transcription" ? "transcripción" : m[1] === "render" ? "renderizado" : "descarga";
+      return "en cola de " + st;
+    }]
   ];
 
   var DICTS = { en: EN, pt: PT, es: ES };

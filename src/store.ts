@@ -163,8 +163,8 @@ const tables = {
      created_at REAL NOT NULL,
      expires_at REAL NOT NULL`),
   settings: new Table<number, SiteSettings>("site_settings", "id",
-    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT",
-    { json: "server_cookies", boolean: "allow_registration", optional: "server_cookies", externalKey: true }),
+    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT",
+    { json: "server_cookies concurrency default_ai", boolean: "allow_registration", optional: "server_cookies concurrency default_ai", externalKey: true }),
   revocations: new Table<string, { expires_at: number }>("revoked_tokens", "token_hash",
     "token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL", { externalKey: true }),
 };
@@ -308,7 +308,7 @@ function initializeDatabase(file: string): void {
         createSchema();
         const legacy = path.join(DATA_DIR, "store.json");
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
-        connection.exec("PRAGMA user_version = 2");
+        connection.exec("PRAGMA user_version = 3");
       });
     } finally {
       connection.close();
@@ -338,8 +338,14 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE clips ADD COLUMN layout TEXT;
           ALTER TABLE clips ADD COLUMN layout_key TEXT;
           ALTER TABLE renders ADD COLUMN warnings TEXT;
-          PRAGMA user_version = 2;`);
-      } else if (version !== 2) {
+          ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
+          ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
+          PRAGMA user_version = 3;`);
+      } else if (version === 2) {
+        connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
+          ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
+          PRAGMA user_version = 3;`);
+      } else if (version !== 3) {
         throw new Error("Unsupported or damaged database schema");
       }
       pruneExpiredSessions(now());

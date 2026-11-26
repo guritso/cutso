@@ -5,10 +5,14 @@ import cookieParser from "cookie-parser";
 import multer from "multer";
 import * as auth from "./src/auth.js";
 import {
+  deleteServerDefaultAiConfig,
   deleteUserAiConfig,
+  getAdminDefaultAiPublicInfo,
   getUserAiPublicInfo,
   isAiConfigured,
+  saveServerDefaultAiConfig,
   saveUserAiConfig,
+  testServerDefaultAiConfig,
   testUserAiConfig,
 } from "./src/ai.js";
 import { COOKIES_FILE, PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
@@ -440,17 +444,17 @@ app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
       const clipsCount = db.clips.where("video_id", v.id).length;
       const latestJob = services.findLatestVideoJob(v.id);
       const safeVideo = services.sanitizeVideoForUser(v, admin, latestJob);
+      const prog = services.getVideoProgressInfo(v, admin);
       return {
         ...safeVideo,
         analysis_engine: services.resolveAnalysisEngine(v),
         clips_count: clipsCount,
-        progress: latestJob?.progress ?? null,
-        message: admin
-          ? (latestJob?.message ?? null)
-          : services.sanitizeMessageForUser(latestJob?.message),
-        estimated_remaining_seconds: latestJob
-          ? services.estimateJobEtaSeconds(latestJob, v.duration, v.status)
-          : null,
+        progress: prog.progress,
+        message: prog.message,
+        estimated_remaining_seconds: prog.estimated_remaining_seconds,
+        queue_position: prog.queue_position,
+        queue_total: prog.queue_total,
+        queue_stage: prog.queue_stage,
       };
     });
   res.json(vs);
@@ -462,17 +466,20 @@ app.get("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const sort = req.query.sort === "chronological" ? "chronological" : "score";
   const latestJob = services.findLatestVideoJob(v.id);
   const safeVideo = services.sanitizeVideoForUser(v, admin, latestJob);
+  const prog = services.getVideoProgressInfo(v, admin);
+  const videoClips = services.listClips(v.id, sort);
+  const hasRenders = videoClips.some((c) => db.renders.where("clip_id", c.id).length > 0);
   res.json({
     ...safeVideo,
     analysis_engine: services.resolveAnalysisEngine(v),
-    clips: services.listClips(v.id, sort),
-    progress: latestJob?.progress ?? (v.status === "ready" || v.status === "draft" ? 100 : null),
-    message: admin
-      ? (latestJob?.message ?? null)
-      : services.sanitizeMessageForUser(latestJob?.message),
-    estimated_remaining_seconds: latestJob
-      ? services.estimateJobEtaSeconds(latestJob, v.duration, v.status)
-      : null,
+    has_renders: hasRenders,
+    clips: videoClips,
+    progress: prog.progress,
+    message: prog.message,
+    estimated_remaining_seconds: prog.estimated_remaining_seconds,
+    queue_position: prog.queue_position,
+    queue_total: prog.queue_total,
+    queue_stage: prog.queue_stage,
     logs: admin
       ? (latestJob?.logs ?? v.logs ?? [])
       : services.buildGenericVideoLogs(v, latestJob),
@@ -1003,11 +1010,46 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedReq
     },
     pot: await checkPotProvider(),
     server_cookies: getServerCookiesInfo(),
+    concurrency: services.getConcurrencySettings(),
+    default_ai: getAdminDefaultAiPublicInfo(),
     env_defaults: {
       gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
     },
   });
+});
+
+app.put("/api/admin/concurrency", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  try {
+    res.json(services.updateConcurrencySettings(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid concurrency settings" });
+  }
+});
+
+app.put("/api/admin/ai", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  try {
+    res.json(saveServerDefaultAiConfig(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "invalid AI configuration" });
+  }
+});
+
+app.delete("/api/admin/ai", currentUser, requireAdmin, (_req: AuthedRequest, res) => {
+  noStore(res);
+  res.json({ ok: true, ...deleteServerDefaultAiConfig() });
+});
+
+app.post("/api/admin/ai/test", currentUser, requireAdmin, async (req: AuthedRequest, res) => {
+  noStore(res);
+  try {
+    const out = await testServerDefaultAiConfig(req.body || {});
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : "failed to test AI API" });
+  }
 });
 
 app.put("/api/admin/cookies", currentUser, requireAdmin, (req: AuthedRequest, res) => {

@@ -14,9 +14,25 @@ export interface ServerCookieMeta {
   updated_at: number;
 }
 
+export interface ConcurrencySettings {
+  download_concurrency?: number;
+  transcribe_concurrency?: number;
+  render_concurrency?: number;
+}
+
+export interface ServerDefaultAiConfig {
+  provider: AiProviderId;
+  api_key: string;
+  model: string;
+  base_url?: string;
+  updated_at: number;
+}
+
 export interface SiteSettings {
   allow_registration: boolean;
   server_cookies?: ServerCookieMeta | null;
+  concurrency?: ConcurrencySettings | null;
+  default_ai?: ServerDefaultAiConfig | null;
 }
 
 export interface SmartFramingOptions {
@@ -52,6 +68,7 @@ export interface AnalysisOptions extends SmartFramingOptions {
   credits_text?: string;
   skip_transcription?: boolean;
   save_as_draft?: boolean;
+  auto_render_on_ai?: boolean;
 }
 
 export interface JobLogEntry {

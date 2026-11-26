@@ -17,7 +17,17 @@ import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
 import { selectClips, type SelectedClip } from "./select.js";
-import { hasWhisper, hasWhisperCached, isTranscriptionSkippedError, transcribeWithWhisper } from "./transcribe.js";
+import {
+  getDefaultTranscribeConcurrency,
+  getTranscribeConcurrency as getTranscribePoolConcurrency,
+  getTranscribeQueuePosition,
+  getTranscribeQueueStats,
+  hasWhisper,
+  hasWhisperCached,
+  isTranscriptionSkippedError,
+  setTranscribeConcurrency as setTranscribePoolConcurrency,
+  transcribeWithWhisper,
+} from "./transcribe.js";
 import {
   db,
   newId,
@@ -127,16 +137,21 @@ export function getSystemStatus(): {
   shutting_down: boolean;
   active_videos: number;
   active_renders: number;
+  queued_videos: number;
+  queued_renders: number;
   active_workers: number;
   active_total: number;
   safe_to_restart: boolean;
+  queues: ReturnType<typeof getConcurrencySettings>["queues"];
 } {
   const activeVideos = [...db.videos.values()].filter((v) =>
     ["queued", "downloading", "transcribing", "selecting"].includes(v.status)
   ).length;
+  const queuedVideos = [...db.videos.values()].filter((v) => v.status === "queued").length;
   const activeRenders = [...db.renders.values()].filter((r) =>
     ["queued", "processing"].includes(r.status)
   ).length;
+  const queuedRenders = [...db.renders.values()].filter((r) => r.status === "queued").length;
   const activeTotal = activeVideos + activeRenders;
   return {
     maintenance_mode: isMaintenanceMode(),
@@ -145,9 +160,12 @@ export function getSystemStatus(): {
     shutting_down: shuttingDown,
     active_videos: activeVideos,
     active_renders: activeRenders,
+    queued_videos: queuedVideos,
+    queued_renders: queuedRenders,
     active_workers: activeWorkers.size,
     active_total: activeTotal,
     safe_to_restart: !shuttingDown && activeTotal === 0,
+    queues: getConcurrencySettings().queues,
   };
 }
 
@@ -171,8 +189,254 @@ interface QueuedTask {
 const activeWorkers = new Map<string, ActiveWorker>();
 const queuedVideoTasks: QueuedTask[] = [];
 const queuedRenderTasks: QueuedTask[] = [];
-const VIDEO_CONCURRENCY = Math.max(1, Number(process.env.CUTSO_VIDEO_CONCURRENCY || 1) || 1);
-const RENDER_CONCURRENCY = Math.max(1, Number(process.env.CUTSO_RENDER_CONCURRENCY || 1) || 1);
+
+const ENV_DOWNLOAD_CONCURRENCY = clampConcurrency(
+  process.env.CUTSO_DOWNLOAD_CONCURRENCY || process.env.CUTSO_VIDEO_CONCURRENCY,
+  1
+);
+const ENV_RENDER_CONCURRENCY = clampConcurrency(process.env.CUTSO_RENDER_CONCURRENCY, 1);
+
+function clampConcurrency(raw: unknown, fallback = 1): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.max(1, Math.min(16, Math.round(n)));
+}
+
+export function getDownloadConcurrency(): number {
+  return clampConcurrency(db.siteSettings?.concurrency?.download_concurrency, ENV_DOWNLOAD_CONCURRENCY);
+}
+
+export function getTranscribeConcurrency(): number {
+  return clampConcurrency(
+    db.siteSettings?.concurrency?.transcribe_concurrency,
+    getDefaultTranscribeConcurrency()
+  );
+}
+
+export function getRenderConcurrency(): number {
+  return clampConcurrency(db.siteSettings?.concurrency?.render_concurrency, ENV_RENDER_CONCURRENCY);
+}
+
+export function syncConcurrencyFromSettings(): void {
+  const target = getTranscribeConcurrency();
+  if (getTranscribePoolConcurrency() !== target) {
+    setTranscribePoolConcurrency(target);
+  }
+}
+
+interface DownloadWaiter {
+  videoId: string;
+  signal?: AbortSignal;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+  onQueueChange?: (position: number, totalWaiting: number) => void;
+  cleanupAbort?: () => void;
+}
+let activeDownloadCount = 0;
+const downloadWaiters: DownloadWaiter[] = [];
+
+function notifyDownloadWaiters(): void {
+  const total = downloadWaiters.length;
+  for (let i = 0; i < total; i++) {
+    try {
+      downloadWaiters[i].onQueueChange?.(i + 1, total);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function pumpDownloadQueue(): void {
+  if (shuttingDown) return;
+  const limit = getDownloadConcurrency();
+  while (activeDownloadCount < limit && downloadWaiters.length > 0) {
+    const waiter = downloadWaiters.shift()!;
+    waiter.cleanupAbort?.();
+    if (waiter.signal?.aborted) {
+      waiter.reject(new ShutdownInterruptedError());
+      continue;
+    }
+    activeDownloadCount++;
+    waiter.resolve();
+  }
+  notifyDownloadWaiters();
+}
+
+function acquireDownloadSlot(
+  videoId: string,
+  signal?: AbortSignal,
+  onQueueChange?: (position: number, totalWaiting: number) => void
+): Promise<() => void> {
+  if (signal?.aborted || shuttingDown) {
+    return Promise.reject(new ShutdownInterruptedError());
+  }
+
+  const makeReleaser = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeDownloadCount = Math.max(0, activeDownloadCount - 1);
+      pumpDownloadQueue();
+    };
+  };
+
+  if (activeDownloadCount < getDownloadConcurrency() && downloadWaiters.length === 0) {
+    activeDownloadCount++;
+    return Promise.resolve(makeReleaser());
+  }
+
+  return new Promise<() => void>((resolve, reject) => {
+    const waiter: DownloadWaiter = {
+      videoId,
+      signal,
+      resolve: () => resolve(makeReleaser()),
+      reject,
+      onQueueChange,
+    };
+
+    const onAbort = () => {
+      const idx = downloadWaiters.indexOf(waiter);
+      if (idx >= 0) {
+        downloadWaiters.splice(idx, 1);
+        notifyDownloadWaiters();
+      }
+      reject(new ShutdownInterruptedError());
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      waiter.cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+    }
+
+    downloadWaiters.push(waiter);
+    notifyDownloadWaiters();
+    pumpDownloadQueue();
+  });
+}
+
+export function getConcurrencySettings() {
+  syncConcurrencyFromSettings();
+  return {
+    download_concurrency: getDownloadConcurrency(),
+    transcribe_concurrency: getTranscribeConcurrency(),
+    render_concurrency: getRenderConcurrency(),
+    queues: {
+      download: {
+        active: activeDownloadCount,
+        waiting: downloadWaiters.length,
+        limit: getDownloadConcurrency(),
+      },
+      transcribe: getTranscribeQueueStats(),
+      render: {
+        active: runningCount("render"),
+        waiting: queuedRenderTasks.length,
+        limit: getRenderConcurrency(),
+      },
+    },
+  };
+}
+
+export function updateConcurrencySettings(input: {
+  download_concurrency?: unknown;
+  transcribe_concurrency?: unknown;
+  render_concurrency?: unknown;
+}) {
+  const parseField = (val: unknown, fallback: number, name: string): number => {
+    if (val === undefined || val === null || val === "") return fallback;
+    const n = Number(val);
+    if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 16) {
+      throw new Error(`${name} must be an integer between 1 and 16`);
+    }
+    return n;
+  };
+
+  const current = db.siteSettings;
+  const next = {
+    download_concurrency: parseField(
+      input.download_concurrency,
+      getDownloadConcurrency(),
+      "download_concurrency"
+    ),
+    transcribe_concurrency: parseField(
+      input.transcribe_concurrency,
+      getTranscribeConcurrency(),
+      "transcribe_concurrency"
+    ),
+    render_concurrency: parseField(
+      input.render_concurrency,
+      getRenderConcurrency(),
+      "render_concurrency"
+    ),
+  };
+  db.settings.set(1, { ...current, concurrency: next });
+  setTranscribePoolConcurrency(next.transcribe_concurrency);
+  pumpDownloadQueue();
+  pumpQueues();
+  emitStateChange("system:concurrency");
+  return getConcurrencySettings();
+}
+
+export function getVideoQueueInfo(v: {
+  id: string;
+  status: string;
+  resume_stage?: string | null;
+}): {
+  queue_position: number | null;
+  queue_total: number;
+  queue_stage: "download" | "transcribe" | null;
+} {
+  const dlIdx = downloadWaiters.findIndex((w) => w.videoId === v.id);
+  if (dlIdx >= 0) {
+    return {
+      queue_position: dlIdx + 1,
+      queue_total: downloadWaiters.length,
+      queue_stage: "download",
+    };
+  }
+  const trPos = getTranscribeQueuePosition(v.id);
+  if (trPos) {
+    return {
+      queue_position: trPos.position,
+      queue_total: trPos.waiting,
+      queue_stage: "transcribe",
+    };
+  }
+  if (v.status === "queued") {
+    const qIdx = queuedVideoTasks.findIndex((t) => t.entityId === v.id);
+    if (qIdx >= 0) {
+      return {
+        queue_position: qIdx + 1,
+        queue_total: queuedVideoTasks.length,
+        queue_stage: v.resume_stage === "transcribing" ? "transcribe" : "download",
+      };
+    }
+  }
+  return { queue_position: null, queue_total: 0, queue_stage: null };
+}
+
+export function getRenderQueueInfo(r: { id: string; status: string }): {
+  queue_position: number | null;
+  queue_total: number;
+  queue_stage: "render" | null;
+} {
+  if (r.status !== "queued") {
+    return { queue_position: null, queue_total: 0, queue_stage: null };
+  }
+  const idx = queuedRenderTasks.findIndex((t) => t.entityId === r.id);
+  if (idx >= 0) {
+    return {
+      queue_position: idx + 1,
+      queue_total: queuedRenderTasks.length,
+      queue_stage: "render",
+    };
+  }
+  return {
+    queue_position: null,
+    queue_total: queuedRenderTasks.length,
+    queue_stage: "render",
+  };
+}
 
 function runningCount(kind: "video" | "render"): number {
   let n = 0;
@@ -184,14 +448,17 @@ function runningCount(kind: "video" | "render"): number {
 
 function pumpQueues(): void {
   if (shuttingDown) return;
+  syncConcurrencyFromSettings();
 
-  while (runningCount("video") < VIDEO_CONCURRENCY && queuedVideoTasks.length > 0) {
+  const videoPipelineCap = Math.max(32, getDownloadConcurrency() + getTranscribeConcurrency());
+  while (runningCount("video") < videoPipelineCap && queuedVideoTasks.length > 0) {
     const task = queuedVideoTasks.shift()!;
     if (activeWorkers.has(task.key)) continue;
     startWorker(task);
   }
 
-  while (runningCount("render") < RENDER_CONCURRENCY && queuedRenderTasks.length > 0) {
+  const renderCap = getRenderConcurrency();
+  while (runningCount("render") < renderCap && queuedRenderTasks.length > 0) {
     const task = queuedRenderTasks.shift()!;
     if (activeWorkers.has(task.key)) continue;
     startWorker(task);
@@ -253,6 +520,16 @@ function cancelQueuedOrActiveEntity(kind: "video" | "render", entityId: string):
   for (let i = list.length - 1; i >= 0; i--) {
     if (list[i].key === key) list.splice(i, 1);
   }
+  if (kind === "video") {
+    for (let i = downloadWaiters.length - 1; i >= 0; i--) {
+      if (downloadWaiters[i].videoId === entityId) {
+        const w = downloadWaiters.splice(i, 1)[0];
+        w.cleanupAbort?.();
+        w.reject(new ShutdownInterruptedError());
+      }
+    }
+    notifyDownloadWaiters();
+  }
   const active = activeWorkers.get(key);
   if (active) active.controller.abort();
 }
@@ -260,6 +537,10 @@ function cancelQueuedOrActiveEntity(kind: "video" | "render", entityId: string):
 export function resetQueuesForTest(): void {
   queuedVideoTasks.length = 0;
   queuedRenderTasks.length = 0;
+  for (const w of downloadWaiters.splice(0)) {
+    w.cleanupAbort?.();
+  }
+  activeDownloadCount = 0;
   for (const w of activeWorkers.values()) w.controller.abort();
   activeWorkers.clear();
   manualMaintenanceMode = false;
@@ -1581,13 +1862,50 @@ async function runWhisper(
   }
   const [rangeStart, rangeEnd] = progressRange;
   let lastEmitMs = 0;
+  let queuedLogged = false;
+  syncConcurrencyFromSettings();
   try {
     const transcript = await transcribeWithWhisper(mediaPath, duration, {
+      queueId: video?.id || job.id,
       language,
       initialPrompt: buildWhisperInitialPrompt(video),
       signal: controller.signal,
+      onQueueChange: (position, totalWaiting) => {
+        if (entry.skipped || workerSignal?.aborted || shuttingDown) return;
+        if (video) {
+          video.status = "queued";
+          video.resume_stage = "transcribing";
+          db.videos.update(video);
+        }
+        job.status = "queued";
+        setJob(
+          job,
+          Math.max(job.progress || 50, 50),
+          position > 0
+            ? `queued for transcription (position ${position} of ${totalWaiting})`
+            : "queued for transcription"
+        );
+        if (!queuedLogged) {
+          queuedLogged = true;
+          appendLog(
+            video,
+            job,
+            "transcribe",
+            `Waiting in transcription queue (position ${position} of ${totalWaiting})`,
+            "info"
+          );
+        }
+      },
       onStage: (stage) => {
         if (entry.skipped || workerSignal?.aborted || shuttingDown) return;
+        if (video && video.status !== "transcribing") {
+          video.status = "transcribing";
+          video.resume_stage = "transcribing";
+          db.videos.update(video);
+        }
+        if (job.status !== "running") {
+          job.status = "running";
+        }
         if (stage === "extracting-audio") {
           jobTranscriptionTelemetry.set(job.id, {
             startedAt: now(),
@@ -1674,7 +1992,7 @@ export function estimateJobEtaSeconds(
   ) {
     return 0;
   }
-  if (!job) return null;
+  if (!job || entityStatus === "queued" || job.status === "queued") return null;
 
   const p = Math.max(1, Math.min(99, Number(job.progress || 10)));
   const elapsed = Math.max(0, now() - job.created_at);
@@ -1795,6 +2113,16 @@ export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
 
   if (video.has_real_media) {
     logs.push({ ts: baseTs + 1, step: "download", level: "info", text: "Video media ready" });
+  } else if (video.status === "queued") {
+    const qInfo = getVideoQueueInfo(video);
+    logs.push({
+      ts: baseTs + 1,
+      step: "download",
+      level: "info",
+      text: qInfo.queue_position
+        ? `Queued for download (position ${qInfo.queue_position} of ${qInfo.queue_total})`
+        : "Waiting in download queue...",
+    });
   } else if (video.status === "downloading") {
     logs.push({ ts: baseTs + 1, step: "download", level: "info", text: "Obtaining video media..." });
   } else if (video.status === "failed" && !video.has_real_media) {
@@ -1807,7 +2135,17 @@ export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
   }
 
   const tr = db.transcripts.get(video.id);
-  if (video.status === "transcribing") {
+  if (video.status === "queued" && video.has_real_media) {
+    const qInfo = getVideoQueueInfo(video);
+    logs.push({
+      ts: baseTs + 2,
+      step: "transcribe",
+      level: "info",
+      text: qInfo.queue_position
+        ? `Queued for transcription (position ${qInfo.queue_position} of ${qInfo.queue_total})`
+        : "Waiting in transcription queue...",
+    });
+  } else if (video.status === "transcribing") {
     logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Processing audio and captions..." });
   } else if (video.options?.skip_transcription) {
     logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Transcription skipped" });
@@ -1844,12 +2182,19 @@ export function sanitizeVideoForUser(
   v: Video,
   includeDetails: boolean,
   latestJob?: Job
-): Video & { has_thumbnail: boolean; thumbnail_proxy_url: string | null } {
+): Video & {
+  has_thumbnail: boolean;
+  thumbnail_proxy_url: string | null;
+  queue_position: number | null;
+  queue_total: number;
+  queue_stage: "download" | "transcribe" | null;
+} {
   const has_thumbnail = Boolean(v.thumbnail_path);
   const thumbnail_proxy_url =
     !has_thumbnail && v.thumbnail_url ? getThumbnailProxyUrl(v.thumbnail_url, v.source_url) : null;
+  const queueInfo = getVideoQueueInfo(v);
   if (includeDetails) {
-    return { ...v, has_thumbnail, thumbnail_proxy_url };
+    return { ...v, has_thumbnail, thumbnail_proxy_url, ...queueInfo };
   }
   return {
     ...v,
@@ -1857,6 +2202,7 @@ export function sanitizeVideoForUser(
     thumbnail_path: null,
     has_thumbnail,
     thumbnail_proxy_url,
+    ...queueInfo,
     error: sanitizeErrorForUser(v.error),
     error_detail: null,
     warning: sanitizeWarningForUser(v.warning),
@@ -1864,12 +2210,23 @@ export function sanitizeVideoForUser(
   };
 }
 
-export function sanitizeRenderForUser<T extends Render>(r: T, includeDetails: boolean): T {
-  if (includeDetails) return { ...r };
+export function sanitizeRenderForUser<T extends Render>(
+  r: T,
+  includeDetails: boolean
+): T & { queue_position: number | null; queue_total: number; queue_stage: "render" | null } {
+  const queueInfo = getRenderQueueInfo(r);
+  const prog = getRenderProgressInfo(r, includeDetails);
+  if (includeDetails) {
+    return { ...r, ...queueInfo, progress: prog.progress, message: prog.message, estimated_remaining_seconds: prog.estimated_remaining_seconds };
+  }
   return {
     ...r,
     path: null,
     error: sanitizeErrorForUser(r.error),
+    ...queueInfo,
+    progress: prog.progress,
+    message: prog.message,
+    estimated_remaining_seconds: prog.estimated_remaining_seconds,
   };
 }
 
@@ -1880,15 +2237,22 @@ export function getVideoProgressInfo(v: Video, includeDetails = false): {
   job_status: string | null;
   elapsed_seconds: number;
   estimated_remaining_seconds: number | null;
+  queue_position: number | null;
+  queue_total: number;
+  queue_stage: "download" | "transcribe" | null;
 } {
   const job = findLatestVideoJob(v.id);
+  const queueInfo = getVideoQueueInfo(v);
   const terminal = v.status === "ready" || v.status === "draft" || v.status === "failed";
   const progress = terminal
     ? v.status === "failed"
       ? (job?.progress ?? 0)
       : 100
     : (job?.progress ?? (v.status === "queued" ? 10 : v.status === "downloading" ? 25 : v.status === "transcribing" ? 55 : 85));
-  const rawMessage = job?.message ?? (v.status === "ready" ? "ready" : v.status === "draft" ? "draft saved for MCP" : null);
+  const rawMessage =
+    v.status === "queued" && queueInfo.queue_position
+      ? `queued for ${queueInfo.queue_stage === "transcribe" ? "transcription" : "download"} (position ${queueInfo.queue_position} of ${queueInfo.queue_total})`
+      : job?.message ?? (v.status === "ready" ? "ready" : v.status === "draft" ? "draft saved for MCP" : null);
   const message = includeDetails ? rawMessage : sanitizeMessageForUser(rawMessage);
   const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? v.created_at));
   return {
@@ -1898,6 +2262,7 @@ export function getVideoProgressInfo(v: Video, includeDetails = false): {
     job_status: job?.status ?? null,
     elapsed_seconds: elapsed,
     estimated_remaining_seconds: estimateJobEtaSeconds(job, v.duration, v.status),
+    ...queueInfo,
   };
 }
 
@@ -1916,8 +2281,12 @@ export function getRenderProgressInfo(
   job_status: string | null;
   elapsed_seconds: number;
   estimated_remaining_seconds: number | null;
+  queue_position: number | null;
+  queue_total: number;
+  queue_stage: "render" | null;
 } {
   const job = findRenderJob(r.id);
+  const queueInfo = getRenderQueueInfo(r);
   const terminal = r.status === "completed" || r.status === "failed";
   const progress =
     r.status === "completed"
@@ -1925,7 +2294,10 @@ export function getRenderProgressInfo(
       : r.status === "failed"
         ? (job?.progress ?? 0)
         : (job?.progress ?? (r.status === "processing" ? 35 : 10));
-  const rawMessage = job?.message ?? (r.status === "completed" ? "ready" : r.status === "failed" ? "failed" : "rendering");
+  const rawMessage =
+    r.status === "queued" && queueInfo.queue_position
+      ? `queued for render (position ${queueInfo.queue_position} of ${queueInfo.queue_total})`
+      : job?.message ?? (r.status === "completed" ? "ready" : r.status === "failed" ? "failed" : r.status === "queued" ? "queued for render" : "rendering");
   const message = includeDetails ? rawMessage : sanitizeMessageForUser(rawMessage);
   const elapsed = Math.max(0, (terminal && job ? job.updated_at : now()) - (job?.created_at ?? r.created_at));
   return {
@@ -1935,6 +2307,7 @@ export function getRenderProgressInfo(
     job_status: job?.status ?? null,
     elapsed_seconds: elapsed,
     estimated_remaining_seconds: estimateJobEtaSeconds(job, r.duration, r.status),
+    ...queueInfo,
   };
 }
 
@@ -1957,12 +2330,22 @@ export function getJobSnapshot(
   let renderSummary: Record<string, unknown> | null = null;
   let mediaDur: number | null = null;
   let entityStatus: string | undefined;
+  let queueInfo: { queue_position: number | null; queue_total: number; queue_stage: "download" | "transcribe" | "render" | null } = {
+    queue_position: null,
+    queue_total: 0,
+    queue_stage: null,
+  };
+  let liveRawMessage: string | null = job.message;
 
   if (payload.video_id) {
     const v = db.videos.get(payload.video_id);
     if (v && v.user_id === userId) {
       mediaDur = v.duration;
       entityStatus = v.status;
+      queueInfo = getVideoQueueInfo(v);
+      if (v.status === "queued" && queueInfo.queue_position) {
+        liveRawMessage = `queued for ${queueInfo.queue_stage === "transcribe" ? "transcription" : "download"} (position ${queueInfo.queue_position} of ${queueInfo.queue_total})`;
+      }
       videoSummary = {
         video_id: v.id,
         title: v.title,
@@ -1970,6 +2353,7 @@ export function getJobSnapshot(
         analysis_engine: resolveAnalysisEngine(v),
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
+        ...queueInfo,
         error: includeDetails ? v.error : sanitizeErrorForUser(v.error),
         error_detail: includeDetails ? (v.error_detail ?? null) : null,
         warning: includeDetails ? (v.warning ?? null) : sanitizeWarningForUser(v.warning),
@@ -1983,6 +2367,10 @@ export function getJobSnapshot(
       const c = db.clips.get(r.clip_id);
       mediaDur = r.duration ?? (c ? c.end - c.start : null);
       entityStatus = r.status;
+      queueInfo = getRenderQueueInfo(r);
+      if (r.status === "queued" && queueInfo.queue_position) {
+        liveRawMessage = `queued for render (position ${queueInfo.queue_position} of ${queueInfo.queue_total})`;
+      }
       renderSummary = {
         render_id: r.id,
         clip_id: r.clip_id,
@@ -1990,6 +2378,7 @@ export function getJobSnapshot(
         status: r.status,
         duration: r.duration,
         size: r.size,
+        ...queueInfo,
         error: includeDetails ? r.error : sanitizeErrorForUser(r.error),
         warnings: r.warnings ?? [],
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
@@ -2013,7 +2402,8 @@ export function getJobSnapshot(
     status: job.status,
     completed,
     progress: completed && job.status === "done" ? 100 : job.progress,
-    message: includeDetails ? job.message : sanitizeMessageForUser(job.message),
+    message: includeDetails ? liveRawMessage : sanitizeMessageForUser(liveRawMessage),
+    ...queueInfo,
     error: includeDetails ? job.error : sanitizeErrorForUser(job.error),
     error_detail: includeDetails ? (job.error_detail ?? null) : null,
     elapsed_seconds: elapsed,
@@ -2868,6 +3258,13 @@ export function validateAndSanitizeAnalysisOptions(
     out.skip_transcription = Boolean(raw.skip_transcription);
   }
 
+  if (raw.auto_render_on_ai !== undefined && raw.auto_render_on_ai !== null) {
+    out.auto_render_on_ai = Boolean(raw.auto_render_on_ai);
+  }
+  if (out.save_as_draft) {
+    out.auto_render_on_ai = false;
+  }
+
   if (raw.focus !== undefined && raw.focus !== null) {
     const focus = String(raw.focus);
     if (!["viral", "humor", "podcast", "dicas", "polemicas", "custom"].includes(focus)) {
@@ -3288,8 +3685,8 @@ export function addVideoUrl(
     payload: JSON.stringify({ video_id: vid }),
     user_id: userId,
     status: "queued",
-    progress: 10,
-    message: "preparing download",
+    progress: 8,
+    message: "queued for download",
     error: null,
     error_detail: null,
     logs: [],
@@ -3365,7 +3762,7 @@ export async function addVideoFile(
     user_id: userId,
     status: "queued",
     progress: 20,
-    message: "preparing transcription",
+    message: "queued for transcription",
     error: null,
     error_detail: null,
     logs: [],
@@ -3485,6 +3882,58 @@ async function finishAnalysis(video: Video, job: Job, workerSignal?: AbortSignal
     `Done (${res.engine}): ${res.clips.length} clips ready`,
     "info"
   );
+
+  if (video.options?.auto_render_on_ai) {
+    if ((res.engine === "ai" || res.engine === "gemini") && res.clips.length > 0) {
+      const renderOpts: Record<string, unknown> = {
+        smart_framing: video.options.smart_framing,
+        ...(video.options.smart_framing !== "auto" ? { mode: video.options.mode ?? "fill" } : {}),
+        captions: video.options.captions,
+        caption_style: video.options.caption_style,
+        caption_size: video.options.caption_size,
+        uppercase: video.options.uppercase,
+        show_title: video.options.show_title,
+        title_position: video.options.title_position,
+        title_duration: video.options.title_duration,
+        title_background: video.options.title_background,
+        show_credits: video.options.show_credits,
+        credits_text: video.options.credits_text,
+      };
+      let queuedCount = 0;
+      for (const clip of res.clips) {
+        try {
+          startRender(clip.id, video.user_id, renderOpts);
+          queuedCount++;
+        } catch (err) {
+          appendLog(
+            video,
+            job,
+            "done",
+            `Auto-render skipped for "${clip.title}": ${err instanceof Error ? err.message : String(err)}`,
+            "warn"
+          );
+        }
+      }
+      if (queuedCount > 0) {
+        appendLog(
+          video,
+          job,
+          "done",
+          `Auto-queued ${queuedCount} render(s) (AI clip selection succeeded)`,
+          "info"
+        );
+      }
+    } else if (res.clips.length > 0) {
+      appendLog(
+        video,
+        job,
+        "done",
+        `Auto-render skipped: clip selection used ${res.engine} mode instead of AI`,
+        "info"
+      );
+    }
+  }
+
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
@@ -3530,129 +3979,158 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
       video.resume_stage = video.resume_stage === "selecting" ? "selecting" : "transcribing";
       appendLog(video, job, "download", "Checkpoint hit: verified local media already exists on disk — skipping download", "info");
     } else {
-      cleanupPartialVideoFiles(vDir);
-      video.has_real_media = false;
-      video.path = null;
-      video.resume_stage = "downloading";
-      video.status = "downloading";
-      transaction(() => {
-        db.videos.update(video);
-        setJob(job, 15, "preparing download");
-      });
-      const [potProbe, hasCookies] = await Promise.all([
-        checkPotProvider(),
-        Promise.resolve(Boolean(getUserCookiesFilePath(video.user_id))),
-      ]);
-      appendLog(
-        video,
-        job,
-        "probe",
-        `Probing metadata for URL (pot=${potProbe.available ? "active" : "off"}, cookies=${hasCookies ? "fallback" : "none"})...`,
-        "info"
-      );
-
-      if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-      let meta: MediaProbe | null = null;
-      const cachedProbe = verifiedProbeCache.get(`${video.user_id}:${url}`);
-      if (cachedProbe && cachedProbe.expiresAt > Date.now()) {
-        meta = cachedProbe.probe;
-      } else {
-        meta = await probeUrlMetadata(url, video.user_id);
-      }
-      if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-      video.title = meta.title;
-      video.author = meta.author;
-      if (meta.duration_detected || !video.duration) {
-        video.duration = meta.duration;
-      }
-      if (meta.resolution) video.resolution = meta.resolution;
-      if (meta.thumbnail_url) video.thumbnail_url = meta.thumbnail_url;
-      appendLog(
-        video,
-        job,
-        "probe",
-        `Metadata: "${meta.title.slice(0, 80)}" (${meta.duration}s${meta.resolution ? `, ${meta.resolution}` : ""})`,
-        "info"
-      );
-
-      if (await downloadThumbnail(video.thumbnail_url, thumbPath, url)) {
-        video.thumbnail_path = thumbPath;
-        db.videos.update(video);
-      }
-
-      setJob(job, 18, "downloading video");
-      const dlStart = now();
-      let lastDlEmitMs = 0;
-      jobDownloadTelemetry.set(job.id, { startedAt: dlStart, frac: 0 });
-      const handleDownloadProgress = (pct: number, etaSec?: number) => {
+      let dlQueueLogged = false;
+      const releaseDownload = await acquireDownloadSlot(videoId, workerSignal, (pos, total) => {
         if (workerSignal?.aborted || shuttingDown) return;
-        const clampedPct = Math.min(99, Math.max(0, pct));
-        const mapped = Math.round(18 + (clampedPct / 100) * 30);
-        jobDownloadTelemetry.set(job.id, {
-          startedAt: dlStart,
-          frac: Math.max(0.01, clampedPct / 100),
-          etaSec,
-        });
-        const msNow = Date.now();
-        if (mapped > job.progress || msNow - lastDlEmitMs >= 900) {
-          lastDlEmitMs = msNow;
-          setJob(job, Math.max(job.progress, mapped), `downloading video (${Math.round(clampedPct)}%)`);
+        video.status = "queued";
+        video.resume_stage = "downloading";
+        db.videos.update(video);
+        job.status = "queued";
+        setJob(
+          job,
+          8,
+          pos > 0 ? `queued for download (position ${pos} of ${total})` : "queued for download"
+        );
+        if (!dlQueueLogged) {
+          dlQueueLogged = true;
+          appendLog(
+            video,
+            job,
+            "download",
+            `Waiting in download queue (position ${pos} of ${total})`,
+            "info"
+          );
         }
-      };
-
-      let downloaded = false;
-      let downloadError: string | undefined;
-      let downloadDetail: string | undefined;
+      });
       try {
-        downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal, handleDownloadProgress);
-        if (downloaded) {
-          const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
-          appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
+        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+        job.status = "running";
+        cleanupPartialVideoFiles(vDir);
+        video.has_real_media = false;
+        video.path = null;
+        video.resume_stage = "downloading";
+        video.status = "downloading";
+        transaction(() => {
+          db.videos.update(video);
+          setJob(job, 15, "preparing download");
+        });
+        const [potProbe, hasCookies] = await Promise.all([
+          checkPotProvider(),
+          Promise.resolve(Boolean(getUserCookiesFilePath(video.user_id))),
+        ]);
+        appendLog(
+          video,
+          job,
+          "probe",
+          `Probing metadata for URL (pot=${potProbe.available ? "active" : "off"}, cookies=${hasCookies ? "fallback" : "none"})...`,
+          "info"
+        );
+
+        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+        let meta: MediaProbe | null = null;
+        const cachedProbe = verifiedProbeCache.get(`${video.user_id}:${url}`);
+        if (cachedProbe && cachedProbe.expiresAt > Date.now()) {
+          meta = cachedProbe.probe;
+        } else {
+          meta = await probeUrlMetadata(url, video.user_id);
+        }
+        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+        video.title = meta.title;
+        video.author = meta.author;
+        if (meta.duration_detected || !video.duration) {
+          video.duration = meta.duration;
+        }
+        if (meta.resolution) video.resolution = meta.resolution;
+        if (meta.thumbnail_url) video.thumbnail_url = meta.thumbnail_url;
+        appendLog(
+          video,
+          job,
+          "probe",
+          `Metadata: "${meta.title.slice(0, 80)}" (${meta.duration}s${meta.resolution ? `, ${meta.resolution}` : ""})`,
+          "info"
+        );
+
+        if (await downloadThumbnail(video.thumbnail_url, thumbPath, url)) {
+          video.thumbnail_path = thumbPath;
+          db.videos.update(video);
+        }
+
+        setJob(job, 18, "downloading video");
+        const dlStart = now();
+        let lastDlEmitMs = 0;
+        jobDownloadTelemetry.set(job.id, { startedAt: dlStart, frac: 0 });
+        const handleDownloadProgress = (pct: number, etaSec?: number) => {
+          if (workerSignal?.aborted || shuttingDown) return;
+          const clampedPct = Math.min(99, Math.max(0, pct));
+          const mapped = Math.round(18 + (clampedPct / 100) * 30);
+          jobDownloadTelemetry.set(job.id, {
+            startedAt: dlStart,
+            frac: Math.max(0.01, clampedPct / 100),
+            etaSec,
+          });
+          const msNow = Date.now();
+          if (mapped > job.progress || msNow - lastDlEmitMs >= 900) {
+            lastDlEmitMs = msNow;
+            setJob(job, Math.max(job.progress, mapped), `downloading video (${Math.round(clampedPct)}%)`);
+          }
+        };
+
+        let downloaded = false;
+        let downloadError: string | undefined;
+        let downloadDetail: string | undefined;
+        try {
+          downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal, handleDownloadProgress);
+          if (downloaded) {
+            const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
+            appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
+          }
+          if (!downloaded) {
+            const dl = await downloadMediaWithYtDlp(
+              url,
+              directPath,
+              video.user_id,
+              (msg, level) => {
+                appendLog(video, job, "download", msg, level || "info");
+              },
+              workerSignal,
+              handleDownloadProgress
+            );
+            downloaded = dl.ok;
+            downloadError = dl.error;
+            downloadDetail = dl.errorDetail;
+          }
+        } finally {
+          jobDownloadTelemetry.delete(job.id);
         }
         if (!downloaded) {
-          const dl = await downloadMediaWithYtDlp(
-            url,
-            directPath,
-            video.user_id,
-            (msg, level) => {
-              appendLog(video, job, "download", msg, level || "info");
-            },
-            workerSignal,
-            handleDownloadProgress
+          throw new DownloadMediaError(
+            downloadError || "could not download video: unknown error",
+            downloadDetail || downloadError || "unknown download error"
           );
-          downloaded = dl.ok;
-          downloadError = dl.error;
-          downloadDetail = dl.errorDetail;
         }
-      } finally {
-        jobDownloadTelemetry.delete(job.id);
-      }
-      if (!downloaded) {
-        throw new DownloadMediaError(
-          downloadError || "could not download video: unknown error",
-          downloadDetail || downloadError || "unknown download error"
-        );
-      }
 
-      const localInfo = await probeLocalMedia(directPath);
-      video.path = directPath;
-      video.has_real_media = true;
-      video.duration = localInfo.duration;
-      video.resolution = localInfo.resolution;
-      video.resume_stage = "transcribing";
-      video.status = "transcribing";
-      appendLog(
-        video,
-        job,
-        "download",
-        `Media verified with ffprobe: ${localInfo.resolution || "unknown"} · ${Math.round(localInfo.duration)}s`,
-        "info"
-      );
-      if (await extractThumbnail(directPath, thumbPath, localInfo.duration)) {
-        video.thumbnail_path = thumbPath;
+        const localInfo = await probeLocalMedia(directPath);
+        video.path = directPath;
+        video.has_real_media = true;
+        video.duration = localInfo.duration;
+        video.resolution = localInfo.resolution;
+        video.resume_stage = "transcribing";
+        video.status = "transcribing";
+        appendLog(
+          video,
+          job,
+          "download",
+          `Media verified with ffprobe: ${localInfo.resolution || "unknown"} · ${Math.round(localInfo.duration)}s`,
+          "info"
+        );
+        if (await extractThumbnail(directPath, thumbPath, localInfo.duration)) {
+          video.thumbnail_path = thumbPath;
+        }
+        db.videos.update(video);
+        mediaReady = true;
+      } finally {
+        releaseDownload();
       }
-      db.videos.update(video);
-      mediaReady = true;
     }
 
     if (!mediaReady || !video.path) {
@@ -4417,7 +4895,7 @@ export function startRender(
       user_id: userId,
       status: "queued",
       progress: 10,
-      message: "rendering",
+      message: "queued for render",
       error: null,
       created_at: ts,
       updated_at: ts,
@@ -4786,6 +5264,7 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
   resumed_videos: number;
   resumed_renders: number;
 }> {
+  syncConcurrencyFromSettings();
   if (shuttingDown) return { resumed_videos: 0, resumed_renders: 0 };
   ensureDirs();
 

@@ -52,12 +52,136 @@ export function whisperInfo(): { model: string; language: string } {
   return { model: WHISPER_MODEL, language: WHISPER_LANGUAGE };
 }
 
-// Uma transcrição por vez: evita saturar a CPU quando vários vídeos entram juntos.
-let chain: Promise<unknown> = Promise.resolve();
-function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-  const run = chain.then(fn, fn);
-  chain = run.catch(() => undefined);
-  return run;
+// Semaphore com concorrência configurável em runtime pelo painel admin.
+const ENV_TRANSCRIBE_CONCURRENCY = Math.max(
+  1,
+  Math.min(16, Math.round(Number(process.env.CUTSO_TRANSCRIBE_CONCURRENCY || 1) || 1))
+);
+let transcribeConcurrency = ENV_TRANSCRIBE_CONCURRENCY;
+let activeTranscribeCount = 0;
+
+interface TranscribeWaiter {
+  id: string;
+  signal?: AbortSignal;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+  onQueueChange?: (position: number, totalWaiting: number) => void;
+  cleanupAbort?: () => void;
+}
+const transcribeWaiters: TranscribeWaiter[] = [];
+
+export function getDefaultTranscribeConcurrency(): number {
+  return ENV_TRANSCRIBE_CONCURRENCY;
+}
+
+export function getTranscribeConcurrency(): number {
+  return transcribeConcurrency;
+}
+
+export function setTranscribeConcurrency(limit: number): number {
+  const next = Math.max(1, Math.min(16, Math.round(Number(limit) || 1)));
+  transcribeConcurrency = next;
+  pumpTranscribeQueue();
+  return transcribeConcurrency;
+}
+
+export function getTranscribeQueueStats(): { active: number; waiting: number; limit: number } {
+  return {
+    active: activeTranscribeCount,
+    waiting: transcribeWaiters.length,
+    limit: transcribeConcurrency,
+  };
+}
+
+export function getTranscribeQueuePosition(
+  queueId: string
+): { position: number; waiting: number; active: number; limit: number } | null {
+  const idx = transcribeWaiters.findIndex((w) => w.id === queueId);
+  if (idx < 0) return null;
+  return {
+    position: idx + 1,
+    waiting: transcribeWaiters.length,
+    active: activeTranscribeCount,
+    limit: transcribeConcurrency,
+  };
+}
+
+function notifyTranscribeWaiters(): void {
+  const total = transcribeWaiters.length;
+  for (let i = 0; i < total; i++) {
+    try {
+      transcribeWaiters[i].onQueueChange?.(i + 1, total);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function pumpTranscribeQueue(): void {
+  while (activeTranscribeCount < transcribeConcurrency && transcribeWaiters.length > 0) {
+    const waiter = transcribeWaiters.shift()!;
+    waiter.cleanupAbort?.();
+    if (waiter.signal?.aborted) {
+      waiter.reject(new TranscriptionSkippedError());
+      continue;
+    }
+    activeTranscribeCount++;
+    waiter.resolve();
+  }
+  notifyTranscribeWaiters();
+}
+
+export function acquireTranscribeSlot(
+  queueId = "",
+  signal?: AbortSignal,
+  onQueueChange?: (position: number, totalWaiting: number) => void
+): Promise<() => void> {
+  if (signal?.aborted) {
+    return Promise.reject(new TranscriptionSkippedError());
+  }
+
+  const makeReleaser = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeTranscribeCount = Math.max(0, activeTranscribeCount - 1);
+      pumpTranscribeQueue();
+    };
+  };
+
+  if (activeTranscribeCount < transcribeConcurrency && transcribeWaiters.length === 0) {
+    activeTranscribeCount++;
+    return Promise.resolve(makeReleaser());
+  }
+
+  return new Promise<() => void>((resolve, reject) => {
+    const waiter: TranscribeWaiter = {
+      id: queueId,
+      signal,
+      resolve: () => resolve(makeReleaser()),
+      reject,
+      onQueueChange,
+    };
+
+    const onAbort = () => {
+      const idx = transcribeWaiters.indexOf(waiter);
+      if (idx >= 0) {
+        transcribeWaiters.splice(idx, 1);
+        notifyTranscribeWaiters();
+      }
+      reject(new TranscriptionSkippedError());
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      waiter.cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+    }
+
+    transcribeWaiters.push(waiter);
+    notifyTranscribeWaiters();
+    pumpTranscribeQueue();
+  });
 }
 
 export class TranscriptionSkippedError extends Error {
@@ -238,19 +362,22 @@ function runPython(
  * Transcreve o áudio do arquivo com faster-whisper.
  * Lança erro (nunca devolve texto inventado) se algo falhar.
  */
-export function transcribeWithWhisper(
+export async function transcribeWithWhisper(
   mediaPath: string,
   duration: number,
   opts: {
+    queueId?: string;
     language?: string;
     initialPrompt?: string;
     signal?: AbortSignal;
+    onQueueChange?: (position: number, totalWaiting: number) => void;
     onStage?: (msg: string) => void;
     onProgress?: (pct: number, audioSec: number, totalSec: number) => void;
     onLog?: (text: string, level?: "info" | "warn") => void;
   } = {}
 ): Promise<Transcript> {
-  return enqueue(async () => {
+  const release = await acquireTranscribeSlot(opts.queueId || "", opts.signal, opts.onQueueChange);
+  try {
     if (opts.signal?.aborted) {
       throw new TranscriptionSkippedError();
     }
@@ -316,5 +443,7 @@ export function transcribeWithWhisper(
     } finally {
       fs.rmSync(tmp, { force: true });
     }
-  });
+  } finally {
+    release();
+  }
 }
