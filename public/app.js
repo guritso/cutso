@@ -1614,7 +1614,6 @@ function renderLogsPanel(logs) {
 
 const CLIP_SORT = new Map();
 const CLIP_VIEW_MODE = new Map(); // videoId -> "grid" | "full"
-const EXPANDED_CLIPS = new Set(); // clipId
 
 async function viewVideo(id) {
   const prevTrEl = $("#trEdit");
@@ -2036,30 +2035,35 @@ function formatCropLabel(cropVal) {
   return `${pct}% (${side})`;
 }
 
-function clipCard(c, v, viewMode = "full") {
+function clipCard(c, v, viewMode = "full", isModal = false) {
   const d = c.end - c.start;
-  const isExpanded = viewMode !== "grid" || EXPANDED_CLIPS.has(c.id);
-  if (!isExpanded) {
+  if (viewMode === "grid" && !isModal) {
     return `
       <div class="clip-grid-card" id="c${c.id}">
         <div class="clip-grid-head">
           <span class="score-box sm">${c.score ?? "-"}</span>
           <div class="grow" style="min-width:0">
-            <div class="clip-grid-title" data-no-i18n>${esc(c.title || "Corte")}</div>
+            <div class="clip-grid-title" data-grid-title data-no-i18n>${esc(c.title || "Corte")}</div>
             <div class="meta-line" style="margin-top:2px;font-size:11.5px">
               <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
             </div>
           </div>
         </div>
+        <div class="clip-grid-status" data-grid-status>
+          <span class="mut">Não renderizado</span>
+        </div>
         <div class="render-preview-box" data-r>
-          <div class="render-slot-frame">
+          <div class="clip-grid-stage empty">
             <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
             <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
           </div>
         </div>
-        <div class="row clip-grid-foot">
-          <button type="button" class="btn ghost sm grow" data-expand-clip="${c.id}">Expandir / Editar</button>
-          <button type="button" class="btn sm" data-a="render-quick">Renderizar</button>
+        <div class="clip-grid-foot">
+          <div class="clip-grid-actions" data-grid-publish hidden></div>
+          <div class="clip-grid-actions">
+            <button type="button" class="btn ghost sm" data-edit-clip="${c.id}">Editar</button>
+            <button type="button" class="btn sm" data-a="render-quick">Renderizar</button>
+          </div>
         </div>
       </div>
     `;
@@ -2085,19 +2089,15 @@ function clipCard(c, v, viewMode = "full") {
   const defCropX = Number.isFinite(Number(opts.crop_x)) ? Number(opts.crop_x) : 0.5;
 
   return `
-    <div class="clip-card${viewMode === "grid" ? " clip-card-expanded" : ""}" id="c${c.id}">
+    <div class="clip-card${isModal ? " clip-card-modal" : ""}" ${isModal ? "" : `id="c${c.id}"`}>
       <div>
         <div class="row" style="align-items:flex-start;margin-bottom:12px">
-          <span class="score-box">${c.score ?? "-"}</span>
+          ${isModal ? "" : `<span class="score-box">${c.score ?? "-"}</span>`}
           <div class="grow">
-            <div class="row" style="gap:8px;align-items:center">
-              <input class="field grow" data-f="title" value="${esc(c.title)}">
-              ${viewMode === "grid" ? `<button type="button" class="btn ghost sm" data-collapse-clip="${c.id}">Recolher prévia</button>` : ""}
-            </div>
+            <input class="field" data-f="title" value="${esc(c.title)}">
             <div class="meta-line" style="margin-top:6px">
               <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
-              <span aria-hidden="true">·</span>
-              <span>${esc(c.reason || "")}</span>
+              ${c.reason ? `<span aria-hidden="true">·</span><span>${esc(c.reason)}</span>` : ""}
             </div>
           </div>
         </div>
@@ -2198,27 +2198,68 @@ function clipCard(c, v, viewMode = "full") {
   `;
 }
 
-function wireClip(c, v, viewMode = "full") {
-  const el = $("#c" + c.id);
+function openClipEditModal(c, v, onSync) {
+  document.querySelectorAll(".clip-modal-backdrop").forEach((m) => m.remove());
+  const dlg = document.createElement("div");
+  dlg.className = "modal-backdrop clip-modal-backdrop";
+  dlg.innerHTML = `
+    <div class="modal-card clip-edit-modal" role="dialog" aria-modal="true">
+      <div class="clip-modal-head">
+        <div class="row" style="gap:10px;min-width:0">
+          <span class="score-box sm">${c.score ?? "-"}</span>
+          <h2 style="margin:0;font-size:16px">Editar corte</h2>
+        </div>
+        <button type="button" class="btn ghost sm" data-close-modal>Fechar</button>
+      </div>
+      <div data-modal-body>
+        ${clipCard(c, v, "full", true)}
+      </div>
+    </div>
+  `;
+  document.body.appendChild(dlg);
+
+  const onKeyDown = (e) => {
+    if (!dlg.isConnected) {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("hashchange", onHashChange);
+      return;
+    }
+    if (e.key === "Escape") close();
+  };
+  const onHashChange = () => close();
+  const close = () => {
+    document.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("hashchange", onHashChange);
+    if (dlg.isConnected) dlg.remove();
+    onSync?.();
+  };
+
+  document.addEventListener("keydown", onKeyDown);
+  window.addEventListener("hashchange", onHashChange);
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg) close();
+  });
+  $("[data-close-modal]", dlg).onclick = close;
+
+  const bodyHost = $("[data-modal-body]", dlg);
+  wireClip(c, v, "full", {
+    root: bodyHost,
+    onSync,
+    onDelete: () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("hashchange", onHashChange);
+      if (dlg.isConnected) dlg.remove();
+      viewVideo(v.id);
+    },
+  });
+}
+
+function wireClip(c, v, viewMode = "full", modalCtx = null) {
+  const el = modalCtx?.root || $("#c" + c.id);
   if (!el) return;
+  const isGridCard = viewMode === "grid" && !modalCtx;
   const fields = () => readClipFields(el);
   const clipOptions = () => readClipOptions(el);
-
-  const toggleExpand = (expand) => {
-    if (expand) EXPANDED_CLIPS.add(c.id);
-    else EXPANDED_CLIPS.delete(c.id);
-    const holder = document.createElement("div");
-    holder.innerHTML = clipCard(c, v, viewMode).trim();
-    const nextEl = holder.firstElementChild;
-    if (nextEl && el.parentNode) {
-      el.replaceWith(nextEl);
-      wireClip(c, v, viewMode);
-    }
-  };
-  const expBtn = $("[data-expand-clip]", el);
-  if (expBtn) expBtn.onclick = () => toggleExpand(true);
-  const colBtn = $("[data-collapse-clip]", el);
-  if (colBtn) colBtn.onclick = () => toggleExpand(false);
 
   const cropRange = $('[data-o="crop_x"]', el);
   const framingSelect = $('[data-o="smart_framing"]', el);
@@ -2264,7 +2305,7 @@ function wireClip(c, v, viewMode = "full") {
   function renderActiveCard(r) {
     if (r.status === "completed") {
       return `
-        <div class="render-history-item">
+        <div class="render-active-pane">
           <div class="row" style="justify-content:space-between">
             <span class="status-text ok">${esc(statusText(r.status))}</span>
             <span class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
@@ -2295,6 +2336,44 @@ function wireClip(c, v, viewMode = "full") {
     const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
     return `
       <div class="render-slot-frame active">
+        <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
+        <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
+        <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
+      </div>`;
+  }
+
+  function renderGridStage(r) {
+    if (!r) {
+      return `
+        <div class="clip-grid-stage empty">
+          <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
+          <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
+        </div>`;
+    }
+    if (r.status === "completed") {
+      return `
+        <div class="clip-grid-stage">
+          <video controls preload="metadata" src="${fileUrl(`/api/renders/${r.id}/file`)}"></video>
+        </div>`;
+    }
+    if (r.status === "failed") {
+      return `
+        <div class="clip-grid-stage failed">
+          <span class="status-text bad">${esc(statusText(r.status))}</span>
+          ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
+        </div>`;
+    }
+    if (r.status === "queued") {
+      return `
+        <div class="clip-grid-stage queued">
+          <span class="status-text queue">${esc(queueStatusText({ ...r, queue_stage: "render" }))}</span>
+          <div class="bar queued" style="width:100%;max-width:180px"><i style="width:100%"></i></div>
+          <div class="mut" style="font-size:12px">Aguardando vaga na fila de renderização...</div>
+        </div>`;
+    }
+    const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
+    return `
+      <div class="clip-grid-stage active">
         <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
         <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
         <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
@@ -2335,13 +2414,67 @@ function wireClip(c, v, viewMode = "full") {
   async function renders() {
     try {
       const rs = await api(`/clips/${c.id}/renders`);
+      if (!document.body.contains(el)) return;
       const box = $("[data-r]", el);
       const qBtn = $('[data-a="render-quick"]', el);
-      if (rs.length === 0) {
+      const statusBar = $("[data-grid-status]", el);
+      const publishBar = $("[data-grid-publish]", el);
+
+      if (isGridCard) {
+        const latest = rs[0] || null;
         if (qBtn) {
-          qBtn.disabled = false;
-          qBtn.textContent = I18N.tr("Renderizar");
+          if (latest?.status === "queued") {
+            qBtn.disabled = true;
+            qBtn.textContent = I18N.tr("Na fila");
+          } else if (latest?.status === "processing") {
+            qBtn.disabled = true;
+            qBtn.textContent = I18N.tr("Renderizando...");
+          } else if (latest?.status === "completed") {
+            qBtn.disabled = false;
+            qBtn.textContent = I18N.tr("Re-renderizar");
+          } else {
+            qBtn.disabled = false;
+            qBtn.textContent = I18N.tr("Renderizar");
+          }
         }
+        if (statusBar) {
+          if (!latest) {
+            statusBar.innerHTML = `<span class="mut">Não renderizado</span>`;
+          } else if (latest.status === "completed") {
+            statusBar.innerHTML = `
+              <span class="status-text ok">${esc(statusText(latest.status))}</span>
+              <span class="mut num">${fmt(latest.duration)} · ${(latest.size / 1e6).toFixed(1)} MB</span>`;
+          } else if (latest.status === "queued") {
+            statusBar.innerHTML = `<span class="status-text queue">${esc(queueStatusText({ ...latest, queue_stage: "render" }))}</span>`;
+          } else if (latest.status === "failed") {
+            statusBar.innerHTML = `<span class="status-text bad">${esc(statusText(latest.status))}</span>`;
+          } else {
+            const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
+            statusBar.innerHTML = `<span class="status-text warn"><span>${esc(statusText(latest.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>`;
+          }
+        }
+        if (publishBar) {
+          if (latest?.status === "completed") {
+            publishBar.hidden = false;
+            publishBar.innerHTML = `
+              <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">Baixar MP4</a>
+              <button type="button" class="btn sm" data-p="${latest.id}">Agendar</button>`;
+            $("[data-p]", publishBar).onclick = () => openSchedule(latest.id, c);
+          } else {
+            publishBar.hidden = true;
+            publishBar.innerHTML = "";
+          }
+        }
+        box.innerHTML = renderGridStage(latest);
+        if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
+          setTimeout(() => {
+            if (document.body.contains(el)) renders();
+          }, 1800);
+        }
+        return;
+      }
+
+      if (rs.length === 0) {
         box.innerHTML = `
           <div class="render-slot-frame">
             <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
@@ -2351,21 +2484,6 @@ function wireClip(c, v, viewMode = "full") {
       }
 
       const latest = rs[0];
-      if (qBtn) {
-        if (latest.status === "queued") {
-          qBtn.disabled = true;
-          qBtn.textContent = I18N.tr("Na fila");
-        } else if (latest.status === "processing") {
-          qBtn.disabled = true;
-          qBtn.textContent = I18N.tr("Renderizando...");
-        } else if (latest.status === "completed") {
-          qBtn.disabled = false;
-          qBtn.textContent = I18N.tr("Re-renderizar");
-        } else {
-          qBtn.disabled = false;
-          qBtn.textContent = I18N.tr("Renderizar");
-        }
-      }
       const older = rs.slice(1);
       const activeTab = older.length > 0 ? CLIP_PREVIEW_TAB.get(c.id) || "current" : "current";
 
@@ -2402,6 +2520,21 @@ function wireClip(c, v, viewMode = "full") {
     }
   }
 
+  const editBtn = $("[data-edit-clip]", el);
+  if (editBtn) {
+    editBtn.onclick = () => {
+      openClipEditModal(c, v, () => {
+        const cardEl = document.getElementById("c" + c.id) || el;
+        if (!document.body.contains(cardEl)) return;
+        const titleEl = $("[data-grid-title]", cardEl);
+        if (titleEl) titleEl.textContent = c.title || "Corte";
+        const timesEl = $("[data-times]", cardEl);
+        if (timesEl) timesEl.textContent = `${fmt(c.start)}–${fmt(c.end)} (${Math.round(c.end - c.start)} s)`;
+        if (cardEl === el) renders();
+      });
+    };
+  }
+
   const saveBtn = $('[data-a="save"]', el);
   const renderBtn = $('[data-a="render"]', el);
 
@@ -2415,6 +2548,7 @@ function wireClip(c, v, viewMode = "full") {
     if (timesEl) {
       timesEl.textContent = `${fmt(c.start)}–${fmt(c.end)} (${Math.round(c.end - c.start)} s)`;
     }
+    modalCtx?.onSync?.();
     if (showSavedFeedback && saveBtn) {
       clearTimeout(saveBtn._savedTimer);
       saveBtn.textContent = "Salvo ✓";
@@ -2454,6 +2588,7 @@ function wireClip(c, v, viewMode = "full") {
         CLIP_PREVIEW_TAB.set(c.id, "current");
         toast("Renderização iniciada");
         renders();
+        modalCtx?.onSync?.();
       } catch (e) {
         toast(e.message);
       } finally {
@@ -2504,7 +2639,8 @@ function wireClip(c, v, viewMode = "full") {
       try {
         await api(`/clips/${c.id}`, { method: "DELETE" });
         toast("Corte excluído");
-        viewVideo(v.id);
+        if (modalCtx?.onDelete) modalCtx.onDelete();
+        else viewVideo(v.id);
       } catch (e) {
         toast(e.message);
         delClipBtn.disabled = false;

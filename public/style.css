@@ -819,7 +819,7 @@ input[type="range"] {
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
   gap: 16px;
   margin-top: 18px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .clip-card {
@@ -833,8 +833,12 @@ input[type="range"] {
   align-items: start;
 }
 
-.clip-card-expanded {
-  grid-column: 1 / -1;
+.clip-card.clip-card-modal {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  gap: 22px;
 }
 
 .clip-grid-card {
@@ -844,7 +848,7 @@ input[type="range"] {
   padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -858,15 +862,98 @@ input[type="range"] {
   font-weight: 600;
   font-size: 13.5px;
   line-height: 1.35;
+  min-height: 2.7em;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 
+.clip-grid-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+  font-size: 12px;
+  color: var(--mut);
+}
+
+.clip-grid-stage {
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #050507;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.clip-grid-stage.empty,
+.clip-grid-stage.active,
+.clip-grid-stage.queued,
+.clip-grid-stage.failed {
+  background: var(--bg-elev);
+  padding: 18px;
+  gap: 10px;
+}
+
+.clip-grid-stage.queued {
+  border-color: rgba(147, 197, 253, 0.45);
+}
+
+.clip-grid-stage.failed {
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.clip-grid-stage.failed .err {
+  margin: 0;
+  font-size: 12px;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.clip-grid-card .render-preview-box {
+  flex: 1;
+}
+
+.clip-grid-card .render-preview-box .clip-grid-stage video {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  object-fit: contain;
+  background: #050507;
+}
+
 .clip-grid-foot {
   margin-top: auto;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+}
+
+.clip-grid-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.clip-grid-actions[hidden] {
+  display: none;
+}
+
+.clip-grid-actions .btn {
+  width: 100%;
+  min-width: 0;
 }
 
 .score-box {
@@ -904,6 +991,12 @@ input[type="range"] {
   min-width: 0;
 }
 
+.render-active-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .render-preview-box video {
   width: 100%;
   max-width: 300px;
@@ -933,7 +1026,7 @@ input[type="range"] {
   aspect-ratio: 9 / 16;
   max-height: 440px;
   border-radius: 10px;
-  border: 1px dashed var(--line-strong);
+  border: 1px solid var(--line);
   background: var(--bg-elev);
   display: flex;
   flex-direction: column;
@@ -945,17 +1038,14 @@ input[type="range"] {
 }
 
 .render-slot-frame.active {
-  border-style: solid;
-  border-color: var(--line);
+  border-color: var(--line-strong);
 }
 
 .render-slot-frame.queued {
-  border-style: dashed;
   border-color: rgba(147, 197, 253, 0.45);
 }
 
 .render-slot-frame.failed {
-  border-style: solid;
   border-color: rgba(239, 68, 68, 0.4);
 }
 
@@ -1023,6 +1113,23 @@ input[type="range"] {
   padding: 22px;
 }
 
+.modal-card.clip-edit-modal {
+  max-width: 980px;
+  max-height: calc(100vh - 36px);
+  overflow-y: auto;
+  padding: 20px 22px;
+}
+
+.clip-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
 /* Providers & Posts Grid */
 .cards-grid {
   display: grid;
@@ -1075,6 +1182,10 @@ input[type="range"] {
   }
   .clip-card {
     grid-template-columns: 1fr;
+  }
+  .modal-card.clip-edit-modal {
+    padding: 16px;
+    max-height: calc(100vh - 20px);
   }
 }
 

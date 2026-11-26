@@ -571,7 +571,10 @@
     "Ativos:": "Active:",
     "Na fila:": "Queued:",
     "Renderizando...": "Rendering...",
-    "Re-renderizar": "Re-render"
+    "Re-renderizar": "Re-render",
+    "Não renderizado": "Not rendered",
+    "Editar": "Edit",
+    "Editar corte": "Edit clip"
   };
 
   var SIDE_EN = { esquerda: "left", direita: "right", centro: "center" };
@@ -1618,7 +1621,10 @@
     "Ativos:": "Activos:",
     "Na fila:": "En cola:",
     "Renderizando...": "Renderizando...",
-    "Re-renderizar": "Volver a renderizar"
+    "Re-renderizar": "Volver a renderizar",
+    "Não renderizado": "Sin renderizar",
+    "Editar": "Editar",
+    "Editar corte": "Editar clip"
   };
 
   var SIDE_ES = { esquerda: "izquierda", direita: "derecha", centro: "centro" };
