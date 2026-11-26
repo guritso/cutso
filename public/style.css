@@ -717,6 +717,7 @@ input[type="range"] {
 }
 
 .style-grid {
+  margin-block-start: 14px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
