@@ -10,10 +10,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Isolated Python environment for faster-whisper and yt-dlp[default] + bgutil-ytdlp-pot-provider (YouTube PO tokens).
+# Isolated Python environment for faster-whisper, yt-dlp with browser impersonation, and YouTube PO tokens.
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
- && /opt/venv/bin/pip install --no-cache-dir faster-whisper "yt-dlp[default]" bgutil-ytdlp-pot-provider
+ && /opt/venv/bin/pip install --no-cache-dir faster-whisper "yt-dlp[default,curl-cffi]" bgutil-ytdlp-pot-provider
 ARG CUTSO_INSTALL_OPENCV=0
 RUN if [ "${CUTSO_INSTALL_OPENCV}" = "1" ]; then \
       /opt/venv/bin/pip install --no-cache-dir 'opencv-python-headless>=4.8,<5'; \

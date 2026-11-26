@@ -832,6 +832,10 @@ async function fetchYouTubePlayerJson(
 
 let ytDlpAvailableCache: boolean | null = null;
 
+function isYouTubeHost(hostname: string): boolean {
+  return /(?:^|\.)(?:youtube\.com|youtu\.be)\.?$/i.test(hostname);
+}
+
 async function hasYtDlp(): Promise<boolean> {
   if (ytDlpAvailableCache !== null) return ytDlpAvailableCache;
   try {
@@ -1111,11 +1115,10 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
   if (!(await hasYtDlp())) {
     return { probe: null, error: "yt-dlp is not installed on the server" };
   }
-  assertSafeExternalUrl(url);
-  const pot = await checkPotProvider();
-  const potUrl = pot.available ? pot.url : undefined;
+  const isYouTube = isYouTubeHost(assertSafeExternalUrl(url).hostname);
+  const pot = isYouTube ? await checkPotProvider() : undefined;
+  const potUrl = pot?.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
 
   const attempts: Array<{
     useCookies: boolean;
@@ -1221,7 +1224,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
     );
   return {
     probe: null,
-    error: lastErr ? translateDownloadError(lastErr) : undefined,
+    error: lastErr ? translateDownloadError(lastErr, isYouTube) : undefined,
     notSupported,
   };
 }
@@ -3183,9 +3186,16 @@ class DownloadMediaError extends Error {
   }
 }
 
-export function translateDownloadError(raw: string): string {
+const DOWNLOAD_SIZE_RE = /File is larger than max-filesize/i;
+const DOWNLOAD_TIMEOUT_MESSAGE = "The download exceeded the server time limit.";
+
+export function translateDownloadError(raw: string, isYouTube = true): string {
   const txt = String(raw || "").replace(/\s+/g, " ").trim();
   if (!txt) return "Could not download video: unknown error.";
+  if (/^yt-dlp timed out after \d+s$/i.test(txt)) return DOWNLOAD_TIMEOUT_MESSAGE;
+  if (/No space left on device|Disk quota exceeded/i.test(txt)) {
+    return "The server ran out of space while downloading the video.";
+  }
   if (/Private video|This video is private/i.test(txt)) {
     return "Private video — cannot download without authorized access.";
   }
@@ -3204,14 +3214,16 @@ export function translateDownloadError(raw: string): string {
   if (/is offline|not currently live|currently offline|not live/i.test(txt)) {
     return "This channel or livestream is currently offline.";
   }
-  if (/HTTP Error 404|404: Not Found/i.test(txt)) {
+  if (/HTTP (?:Error )?404|404:? Not Found/i.test(txt)) {
     return "Video not found (HTTP 404). Check that the URL is valid.";
   }
   if (/Video unavailable|This video is unavailable|has been removed|terminated/i.test(txt)) {
     return "Video is unavailable or was removed on the source platform.";
   }
-  if (/HTTP Error 403|Forbidden/i.test(txt)) {
-    return "Access denied while downloading video (HTTP 403) — try updating your cookies.txt.";
+  if (/HTTP (?:Error )?403|Forbidden/i.test(txt)) {
+    return isYouTube
+      ? "Access denied while downloading video (HTTP 403) — try updating your cookies.txt."
+      : "The source denied access to the video (HTTP 403).";
   }
   if (/HTTP Error 429|Too Many Requests/i.test(txt)) {
     return "Rate limit exceeded on source platform (HTTP 429); try again shortly.";
@@ -3219,7 +3231,7 @@ export function translateDownloadError(raw: string): string {
   if (/Unsupported URL|No video formats found|Unable to extract/i.test(txt)) {
     return "Unsupported URL or no video found at this link.";
   }
-  if (/max-filesize|File is larger/i.test(txt)) {
+  if (DOWNLOAD_SIZE_RE.test(txt)) {
     return "Video exceeds the maximum download file size allowed on the server.";
   }
   return `Could not download video: ${txt.slice(0, 240)}`;
@@ -3329,52 +3341,57 @@ export function validateAndSanitizeAnalysisOptions(
   return out;
 }
 
+interface YtDlpDownloadResult {
+  stdout: string;
+  stderr: string;
+  failure?: string;
+}
+
 function runYtDlpWithProgress(
   args: string[],
   timeoutMs: number,
   workerSignal?: AbortSignal,
   onProgress?: (pct: number, etaSec?: number) => void
-): Promise<{ stdout: string; stderr: string }> {
+): Promise<YtDlpDownloadResult> {
   return new Promise((resolve, reject) => {
+    const useProcessGroup = process.platform !== "win32";
     const child = spawn("yt-dlp", args, {
+      detached: useProcessGroup,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
-    let carry = "";
+    const carry = { out: "", err: "" };
     let pass = 0;
     let lastRawPct = 0;
-    let settled = false;
+    let timedOut = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    let spawnError: string | undefined;
 
-    const killChild = () => {
-      if (child.killed) return;
-      child.kill("SIGTERM");
-      setTimeout(() => {
+    const signalChild = (signal: NodeJS.Signals) => {
+      if (!child.pid) return;
+      if (useProcessGroup) {
         try {
-          child.kill("SIGKILL");
-        } catch {
-          // ignore
+          process.kill(-child.pid, signal);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ESRCH") child.kill(signal);
         }
-      }, 2000).unref();
+      } else {
+        child.kill(signal);
+      }
     };
 
-    const onAbort = () => {
-      killChild();
+    const stopChild = () => {
+      if (killTimer) return;
+      signalChild("SIGTERM");
+      killTimer = setTimeout(() => signalChild("SIGKILL"), 2000).unref();
     };
-    if (workerSignal?.aborted || shuttingDown) {
-      killChild();
-    }
-    workerSignal?.addEventListener("abort", onAbort, { once: true });
+    if (workerSignal?.aborted || shuttingDown) stopChild();
+    workerSignal?.addEventListener("abort", stopChild, { once: true });
 
     const timer = setTimeout(() => {
-      killChild();
-      if (!settled) {
-        settled = true;
-        workerSignal?.removeEventListener("abort", onAbort);
-        const err = new Error(`yt-dlp timed out after ${Math.round(timeoutMs / 1000)}s`) as Error & { stderr?: string };
-        err.stderr = stderr;
-        reject(err);
-      }
+      timedOut = true;
+      stopChild();
     }, timeoutMs);
 
     const reportRawProgress = (rawPct: number, etaSec?: number) => {
@@ -3424,9 +3441,9 @@ function runYtDlpWithProgress(
       } else {
         stderr = (stderr + str).slice(-65_536);
       }
-      const combined = carry + str;
+      const combined = carry[target] + str;
       const lines = combined.split(/[\r\n]+/);
-      carry = lines.pop() || "";
+      carry[target] = lines.pop() || "";
       for (const l of lines) {
         if (l) processLine(l);
       }
@@ -3436,36 +3453,36 @@ function runYtDlpWithProgress(
     child.stderr?.on("data", (c: Buffer) => feedChunk(c, "err"));
 
     child.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      workerSignal?.removeEventListener("abort", onAbort);
-      const outErr = err as Error & { stderr?: string };
-      outErr.stderr = stderr;
-      reject(outErr);
+      spawnError = err.message;
     });
 
     child.on("close", (code, sig) => {
-      if (settled) return;
-      settled = true;
       clearTimeout(timer);
-      workerSignal?.removeEventListener("abort", onAbort);
-      if (carry) processLine(carry);
+      clearTimeout(killTimer);
+      workerSignal?.removeEventListener("abort", stopChild);
       if (workerSignal?.aborted || shuttingDown) {
         const abortErr = new Error("Aborted");
         abortErr.name = "AbortError";
         reject(abortErr);
         return;
       }
-      if (code === 0) {
-        resolve({ stdout, stderr });
-      } else {
-        const err = new Error(`yt-dlp exited with code ${code ?? sig ?? "unknown"}`) as Error & { stderr?: string };
-        err.stderr = stderr;
-        reject(err);
+      if (carry.out) processLine(carry.out);
+      if (carry.err) processLine(carry.err);
+      if (timedOut) {
+        resolve({ stdout: "", stderr: "", failure: `yt-dlp timed out after ${Math.round(timeoutMs / 1000)}s` });
+        return;
       }
+      const failure = spawnError || (code === 0 ? undefined : `yt-dlp exited with status ${code ?? sig ?? "unknown"}`);
+      resolve({ stdout, stderr, failure });
     });
   });
+}
+
+function ytDlpDownloadReason(stdout: string, stderr: string): string | undefined {
+  const lines = (stdout + "\n" + stderr).split(/[\r\n]+/).reverse().map((line) => line.trim());
+  return lines.find((line) => /^\[download\]/i.test(line) && DOWNLOAD_SIZE_RE.test(line))
+    || lines.find((line) => /^ERROR:/i.test(line))
+    || lines.find((line) => /^WARNING:/i.test(line));
 }
 
 async function downloadMediaWithYtDlp(
@@ -3486,15 +3503,20 @@ async function downloadMediaWithYtDlp(
       errorDetail: "yt-dlp binary not found in PATH",
     };
   }
-  assertSafeExternalUrl(url);
+  const { hostname } = assertSafeExternalUrl(url);
+  const isYouTube = isYouTubeHost(hostname);
+  const isTwitchOrKick = /(?:^|\.)(?:twitch\.tv|kick\.com)\.?$/i.test(hostname);
 
   const formatSelector =
     "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b";
   const maxFileSize = process.env.CUTSO_MAX_DOWNLOAD_SIZE || "1500M";
-  const pot = await checkPotProvider();
-  const potUrl = pot.available ? pot.url : undefined;
+  const configuredTimeout = Number(process.env.CUTSO_DOWNLOAD_TIMEOUT);
+  const timeoutSec = Number.isInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 2_147_483
+    ? configuredTimeout
+    : isTwitchOrKick ? 3600 : 600;
+  const pot = isYouTube ? await checkPotProvider() : undefined;
+  const potUrl = pot?.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
 
   const strategies: Array<{
     useCookies: boolean;
@@ -3544,7 +3566,6 @@ async function downloadMediaWithYtDlp(
   }
 
   let lastReason = "unknown error";
-  let lastRawDetail = "";
   for (let i = 0; i < strategies.length; i++) {
     if (workerSignal?.aborted || shuttingDown) {
       cleanupPartialVideoFiles(path.dirname(destPath));
@@ -3553,12 +3574,12 @@ async function downloadMediaWithYtDlp(
     const strat = strategies[i];
     const usingCookies = strat.useCookies && hasCookies;
     onLog?.(
-      `yt-dlp: starting download (${strat.label}, <=1080p, max ${maxFileSize}, pot=${strat.potUrl ? "yes" : "no"}, cookies=${usingCookies ? "yes" : "no"}${strat.ipv4 ? ", ipv4" : ""})`
+      `yt-dlp: starting download (${strat.label}, <=1080p, max ${maxFileSize}, timeout=${timeoutSec}s, pot=${strat.potUrl ? "yes" : "no"}, cookies=${usingCookies ? "yes" : "no"}${strat.ipv4 ? ", ipv4" : ""})`
     );
     try {
       fs.rmSync(destPath, { force: true });
       cleanupPartialVideoFiles(path.dirname(destPath));
-      await runYtDlpWithProgress(
+      const result = await runYtDlpWithProgress(
         [
           "-f",
           formatSelector,
@@ -3583,54 +3604,50 @@ async function downloadMediaWithYtDlp(
           "--",
           url,
         ],
-        600_000,
+        timeoutSec * 1000,
         workerSignal,
         onProgress
       );
-      if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
+      if (!result.failure && fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
         const sizeMb = (fs.statSync(destPath).size / 1_048_576).toFixed(1);
         onLog?.(`yt-dlp: downloaded ${sizeMb} MB (${strat.label})`);
         return { ok: true };
       }
-      lastReason = `yt-dlp (${strat.label}) finished without producing an output file`;
-      lastRawDetail = lastReason;
-      onLog?.(lastReason, "warn");
+      if (strat.potUrl) {
+        const potDebug = result.stderr
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => /\[pot[:\]]|PO Token Providers:|bgutil/i.test(l))
+          .slice(0, 4)
+          .join(" | ");
+        if (potDebug) onLog?.(`yt-dlp (${strat.label}) [pot]: ${potDebug}`, "info");
+      }
+      lastReason = ytDlpDownloadReason(result.stdout, result.stderr)
+        || result.failure
+        || "Finished without producing an output file";
     } catch (err) {
       if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
         fs.rmSync(destPath, { force: true });
         cleanupPartialVideoFiles(path.dirname(destPath));
         throw new ShutdownInterruptedError();
       }
-      const stderr = (err as { stderr?: string }).stderr || "";
-      const potDebug = stderr
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => /\[pot[:\]]|PO Token Providers:|bgutil/i.test(l))
-        .slice(0, 4)
-        .join(" | ");
-      if (potDebug) {
-        onLog?.(`yt-dlp (${strat.label}) [pot]: ${potDebug}`, "info");
-      }
-      lastReason = lastLine(stderr) || (err instanceof Error ? err.message : String(err));
-      lastRawDetail = stderr ? stderr.trim().slice(-800) : lastReason;
-      log.warn("download", `yt-dlp (${strat.label}) failed for ${url}`, lastReason);
-      onLog?.(`yt-dlp (${strat.label}) failed: ${lastReason}`, "warn");
-
-      const shouldRetry =
-        /Requested format is not available|HTTP Error 403|Forbidden|Cloudflare|impersonat|Sign in to confirm|not a bot|player response|age[- ]restricted|confirm your age|members[- ]only|login required|authentication required/i.test(
-          lastReason + "\n" + stderr
-        );
-      if (!shouldRetry) break;
-      if (i + 1 < strategies.length) {
-        onLog?.(`yt-dlp: retrying with ${strategies[i + 1].label}...`);
-      }
+      lastReason = err instanceof Error ? err.message : String(err);
     }
+
+    log.warn("download", `yt-dlp (${strat.label}) failed for ${url}`, lastReason.slice(0, 800));
+    onLog?.(`yt-dlp (${strat.label}) failed: ${lastReason.slice(0, 800)}`, "warn");
+    const nextStrategy = strategies[i + 1];
+    const shouldRetry =
+      /Requested format is not available|HTTP (?:Error )?403|Forbidden|Cloudflare|impersonat|Sign in to confirm|not a bot|player response|age[- ]restricted|confirm your age|members[- ]only|login required|authentication required/i.test(lastReason);
+    if (!nextStrategy || !shouldRetry) break;
+    onLog?.(`yt-dlp: retrying with ${nextStrategy.label}...`);
   }
 
+  cleanupPartialVideoFiles(path.dirname(destPath));
   return {
     ok: false,
-    error: translateDownloadError(lastRawDetail || lastReason),
-    errorDetail: (lastRawDetail || lastReason).slice(0, 800),
+    error: translateDownloadError(lastReason, isYouTube),
+    errorDetail: lastReason.slice(0, 800),
   };
 }
 
@@ -4015,14 +4032,14 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
           setJob(job, 15, "preparing download");
         });
         const [potProbe, hasCookies] = await Promise.all([
-          checkPotProvider(),
+          isYouTubeHost(new URL(url).hostname) ? checkPotProvider() : undefined,
           Promise.resolve(Boolean(getUserCookiesFilePath(video.user_id))),
         ]);
         appendLog(
           video,
           job,
           "probe",
-          `Probing metadata for URL (pot=${potProbe.available ? "active" : "off"}, cookies=${hasCookies ? "fallback" : "none"})...`,
+          `Probing metadata for URL (pot=${potProbe?.available ? "active" : "off"}, cookies=${hasCookies ? "fallback" : "none"})...`,
           "info"
         );
 
