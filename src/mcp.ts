@@ -1029,8 +1029,8 @@ async function executeMcpTool(
     }
 
     case "add_video_url": {
-      const url = String(args.url || "").trim();
-      services.assertSafeExternalUrl(url);
+      const url = services.normalizeExternalVideoUrl(String(args.url || "").trim());
+      await services.assertSafeExternalUrlWithDns(url);
       const opts = services.validateAndSanitizeAnalysisOptions(args, {
         save_as_draft: true,
         skip_transcription: false,

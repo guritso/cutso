@@ -574,12 +574,18 @@ async function viewHome() {
     <div id="list" class="projects-grid"></div>
   `;
 
+  const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "youtu.be", "m.youtube.com"]);
+  const DIRECT_MEDIA_RE = /\.(mp4|webm|mov|mkv|m3u8)(\?.*)?$/i;
+
   function isValidVideoUrl(raw) {
     const u = String(raw || "").trim();
     if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
     try {
       const parsed = new URL(u);
-      return Boolean(parsed.hostname && parsed.hostname.includes("."));
+      const h = parsed.hostname.toLowerCase();
+      if (YOUTUBE_HOSTS.has(h)) return true;
+      if (DIRECT_MEDIA_RE.test(parsed.pathname)) return true;
+      return false;
     } catch {
       return false;
     }
@@ -594,8 +600,8 @@ async function viewHome() {
       }
       return;
     }
-    if (!u.startsWith("http://") && !u.startsWith("https://")) {
-      if (explicitTrigger) toast("Informe um link http(s) válido");
+    if (!isValidVideoUrl(u)) {
+      if (explicitTrigger) toast("Informe um link do YouTube ou de um arquivo de vídeo (.mp4, .webm...)");
       return;
     }
     if (!explicitTrigger && !isValidVideoUrl(u)) return;
@@ -796,6 +802,18 @@ async function viewHome() {
 }
 
 // ---------- configure: Gerar clipes / Salvar rascunho MCP ----------
+function visualToggle(attributes, label, enabled, content, disabled = false) {
+  return `
+    <div class="visual-feature">
+      <label class="visual-switch">
+        <input type="checkbox" ${attributes} ${enabled ? "checked" : ""} ${disabled ? "disabled" : ""}>
+        <span>${label}</span>
+        <span class="visual-state" aria-hidden="true"><span class="state-on">Yes</span><span class="state-off">No</span></span>
+      </label>
+      <div class="visual-fields">${content}</div>
+    </div>`;
+}
+
 function viewConfigure() {
   if (!PENDING_DRAFT) {
     location.hash = "#/";
@@ -992,34 +1010,14 @@ function viewConfigure() {
             <div class="config-head">
               <div class="config-label">▣ Estilo da legenda e visual</div>
             </div>
-            <div class="options-3col" style="margin-bottom:12px">
-              <div>
-                <label class="field-label" for="cfgMode" style="margin-top:0">Enquadramento 9:16</label>
-                <select class="field" id="cfgMode">
+            <label class="visual-field"><span>9:16 framing</span>
+<select class="field" id="cfgMode">
                   <option value="auto" ${state.smartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
                   <option value="fill" ${state.smartFraming === "off" && state.mode === "fill" ? "selected" : ""}>Recortar ao centro (tela cheia)</option>
                   <option value="blur" ${state.smartFraming === "off" && state.mode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Tamanho da legenda</label>
-                <select class="field" id="cfgCapSize">
-                  <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>Pequena (compacta)</option>
-                  <option value="md" ${state.captionSize === "md" ? "selected" : ""}>Média (padrão)</option>
-                  <option value="lg" ${state.captionSize === "lg" ? "selected" : ""}>Grande (impacto)</option>
-                  <option value="xl" ${state.captionSize === "xl" ? "selected" : ""}>Extra grande (máximo)</option>
-                </select>
-              </div>
-              <div style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
-                  <input type="checkbox" id="cfgCap" ${state.captions ? "checked" : ""}> Legendas
-                </label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
-                  <input type="checkbox" id="cfgUp" ${state.uppercase ? "checked" : ""}> Caixa alta
-                </label>
-              </div>
-            </div>
-            <div class="style-grid">
+                </select></label>
+            ${visualToggle('id="cfgCap"', "Captions", state.captions && !state.skipTranscription, `
+<div class="style-grid">
               ${STYLES.map(
                 (st) => `
                 <button type="button" class="style-card ${state.captionStyle === st.id ? "active" : ""}" data-style="${st.id}">
@@ -1028,44 +1026,38 @@ function viewConfigure() {
                 </button>`
               ).join("")}
             </div>
-            <div class="times-grid" style="margin-top:14px">
-              <div>
-                <label class="field-label" style="margin-top:0">Título no vídeo</label>
-                <select class="field" id="cfgShowTitle">
-                  <option value="0" ${!state.showTitle ? "selected" : ""}>Sem título</option>
-                  <option value="1" ${state.showTitle ? "selected" : ""}>Com título</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Local do título</label>
-                <select class="field" id="cfgTitlePos" ${!state.showTitle ? "disabled" : ""}>
+<label class="visual-field"><span>Caption size</span>
+<select class="field" id="cfgCapSize">
+                  <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>Pequena (compacta)</option>
+                  <option value="md" ${state.captionSize === "md" ? "selected" : ""}>Média (padrão)</option>
+                  <option value="lg" ${state.captionSize === "lg" ? "selected" : ""}>Grande (impacto)</option>
+                  <option value="xl" ${state.captionSize === "xl" ? "selected" : ""}>Extra grande (máximo)</option>
+                </select></label>
+<label class="check-row"><input type="checkbox" id="cfgUp" ${state.uppercase ? "checked" : ""}> <span>Uppercase</span></label>
+            `, state.skipTranscription)}
+            ${visualToggle('id="cfgShowTitle"', "Video title", state.showTitle, `
+<label class="visual-field"><span>Title position</span>
+<select class="field" id="cfgTitlePos">
                   <option value="top" ${state.titlePosition === "top" ? "selected" : ""}>Topo</option>
                   <option value="center" ${state.titlePosition === "center" ? "selected" : ""}>Centro</option>
                   <option value="bottom" ${state.titlePosition === "bottom" ? "selected" : ""}>Embaixo</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Duração do título</label>
-                <select class="field" id="cfgTitleDur" ${!state.showTitle ? "disabled" : ""}>
+                </select></label>
+<label class="visual-field"><span>Title duration</span>
+<select class="field" id="cfgTitleDur">
                   <option value="always" ${state.titleDuration === "always" ? "selected" : ""}>Vídeo todo</option>
                   <option value="start" ${state.titleDuration === "start" ? "selected" : ""}>Apenas no começo (4s)</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Fundo do título</label>
-                <select class="field" id="cfgTitleBg" ${!state.showTitle ? "disabled" : ""}>
+                </select></label>
+<label class="visual-field"><span>Title background</span>
+<select class="field" id="cfgTitleBg">
                   <option value="none" ${state.titleBackground === "none" ? "selected" : ""}>Sem fundo</option>
                   <option value="dark" ${state.titleBackground === "dark" ? "selected" : ""}>Faixa escura (ponta a ponta)</option>
                   <option value="accent" ${state.titleBackground === "accent" ? "selected" : ""}>Faixa na cor da legenda</option>
-                </select>
-              </div>
-            </div>
-            <div class="row" style="margin-top:12px;align-items:center;gap:12px">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
-                <input type="checkbox" id="cfgCredits" ${state.showCredits ? "checked" : ""}> Créditos discretos no rodapé
-              </label>
-              <input class="field grow" id="cfgCreditsText" value="${esc(state.creditsText)}" placeholder="Padrão: autor do vídeo" ${!state.showCredits ? "disabled" : ""} style="max-width:300px">
-            </div>
+                </select></label>
+            `)}
+            ${visualToggle('id="cfgCredits"', "Footer credits", state.showCredits, `
+<label class="visual-field visual-span"><span>Credit text</span>
+<input class="field" id="cfgCreditsText" value="${esc(state.creditsText)}" placeholder="Padrão: autor do vídeo"></label>
+            `)}
           </div>
         </div>
 
@@ -1107,6 +1099,7 @@ function viewConfigure() {
             <input type="checkbox" id="cfgSkipTr" ${state.skipTranscription ? "checked" : ""}>
             <span>Pular transcrição (vídeo sem fala)</span>
           </label>
+          <small class="mut" id="skipCaptionNote" ${state.skipTranscription ? "" : "hidden"}>Without transcription, automatic captions won't be generated.</small>
           <label class="check-row" style="margin-top:2px">
             <input type="checkbox" id="cfgShowLogs" ${state.showLogs ? "checked" : ""}>
             <span>Abrir logs ao gerar</span>
@@ -1238,10 +1231,7 @@ function viewConfigure() {
       saveConfigurePrefs(state);
     };
     $("#cfgShowTitle").onchange = (e) => {
-      state.showTitle = e.target.value === "1";
-      $("#cfgTitlePos").disabled = !state.showTitle;
-      $("#cfgTitleDur").disabled = !state.showTitle;
-      $("#cfgTitleBg").disabled = !state.showTitle;
+      state.showTitle = e.target.checked;
       saveConfigurePrefs(state);
     };
     $("#cfgTitlePos").onchange = (e) => {
@@ -1258,7 +1248,6 @@ function viewConfigure() {
     };
     $("#cfgCredits").onchange = (e) => {
       state.showCredits = e.target.checked;
-      $("#cfgCreditsText").disabled = !state.showCredits;
       saveConfigurePrefs(state);
     };
     $("#cfgCreditsText").oninput = (e) => {
@@ -1267,6 +1256,9 @@ function viewConfigure() {
     };
     $("#cfgSkipTr").onchange = (e) => {
       state.skipTranscription = e.target.checked;
+      $("#cfgCap").disabled = state.skipTranscription;
+      $("#cfgCap").checked = state.captions && !state.skipTranscription;
+      $("#skipCaptionNote").hidden = !state.skipTranscription;
       saveConfigurePrefs(state);
     };
     $("#cfgShowLogs").onchange = (e) => {
@@ -1303,7 +1295,7 @@ function viewConfigure() {
         max_clips: state.maxClips,
         mode: state.mode,
         smart_framing: state.smartFraming,
-        captions: state.captions,
+        captions: state.captions && !state.skipTranscription,
         caption_style: state.captionStyle,
         caption_size: state.captionSize,
         uppercase: state.uppercase,
@@ -1821,7 +1813,7 @@ function readClipOptions(el) {
     caption_size: $('[data-o="caption_size"]', el).value,
     captions: $('[data-o="captions"]', el).checked,
     uppercase: $('[data-o="uppercase"]', el).checked,
-    show_title: $('[data-o="show_title"]', el).value === "1",
+    show_title: $('[data-o="show_title"]', el).checked,
     title_position: $('[data-o="title_position"]', el).value,
     title_duration: $('[data-o="title_duration"]', el).value,
     title_background: $('[data-o="title_background"]', el).value,
@@ -1851,7 +1843,6 @@ function clipCard(c, v) {
   const opts = c.options || {};
   const videoSmartFraming = v.options?.smart_framing ?? "off";
   const clipSmartFraming = opts.smart_framing ?? "";
-  const autoFraming = (opts.smart_framing ?? videoSmartFraming) === "auto";
   const defMode = opts.mode ?? v.options?.mode ?? "fill";
   const defStyle = opts.caption_style ?? v.options?.caption_style ?? "yellow";
   const defSize = opts.caption_size ?? v.options?.caption_size ?? "md";
@@ -1899,67 +1890,61 @@ function clipCard(c, v) {
         <label class="field-label">Hashtags</label>
         <input class="field" data-f="hashtags" value="${esc(c.hashtags)}">
 
-        <div class="row" style="margin-top:14px">
-          <select class="field" data-o="smart_framing" aria-label="Enquadramento inteligente" style="width:auto">
+        <details class="clip-visuals">
+          <summary><span>Customize clip visuals</span><small class="mut" data-visual-summary></small></summary>
+          <label class="visual-field"><span>9:16 framing</span>
+<select class="field" data-o="smart_framing" aria-label="Enquadramento inteligente">
             <option value="" ${clipSmartFraming === "" ? "selected" : ""}>Padrão do vídeo (${videoSmartFraming === "auto" ? "inteligente" : "manual"})</option>
             <option value="auto" ${clipSmartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
             <option value="off" ${clipSmartFraming === "off" ? "selected" : ""}>Enquadramento manual</option>
-          </select>
-          <select class="field" data-o="mode" style="width:auto" ${autoFraming ? "disabled" : ""}>
+          </select></label>
+          <div class="visual-fields" data-manual-framing><label class="visual-field"><span>Framing mode</span>
+<select class="field" data-o="mode">
             <option value="fill" ${defMode === "fill" ? "selected" : ""}>Recortar ao centro 9:16</option>
             <option value="blur" ${defMode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
-          </select>
-          <select class="field" data-o="caption_style" style="width:auto">
+          </select></label>
+            <label class="visual-field visual-span" data-crop-field><span>Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></span>
+              <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
+            </label>
+          </div>
+          ${visualToggle('data-o="captions"', "Captions", defCaps, `
+<label class="visual-field"><span>Caption style</span>
+<select class="field" data-o="caption_style">
             <option value="yellow" ${defStyle === "yellow" ? "selected" : ""}>Legenda Amarela</option>
             <option value="white" ${defStyle === "white" ? "selected" : ""}>Legenda Branca</option>
             <option value="violet" ${defStyle === "violet" ? "selected" : ""}>Legenda Lavanda</option>
-          </select>
-          <select class="field" data-o="caption_size" style="width:auto">
+          </select></label><label class="visual-field"><span>Caption size</span>
+<select class="field" data-o="caption_size">
             <option value="sm" ${defSize === "sm" ? "selected" : ""}>Legenda Pequena</option>
             <option value="md" ${defSize === "md" ? "selected" : ""}>Legenda Média</option>
             <option value="lg" ${defSize === "lg" ? "selected" : ""}>Legenda Grande</option>
             <option value="xl" ${defSize === "xl" ? "selected" : ""}>Legenda Extra Grande</option>
-          </select>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input data-o="captions" type="checkbox" ${defCaps ? "checked" : ""}> legendas
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input data-o="uppercase" type="checkbox" ${defUpper ? "checked" : ""}> caixa alta
-          </label>
-        </div>
-
-        <div class="row" style="margin-top:10px">
-          <select class="field" data-o="show_title" style="width:auto">
-            <option value="0" ${!defShowTitle ? "selected" : ""}>Sem título no vídeo</option>
-            <option value="1" ${defShowTitle ? "selected" : ""}>Com título no vídeo</option>
-          </select>
-          <select class="field" data-o="title_position" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
+          </select></label><label class="check-row"><input type="checkbox" data-o="uppercase" ${defUpper ? "checked" : ""}> <span>Uppercase</span></label>
+            `)}
+          ${visualToggle('data-o="show_title"', "Video title", defShowTitle, `
+<label class="visual-field"><span>Title position</span>
+<select class="field" data-o="title_position">
             <option value="top" ${defTitlePos === "top" ? "selected" : ""}>Título: Topo</option>
             <option value="center" ${defTitlePos === "center" ? "selected" : ""}>Título: Centro</option>
             <option value="bottom" ${defTitlePos === "bottom" ? "selected" : ""}>Título: Embaixo</option>
-          </select>
-          <select class="field" data-o="title_duration" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
+          </select></label>
+<label class="visual-field"><span>Title duration</span>
+<select class="field" data-o="title_duration">
             <option value="always" ${defTitleDur === "always" ? "selected" : ""}>Duração: Vídeo todo</option>
             <option value="start" ${defTitleDur === "start" ? "selected" : ""}>Duração: Só no começo</option>
-          </select>
-          <select class="field" data-o="title_background" style="width:auto" ${!defShowTitle ? "disabled" : ""}>
+          </select></label>
+<label class="visual-field"><span>Title background</span>
+<select class="field" data-o="title_background">
             <option value="none" ${defTitleBg === "none" ? "selected" : ""}>Fundo: Nenhum</option>
             <option value="dark" ${defTitleBg === "dark" ? "selected" : ""}>Fundo: Faixa escura</option>
             <option value="accent" ${defTitleBg === "accent" ? "selected" : ""}>Fundo: Cor da legenda</option>
-          </select>
-        </div>
-
-        <div class="row" style="margin-top:10px;align-items:center">
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer">
-            <input data-o="show_credits" type="checkbox" ${defShowCredits ? "checked" : ""}> créditos no rodapé
-          </label>
-          <input class="field grow" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="Créditos (padrão: autor)" ${!defShowCredits ? "disabled" : ""} style="max-width:260px">
-        </div>
-
-        <div style="margin-top:10px">
-          <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
-          <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
-        </div>
+          </select></label>
+            `)}
+          ${visualToggle('data-o="show_credits"', "Footer credits", defShowCredits, `
+<label class="visual-field visual-span"><span>Credit text</span>
+<input class="field" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="Créditos (padrão: autor)"></label>
+            `)}
+        </details>
 
         <div class="row" style="margin-top:12px">
           <button type="button" class="btn ghost sm" data-a="save">Salvar alterações</button>
@@ -1989,9 +1974,11 @@ function wireClip(c, v) {
   const syncFraming = () => {
     const automatic = (framingSelect.value || v.options?.smart_framing) === "auto";
     modeSelect.disabled = automatic;
-    cropRange.disabled = automatic;
+    cropRange.disabled = automatic || modeSelect.value !== "fill";
+    $("[data-manual-framing]", el).hidden = automatic;
+    $("[data-crop-field]", el).hidden = cropRange.disabled;
   };
-  framingSelect.onchange = syncFraming;
+  framingSelect.onchange = modeSelect.onchange = syncFraming;
   syncFraming();
 
   const cropLbl = $("[data-croplbl]", el);
@@ -2001,26 +1988,21 @@ function wireClip(c, v) {
     };
   }
 
-  const showTitleSel = $('[data-o="show_title"]', el);
-  const titlePosSel = $('[data-o="title_position"]', el);
-  const titleDurSel = $('[data-o="title_duration"]', el);
-  const titleBgSel = $('[data-o="title_background"]', el);
-  if (showTitleSel && titlePosSel && titleDurSel && titleBgSel) {
-    showTitleSel.onchange = () => {
-      const enabled = showTitleSel.value === "1";
-      titlePosSel.disabled = !enabled;
-      titleDurSel.disabled = !enabled;
-      titleBgSel.disabled = !enabled;
-    };
+  const defaults = {
+    smart_framing: "off", mode: "fill", crop_x: 0.5,
+    captions: true, caption_style: "yellow", caption_size: "md", uppercase: true,
+    show_title: false, title_position: "top", title_duration: "always", title_background: "none",
+    show_credits: false, credits_text: "",
+  };
+  function updateVisualSummary() {
+    const options = clipOptions();
+    const customized = Object.entries(options).some(([key, value]) =>
+      value != null && value !== (v.options?.[key] ?? defaults[key])
+    );
+    $("[data-visual-summary]", el).textContent = customized ? "Custom settings" : "Using video defaults";
   }
-
-  const showCreditsChk = $('[data-o="show_credits"]', el);
-  const creditsTextInp = $('[data-o="credits_text"]', el);
-  if (showCreditsChk && creditsTextInp) {
-    showCreditsChk.onchange = () => {
-      creditsTextInp.disabled = !showCreditsChk.checked;
-    };
-  }
+  $(".clip-visuals", el).addEventListener("input", updateVisualSummary);
+  updateVisualSummary();
 
   function renderActiveCard(r) {
     if (r.status === "completed") {

@@ -366,9 +366,10 @@ app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
 // ---------- videos ----------
 
 app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
-  const url = String(req.body?.url || "").trim();
+  let url = String(req.body?.url || "").trim();
   try {
-    services.assertSafeExternalUrl(url);
+    url = services.normalizeExternalVideoUrl(url);
+    await services.assertSafeExternalUrlWithDns(url);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "invalid URL" });
     return;
@@ -378,9 +379,9 @@ app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
 });
 
 app.post("/api/videos", currentUser, (req: AuthedRequest, res) => {
-  const url = String(req.body?.url || "").trim();
+  let url = String(req.body?.url || "").trim();
   try {
-    services.assertSafeExternalUrl(url);
+    url = services.normalizeExternalVideoUrl(url);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : "invalid URL" });
     return;

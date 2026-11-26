@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { assertSafeExternalUrl } from "./net.js";
+import { assertSafeExternalUrl, assertSafeExternalUrlWithDns } from "./net.js";
 import type { PostizChannel } from "./store.js";
 
 export interface ProviderField {
@@ -437,11 +437,12 @@ export async function syncPostizIntegrations(
 
   let lastErr = "could not connect to Postso";
   for (const base of candidates) {
-    assertSafeExternalUrl(base);
+    await assertSafeExternalUrlWithDns(base);
     const res = await fetch(`${base}/integrations`, {
       method: "GET",
       headers: { Authorization: apiKey },
       signal: AbortSignal.timeout(15000),
+      redirect: "error",
     });
     if (res.status === 404 && candidates.length > 1 && base === clean) {
       continue;
@@ -618,10 +619,12 @@ const PostizProvider: Provider = {
       new Blob([buf], { type: "video/mp4" }),
       path.basename(videoPath)
     );
+    await assertSafeExternalUrlWithDns(base);
     const upRes = await fetch(`${base}/upload`, {
       method: "POST",
       headers: { Authorization: key },
       body: fd,
+      redirect: "error",
     });
     if (!upRes.ok) {
       throw new Error("Postso (upload): " + (await upRes.text()).slice(0, 600));
@@ -636,6 +639,7 @@ const PostizProvider: Provider = {
         Authorization: key,
         "Content-Type": "application/json",
       },
+      redirect: "error",
       body: JSON.stringify({
         type: "now",
         shortLink: false,
@@ -699,12 +703,14 @@ const WebhookProvider: Provider = {
   notes:
     "Faz POST multipart com o campo 'video' e os campos de texto title, description e network.",
   validateCredentials(creds) {
-    const url = String(creds.url ?? "");
-    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    const url = String(creds.url ?? "").trim();
+    if (!url) {
       throw new Error("enter the webhook URL");
     }
+    assertSafeExternalUrl(url);
   },
   async publish(videoPath, title, description, creds, network) {
+    await assertSafeExternalUrlWithDns(creds.url);
     const buf = fs.readFileSync(videoPath);
     const fd = new FormData();
     fd.append("title", title);
@@ -721,6 +727,7 @@ const WebhookProvider: Provider = {
       method: "POST",
       headers,
       body: fd,
+      redirect: "error",
     });
     if (res.status >= 300) {
       const txt = await res.text();

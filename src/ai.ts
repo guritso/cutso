@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { assertSafeExternalUrl } from "./net.js";
+import { assertSafeExternalUrl, assertSafeExternalUrlWithDns } from "./net.js";
 import type { SelectedClip } from "./select.js";
 import { db, now, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
 
@@ -260,6 +260,9 @@ export async function testUserAiConfig(
     }
   } else {
     const endpoint = resolveOpenAiEndpoint(provider, baseUrl);
+    if (provider === "custom") {
+      await assertSafeExternalUrlWithDns(endpoint);
+    }
     const headers: Record<string, string> = {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
@@ -276,6 +279,7 @@ export async function testUserAiConfig(
         messages: [{ role: "user", content: "Reply OK" }],
       }),
       signal: AbortSignal.timeout(15000),
+      redirect: "error",
     });
     if (!res.ok) {
       throw new Error(`${desc.name} (${res.status}): ${(await res.text()).slice(0, 220)}`);
@@ -476,6 +480,9 @@ export async function selectClipsWithAI(
       "[]";
   } else {
     const endpoint = resolveOpenAiEndpoint(cfg.provider, cfg.base_url);
+    if (cfg.provider === "custom") {
+      await assertSafeExternalUrlWithDns(endpoint);
+    }
     const jsonShapePrompt =
       prompt +
       `\n\nRespond ONLY with a JSON object in this format: {"clips":[{"start":number,"end":number,"score":number,"title":string,"description":string,"hashtags":["#tag"],"reason":string}]}`;
@@ -502,6 +509,7 @@ export async function selectClipsWithAI(
       headers,
       body: JSON.stringify(bodyPayload),
       signal: AbortSignal.timeout(60000),
+      redirect: "error",
     });
     if (!res.ok) {
       throw new Error(`${cfg.provider_name} (${res.status}): ${(await res.text()).slice(0, 260)}`);

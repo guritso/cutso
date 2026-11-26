@@ -9,7 +9,7 @@ import { publicRenderUrl } from "./auth.js";
 import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { checkPotProvider, getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
 import { lastLine, log } from "./log.js";
-import { assertSafeExternalUrl } from "./net.js";
+import { assertSafeExternalUrl, assertSafeExternalUrlWithDns } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
@@ -342,7 +342,31 @@ export async function waitForKeyCondition<T>(
   });
 }
 
-export { assertSafeExternalUrl };
+export { assertSafeExternalUrl, assertSafeExternalUrlWithDns };
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+function isYouTubeHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, "");
+  return h === "youtu.be" || h === "youtube.com" || h.endsWith(".youtube.com");
+}
+
+function isYouTubeUrl(rawUrl: string): boolean {
+  try {
+    return isYouTubeHost(new URL(rawUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeExternalVideoUrl(rawUrl: string): string {
+  const parsed = assertSafeExternalUrl(rawUrl.trim());
+  const ytId = extractYouTubeId(parsed.toString());
+  if (ytId) {
+    return `https://www.youtube.com/watch?v=${ytId}`;
+  }
+  return parsed.toString();
+}
 
 export interface MediaProbe {
   title: string;
@@ -368,20 +392,25 @@ function decodeXmlEntities(str: string): string {
 function extractYouTubeId(rawUrl: string): string | null {
   try {
     const u = new URL(rawUrl);
-    if (u.hostname.includes("youtu.be")) {
-      return u.pathname.split("/").filter(Boolean)[0] || null;
-    }
-    if (u.hostname.includes("youtube.com")) {
-      if (u.searchParams.get("v")) return u.searchParams.get("v");
-      const parts = u.pathname.split("/").filter(Boolean);
-      if (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed") {
-        return parts[1] || null;
+    const h = u.hostname.trim().toLowerCase().replace(/\.+$/, "");
+    let candidate: string | null = null;
+    if (h === "youtu.be") {
+      candidate = u.pathname.split("/").filter(Boolean)[0] || null;
+    } else if (h === "youtube.com" || h.endsWith(".youtube.com")) {
+      const v = u.searchParams.get("v");
+      if (v) {
+        candidate = v;
+      } else {
+        const parts = u.pathname.split("/").filter(Boolean);
+        if (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed") {
+          candidate = parts[1] || null;
+        }
       }
     }
+    return candidate && YOUTUBE_ID_RE.test(candidate) ? candidate : null;
   } catch {
     return null;
   }
-  return null;
 }
 
 function parseIsoDuration(iso: string): number {
@@ -564,6 +593,10 @@ function buildYtDlpBaseArgs(
 ): string[] {
   const args = [
     "--no-playlist",
+    "--proto",
+    "http,https",
+    "--proto-redirects",
+    "http,https",
     "--js-runtimes",
     "node",
     "--remote-components",
@@ -587,11 +620,11 @@ function buildYtDlpBaseArgs(
 
 async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe | null> {
   if (!(await hasYtDlp())) return null;
-  assertSafeExternalUrl(url);
+  const parsed = await assertSafeExternalUrlWithDns(url);
   const pot = await checkPotProvider();
   const potUrl = pot.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+  const isYouTube = isYouTubeHost(parsed.hostname);
   const attempts: Array<{ useCookies: boolean; potUrl?: string; ipv4?: boolean; extractorArgs?: string }> = potUrl
     ? [
         { useCookies: false, potUrl },
@@ -614,6 +647,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
           ipv4: att.ipv4,
           extractorArgs: att.extractorArgs,
         }),
+        "--",
         url,
       ];
       const { stdout } = await execFileAsync("yt-dlp", args, {
@@ -645,8 +679,9 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<MediaProbe 
 }
 
 export async function probeUrlMetadata(url: string, userId?: number): Promise<MediaProbe> {
-  const parsed = assertSafeExternalUrl(url);
-  const ytId = extractYouTubeId(url);
+  const safeUrl = normalizeExternalVideoUrl(url);
+  const parsed = await assertSafeExternalUrlWithDns(safeUrl);
+  const ytId = extractYouTubeId(safeUrl);
   let title = parsed.hostname + parsed.pathname;
   let author = "External link";
   let duration = 0;
@@ -656,10 +691,10 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
     : null;
   let resolution: string | null = null;
 
-  const isDirectVideoFile = /\.(mp4|mov|webm|mkv)(\?|$)/i.test(url);
+  const isDirectVideoFile = /\.(mp4|mov|webm|mkv)(\?|$)/i.test(safeUrl);
 
   if (!isDirectVideoFile) {
-    const ytDlpMeta = await probeWithYtDlp(url, userId);
+    const ytDlpMeta = await probeWithYtDlp(safeUrl, userId);
     if (ytDlpMeta) {
       if (ytDlpMeta.title) title = ytDlpMeta.title;
       if (ytDlpMeta.author) author = ytDlpMeta.author;
@@ -668,14 +703,20 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
         duration_detected = true;
       }
       if (ytDlpMeta.resolution) resolution = ytDlpMeta.resolution;
-      if (ytDlpMeta.thumbnail_url) thumbnail_url = ytDlpMeta.thumbnail_url;
+      if (ytDlpMeta.thumbnail_url) {
+        try {
+          thumbnail_url = assertSafeExternalUrl(ytDlpMeta.thumbnail_url).toString();
+        } catch {
+          // keep fallback thumbnail_url
+        }
+      }
     }
   }
 
   if (ytId && !duration_detected) {
     try {
       const oe = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(safeUrl)}&format=json`,
         { signal: AbortSignal.timeout(6000) }
       );
       if (oe.ok) {
@@ -1757,7 +1798,7 @@ export function patchTranscriptSegments(
 async function downloadThumbnail(url: string | null, destPath: string): Promise<boolean> {
   if (!url) return false;
   try {
-    assertSafeExternalUrl(url);
+    await assertSafeExternalUrlWithDns(url);
     const res = await fetch(url, { signal: AbortSignal.timeout(6000), redirect: "error" });
     if (!res.ok) return false;
     const buf = Buffer.from(await res.arrayBuffer());
@@ -1773,7 +1814,7 @@ async function tryDownloadDirectMedia(url: string, destPath: string, workerSigna
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   const partPath = `${destPath}.part`;
   try {
-    assertSafeExternalUrl(url);
+    await assertSafeExternalUrlWithDns(url);
     const headCombo = combineAbortSignals(AbortSignal.timeout(5000), workerSignal);
     const head = await fetch(url, { method: "HEAD", signal: headCombo.signal, redirect: "error" })
       .catch(() => null)
@@ -1901,12 +1942,12 @@ async function downloadSubsWithYtDlp(
 ): Promise<Transcript | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   if (!(await hasYtDlp())) return null;
-  assertSafeExternalUrl(url);
+  const parsed = await assertSafeExternalUrlWithDns(url);
 
   const pot = await checkPotProvider();
   const potUrl = pot.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+  const isYouTube = isYouTubeHost(parsed.hostname);
   const strategies: Array<{ useCookies: boolean; extractorArgs?: string; potUrl?: string; ipv4?: boolean }> = potUrl
     ? [{ useCookies: false, potUrl }]
     : [{ useCookies: true }];
@@ -1966,6 +2007,7 @@ async function downloadSubsWithYtDlp(
             }),
             "-o",
             outTpl,
+            "--",
             url,
           ],
           { timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
@@ -2151,7 +2193,7 @@ async function downloadMediaWithYtDlp(
       errorDetail: "yt-dlp binary not found in PATH",
     };
   }
-  assertSafeExternalUrl(url);
+  const parsed = await assertSafeExternalUrlWithDns(url);
 
   const formatSelector =
     "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b";
@@ -2159,7 +2201,7 @@ async function downloadMediaWithYtDlp(
   const pot = await checkPotProvider();
   const potUrl = pot.available ? pot.url : undefined;
   const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+  const isYouTube = isYouTubeHost(parsed.hostname);
 
   const strategies: Array<{
     useCookies: boolean;
@@ -2235,6 +2277,7 @@ async function downloadMediaWithYtDlp(
           }),
           "-o",
           destPath,
+          "--",
           url,
         ],
         { timeout: 600_000, maxBuffer: 10 * 1024 * 1024, signal: workerSignal }
@@ -2294,29 +2337,39 @@ export function addVideoUrl(
 ): { video_id: string; job_id: string } {
   assertAcceptingNewJobs();
   ensureDirs();
+  const safeUrl = normalizeExternalVideoUrl(url);
   const validatedOptions = validateAndSanitizeAnalysisOptions(options as Record<string, unknown>);
   const vid = newId();
   const jid = newId();
   const ts = now();
-  let title = preloadedMeta?.title || url;
+  let title = preloadedMeta?.title || safeUrl;
   if (!preloadedMeta?.title) {
     try {
-      const parsed = new URL(url);
+      const parsed = new URL(safeUrl);
       title = parsed.hostname + parsed.pathname;
     } catch {
       // keep raw url
     }
   }
 
+  let safeThumbnailUrl: string | null = null;
+  if (typeof preloadedMeta?.thumbnail_url === "string" && preloadedMeta.thumbnail_url.trim()) {
+    try {
+      safeThumbnailUrl = assertSafeExternalUrl(preloadedMeta.thumbnail_url.trim()).toString();
+    } catch {
+      safeThumbnailUrl = null;
+    }
+  }
+
   const video: Video = {
     id: vid,
     user_id: userId,
-    source_url: url,
+    source_url: safeUrl,
     title,
     author: preloadedMeta?.author || "Imported from URL",
     duration: preloadedMeta?.duration || 180,
     resolution: preloadedMeta?.resolution || null,
-    thumbnail_url: preloadedMeta?.thumbnail_url || null,
+    thumbnail_url: safeThumbnailUrl,
     thumbnail_path: null,
     path: null,
     has_real_media: false,

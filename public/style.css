@@ -1844,3 +1844,48 @@ input[type="range"] {
   color: var(--ok);
 }
 
+
+.visual-feature, .clip-visuals { margin-top: 8px; min-width: 0; }
+.visual-switch, .clip-visuals > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--card);
+  font-weight: 600;
+  cursor: pointer;
+}
+.visual-switch { position: relative; }
+.visual-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.visual-switch:focus-within { outline: 2px solid var(--acc); outline-offset: 2px; }
+.visual-switch:has(:disabled) { opacity: .6; cursor: default; }
+.visual-state { padding: 1px 8px; border-radius: 20px; background: var(--bg); font-size: 12px; font-weight: 600; }
+.visual-switch:has(:checked) .visual-state { color: var(--acc); background: var(--acc-soft); }
+.visual-switch:has(:checked) .state-off,
+.visual-switch:not(:has(:checked)) .state-on,
+.visual-feature:not(:has(> .visual-switch :checked)) > .visual-fields,
+.visual-field[hidden],
+[data-manual-framing][hidden] { display: none; }
+.visual-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-inline-start: 2px solid var(--line);
+  min-width: 0;
+}
+.visual-fields > .style-grid,
+.visual-fields > .visual-span { grid-column: 1 / -1; }
+.visual-field { display: grid; gap: 4px; min-width: 0; font-size: 12.5px; }
+.visual-fields .field { min-width: 0; width: 100%; padding: 6px 8px; font-size: 13px; }
+.visual-fields .check-row { min-height: 32px; margin: 0; align-self: end; }
+.clip-visuals > summary { flex-wrap: wrap; justify-content: flex-start; }
+.clip-visuals > summary::before { content: "▸"; }
+.clip-visuals[open] > summary::before { content: "▾"; }
+.clip-visuals > summary small { margin-inline-start: auto; }
+.check-row { min-height: 44px; font-size: 13.5px; }
+.clip-card > div { min-width: 0; }
