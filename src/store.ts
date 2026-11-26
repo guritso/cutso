@@ -2,296 +2,177 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR, ensureDirs } from "./config.js";
+import { openDatabase, sql, Table, transaction } from "./database.js";
+import type { User, Video, Clip, Render, Account, Post, Job, Transcript, McpToken, McpSession, UserCookieMeta, UserAiConfig, SessionRecord, OAuthClient, OAuthRefreshToken, SiteSettings } from "./models.js";
+export type * from "./models.js";
+export { transaction } from "./database.js";
 
-export type UserRole = "admin" | "user";
-
-export interface User {
-  id: number;
-  email: string;
-  password_hash: string;
-  role?: UserRole;
-  created_at: number;
-}
-
-export interface ServerCookieMeta {
-  cookie_count: number;
-  domains: string[];
-  updated_at: number;
-}
-
-export interface SiteSettings {
-  allow_registration: boolean;
-  server_cookies?: ServerCookieMeta | null;
-}
-
-export interface AnalysisOptions {
-  trim_start?: number;
-  trim_end?: number;
-  focus?: string;
-  custom_prompt?: string;
-  min_len?: number;
-  max_len?: number;
-  max_clips?: number;
-  mode?: "fill" | "blur";
-  captions?: boolean;
-  caption_style?: "yellow" | "white" | "violet";
-  caption_size?: "sm" | "md" | "lg" | "xl";
-  uppercase?: boolean;
-  show_title?: boolean;
-  title_position?: "top" | "center" | "bottom";
-  title_duration?: "always" | "start";
-  title_background?: "none" | "dark" | "accent";
-  show_credits?: boolean;
-  credits_text?: string;
-  skip_transcription?: boolean;
-  save_as_draft?: boolean;
-}
-
-export interface JobLogEntry {
-  ts: number;
-  step: "probe" | "download" | "transcribe" | "select" | "done" | "error";
-  level: "info" | "warn" | "error";
-  text: string;
-}
-
-export interface Video {
-  id: string;
-  user_id: number;
-  source_url: string | null;
-  title: string | null;
-  author: string | null;
-  duration: number | null;
-  resolution: string | null;
-  thumbnail_url: string | null;
-  thumbnail_path: string | null;
-  path: string | null;
-  has_real_media: boolean;
-  options: AnalysisOptions;
-  status: string;
-  analysis_engine?: "ai" | "gemini" | "mcp" | "heuristic" | "pending";
-  ai_label?: string | null;
-  error: string | null;
-  error_detail?: string | null;
-  /** Aviso não fatal (ex.: transcrição falhou mas o vídeo foi baixado). */
-  warning?: string | null;
-  logs?: JobLogEntry[];
-  active_job_id?: string | null;
-  pending_action?: "analyze_url" | "analyze_file" | "transcribe" | null;
-  resume_stage?: "downloading" | "transcribing" | "selecting" | null;
-  previous_status?: string | null;
-  transcribe_language?: string | null;
-  created_at: number;
-}
-
-export interface ClipRenderOptions {
-  mode?: "fill" | "blur";
-  crop_x?: number;
-  captions?: boolean;
-  caption_style?: "yellow" | "white" | "violet";
-  caption_size?: "sm" | "md" | "lg" | "xl";
-  uppercase?: boolean;
-  show_title?: boolean;
-  title_position?: "top" | "center" | "bottom";
-  title_duration?: "always" | "start";
-  title_background?: "none" | "dark" | "accent";
-  show_credits?: boolean;
-  credits_text?: string;
-}
-
-export interface Clip {
-  id: string;
-  video_id: string;
-  title: string;
-  description: string;
-  hashtags: string;
-  start: number;
-  end: number;
-  score: number;
-  reason: string;
-  options?: ClipRenderOptions;
-  created_at: number;
-}
-
-export interface Render {
-  id: string;
-  clip_id: string;
-  job_id?: string | null;
-  path: string | null;
-  options: string;
-  status: string;
-  error: string | null;
-  size: number | null;
-  duration: number | null;
-  created_at: number;
-}
-
-export interface PostizChannel {
-  id: string;
-  name: string;
-  identifier: string;
-  profile?: string;
-  picture?: string;
-}
-
-export interface Account {
-  id: string;
-  user_id: number;
-  provider: string;
-  network: string | null;
-  label: string;
-  credentials: string;
-  channels?: PostizChannel[];
-  created_at: number;
-}
-
-export interface Post {
-  id: string;
-  user_id: number;
-  render_id: string;
-  account_id: string;
-  provider: string;
-  network: string;
-  channels?: Array<{ id: string; identifier: string; name: string }>;
-  title: string;
-  description: string;
-  scheduled_at: number;
-  status: string;
-  result: string | null;
-  error: string | null;
-  created_at: number;
-}
-
-export interface Job {
-  id: string;
-  kind: string;
-  payload: string;
-  user_id: number | null;
-  status: string;
-  progress: number;
-  message: string | null;
-  error: string | null;
-  error_detail?: string | null;
-  logs?: JobLogEntry[];
-  created_at: number;
-  updated_at: number;
-}
-
-export interface TranscriptWord {
-  w: string;
-  start: number;
-  end: number;
-}
-
-export interface TranscriptSegment {
-  start: number;
-  end: number;
-  text: string;
-  words: TranscriptWord[];
-}
-
-export interface Transcript {
-  language: string;
-  duration: number;
-  /**
-   * youtube = legenda do YouTube (tentada primeiro em links do YouTube).
-   * whisper = transcrição local do áudio (faster-whisper) usada quando não há legenda ou ao re-transcrever.
-   * manual  = texto colado pelo usuário.
-   * none    = sem transcrição.
-   * "audio" e "gemini" existem só em dados antigos.
-   */
-  source?: "whisper" | "youtube" | "manual" | "none" | "gemini" | "audio";
-  segments: TranscriptSegment[];
-}
-
-export interface McpToken {
-  id: string;
-  user_id: number;
-  label: string;
-  prefix: string;
-  token_hash: string;
-  last_used_at: number | null;
-  created_at: number;
-}
-
-export interface McpSession {
-  id: string;
-  user_id: number;
-  token_id: string | null;
-  token_label: string;
-  client_name: string;
-  client_version: string;
-  user_agent: string;
-  last_tool: string | null;
-  connected_at: number;
-  last_seen: number;
-}
-
-export interface UserCookieMeta {
-  user_id: number;
-  cookie_count: number;
-  domains: string[];
-  updated_at: number;
-}
-
-export interface OAuthClient {
-  client_id: string;
-  client_name: string;
-  redirect_uris: string[];
-  token_endpoint_auth_method: string;
-  client_secret_hash: string | null;
-  created_at: number;
-}
-
-export interface OAuthRefreshToken {
-  id: string;
-  token_hash: string;
-  user_id: number;
-  client_id: string;
-  client_name: string;
-  mcp_token_id: string;
-  scope: string;
-  created_at: number;
-  expires_at: number;
-}
-
-export type AiProviderId = "gemini" | "openai" | "anthropic" | "openrouter" | "custom";
-
-export interface UserAiConfig {
-  user_id: number;
-  provider: AiProviderId;
-  api_key: string;
-  model: string;
-  base_url?: string;
-  updated_at: number;
-}
-
-export interface SessionRecord {
-  token_hash: string;
-  user_id: number;
-  expires_at: number;
-  created_at: number;
-}
-
-let nextUserId = 1;
+const tables = {
+  users: new Table<number, User>("users", "id",
+    `id INTEGER PRIMARY KEY AUTOINCREMENT,
+     email TEXT NOT NULL UNIQUE,
+     password_hash TEXT NOT NULL,
+     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin','user')),
+     created_at REAL NOT NULL`, { optional: "role" }),
+  videos: new Table<string, Video>("videos", "id",
+    `id TEXT PRIMARY KEY,
+     user_id INTEGER NOT NULL,
+     source_url TEXT,
+     title TEXT,
+     author TEXT,
+     duration REAL,
+     resolution TEXT,
+     thumbnail_url TEXT,
+     thumbnail_path TEXT,
+     path TEXT,
+     has_real_media INTEGER NOT NULL,
+     options TEXT NOT NULL,
+     status TEXT NOT NULL,
+     analysis_engine TEXT,
+     ai_label TEXT,
+     error TEXT,
+     error_detail TEXT,
+     warning TEXT,
+     logs TEXT,
+     active_job_id TEXT,
+     pending_action TEXT,
+     resume_stage TEXT,
+     previous_status TEXT,
+     transcribe_language TEXT,
+     created_at REAL NOT NULL`, { json: "options logs", boolean: "has_real_media", optional: "analysis_engine logs" }),
+  clips: new Table<string, Clip>("clips", "id",
+    `id TEXT PRIMARY KEY,
+     video_id TEXT NOT NULL,
+     title TEXT NOT NULL,
+     description TEXT NOT NULL,
+     hashtags TEXT NOT NULL,
+     start REAL NOT NULL,
+     end REAL NOT NULL,
+     score REAL NOT NULL,
+     reason TEXT NOT NULL,
+     options TEXT,
+     created_at REAL NOT NULL`, { json: "options", optional: "options" }),
+  renders: new Table<string, Render>("renders", "id",
+    `id TEXT PRIMARY KEY,
+     clip_id TEXT NOT NULL,
+     job_id TEXT,
+     path TEXT,
+     options TEXT NOT NULL,
+     status TEXT NOT NULL,
+     error TEXT,
+     size REAL,
+     duration REAL,
+     created_at REAL NOT NULL`),
+  accounts: new Table<string, Account>("accounts", "id",
+    `id TEXT PRIMARY KEY,
+     user_id INTEGER NOT NULL,
+     provider TEXT NOT NULL,
+     network TEXT,
+     label TEXT NOT NULL,
+     credentials TEXT NOT NULL,
+     channels TEXT,
+     created_at REAL NOT NULL`, { json: "channels", optional: "channels" }),
+  posts: new Table<string, Post>("posts", "id",
+    `id TEXT PRIMARY KEY,
+     user_id INTEGER NOT NULL,
+     render_id TEXT NOT NULL,
+     account_id TEXT NOT NULL,
+     provider TEXT NOT NULL,
+     network TEXT NOT NULL,
+     channels TEXT,
+     title TEXT NOT NULL,
+     description TEXT NOT NULL,
+     scheduled_at REAL NOT NULL,
+     status TEXT NOT NULL,
+     result TEXT,
+     error TEXT,
+     created_at REAL NOT NULL`, { json: "channels", optional: "channels" }),
+  jobs: new Table<string, Job>("jobs", "id",
+    `id TEXT PRIMARY KEY,
+     kind TEXT NOT NULL,
+     payload TEXT NOT NULL,
+     user_id INTEGER,
+     status TEXT NOT NULL,
+     progress REAL NOT NULL,
+     message TEXT,
+     error TEXT,
+     error_detail TEXT,
+     logs TEXT,
+     created_at REAL NOT NULL,
+     updated_at REAL NOT NULL`, { json: "logs", optional: "logs" }),
+  transcripts: new Table<string, Transcript>("transcripts", "video_id",
+    `video_id TEXT PRIMARY KEY,
+     language TEXT NOT NULL,
+     duration REAL NOT NULL,
+     source TEXT,
+     segments TEXT NOT NULL`, { json: "segments", optional: "source", externalKey: true }),
+  mcpTokens: new Table<string, McpToken>("mcp_tokens", "id",
+    `id TEXT PRIMARY KEY,
+     user_id INTEGER NOT NULL,
+     label TEXT NOT NULL,
+     prefix TEXT NOT NULL,
+     token_hash TEXT NOT NULL,
+     last_used_at REAL,
+     created_at REAL NOT NULL`),
+  mcpSessions: new Table<string, McpSession>("mcp_sessions", "id",
+    `id TEXT PRIMARY KEY,
+     user_id INTEGER NOT NULL,
+     token_id TEXT,
+     token_label TEXT NOT NULL,
+     client_name TEXT NOT NULL,
+     client_version TEXT NOT NULL,
+     user_agent TEXT NOT NULL,
+     last_tool TEXT,
+     connected_at REAL NOT NULL,
+     last_seen REAL NOT NULL`),
+  userCookies: new Table<number, UserCookieMeta>("user_cookies", "user_id",
+    `user_id INTEGER PRIMARY KEY,
+     cookie_count INTEGER NOT NULL,
+     domains TEXT NOT NULL,
+     updated_at REAL NOT NULL`, { json: "domains" }),
+  userAiConfigs: new Table<number, UserAiConfig>("user_ai_configs", "user_id",
+    `user_id INTEGER PRIMARY KEY,
+     provider TEXT NOT NULL,
+     api_key TEXT NOT NULL,
+     model TEXT NOT NULL,
+     base_url TEXT,
+     updated_at REAL NOT NULL`, { optional: "base_url" }),
+  sessions: new Table<string, SessionRecord>("sessions", "token_hash",
+    `token_hash TEXT PRIMARY KEY,
+     user_id INTEGER NOT NULL,
+     expires_at REAL NOT NULL,
+     created_at REAL NOT NULL`),
+  oauthClients: new Table<string, OAuthClient>("oauth_clients", "client_id",
+    `client_id TEXT PRIMARY KEY,
+     client_name TEXT NOT NULL,
+     redirect_uris TEXT NOT NULL,
+     token_endpoint_auth_method TEXT NOT NULL,
+     client_secret_hash TEXT,
+     created_at REAL NOT NULL`, { json: "redirect_uris" }),
+  oauthRefreshTokens: new Table<string, OAuthRefreshToken>("oauth_refresh_tokens", "id",
+    `id TEXT PRIMARY KEY,
+     token_hash TEXT NOT NULL,
+     user_id INTEGER NOT NULL,
+     client_id TEXT NOT NULL,
+     client_name TEXT NOT NULL,
+     mcp_token_id TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     created_at REAL NOT NULL,
+     expires_at REAL NOT NULL`),
+  settings: new Table<number, SiteSettings>("site_settings", "id",
+    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT",
+    { json: "server_cookies", boolean: "allow_registration", optional: "server_cookies", externalKey: true }),
+  revocations: new Table<string, { expires_at: number }>("revoked_tokens", "token_hash",
+    "token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL", { externalKey: true }),
+};
 
 export const db = {
-  users: new Map<number, User>(),
-  videos: new Map<string, Video>(),
-  clips: new Map<string, Clip>(),
-  renders: new Map<string, Render>(),
-  accounts: new Map<string, Account>(),
-  posts: new Map<string, Post>(),
-  jobs: new Map<string, Job>(),
-  transcripts: new Map<string, Transcript>(),
-  mcpTokens: new Map<string, McpToken>(),
-  mcpSessions: new Map<string, McpSession>(),
-  userCookies: new Map<number, UserCookieMeta>(),
-  userAiConfigs: new Map<number, UserAiConfig>(),
-  sessions: new Map<string, SessionRecord>(),
-  revokedTokens: new Map<string, number>(),
-  oauthClients: new Map<string, OAuthClient>(),
-  oauthRefreshTokens: new Map<string, OAuthRefreshToken>(),
-  siteSettings: { allow_registration: true } as SiteSettings,
+  ...tables,
+  get siteSettings(): SiteSettings { return tables.settings.get(1)!; },
+  revokedTokens: {
+    get(hash: string) { return tables.revocations.get(hash)?.expires_at; },
+    set(hash: string, expires_at: number) { tables.revocations.set(hash, { expires_at }); },
+  },
 };
 
 export function newId(): string {
@@ -302,171 +183,166 @@ export function now(): number {
   return Date.now() / 1000;
 }
 
-export function allocUserId(): number {
-  return nextUserId++;
+export function pruneExpiredSessions(timestamp: number): void {
+  sql().prepare("DELETE FROM sessions WHERE expires_at <= ?").run(timestamp);
+  sql().prepare("DELETE FROM revoked_tokens WHERE expires_at <= ?").run(timestamp);
 }
 
-interface StoreSnapshot {
-  nextUserId: number;
-  users: Array<[number, User]>;
-  videos: Array<[string, Video]>;
-  clips: Array<[string, Clip]>;
-  renders: Array<[string, Render]>;
-  accounts: Array<[string, Account]>;
-  posts: Array<[string, Post]>;
-  jobs?: Array<[string, Job]>;
-  transcripts: Array<[string, Transcript]>;
-  mcpTokens: Array<[string, McpToken]>;
-  mcpSessions: Array<[string, McpSession]>;
-  userCookies: Array<[number, UserCookieMeta]>;
-  userAiConfigs: Array<[number, UserAiConfig]>;
-  sessions: Array<[string, SessionRecord]>;
-  revokedTokens?: Array<[string, number]>;
-  oauthClients: Array<[string, OAuthClient]>;
-  oauthRefreshTokens: Array<[string, OAuthRefreshToken]>;
-  siteSettings?: Partial<SiteSettings>;
+export function insertUser(email: string, passwordHash: string): number {
+  const result = sql().prepare(`INSERT INTO users (email, password_hash, role, created_at)
+    SELECT ?, ?, CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'user' ELSE 'admin' END, ?`)
+    .run(email, passwordHash, now());
+  return Number(result.lastInsertRowid);
 }
 
-function storeFilePath(): string {
-  return path.join(DATA_DIR, "store.json");
+export function claimScheduledPost(id: string): boolean {
+  return sql().prepare("UPDATE posts SET status = 'publishing' WHERE id = ? AND status = 'scheduled' AND scheduled_at <= ?")
+    .run(id, now()).changes === 1;
+}
+
+export function findEntityJob(kind: "analyze" | "render", id: string, activeOnly = false): Job | undefined {
+  const field = kind === "analyze" ? "video_id" : "render_id";
+  const active = activeOnly ? "AND status IN ('queued', 'running')" : "";
+  const match = sql().prepare(`SELECT id FROM jobs WHERE kind = ? AND json_extract(payload, '$.${field}') = ?
+    ${active} ORDER BY created_at DESC LIMIT 1`).get(kind, id);
+  return match ? db.jobs.get(String(match.id)) : undefined;
+}
+
+function createSchema(): void {
+  for (const table of Object.values(tables)) table.create();
+  sql().exec(`
+    CREATE INDEX videos_owner ON videos(user_id);
+    CREATE INDEX clips_video ON clips(video_id);
+    CREATE INDEX renders_clip ON renders(clip_id);
+    CREATE INDEX accounts_owner ON accounts(user_id);
+    CREATE INDEX posts_owner ON posts(user_id);
+    CREATE INDEX posts_schedule ON posts(status, scheduled_at);
+    CREATE INDEX jobs_video ON jobs(kind, json_extract(payload, '$.video_id'), created_at DESC);
+    CREATE INDEX jobs_render ON jobs(kind, json_extract(payload, '$.render_id'), created_at DESC);
+    CREATE INDEX jobs_status ON jobs(status, updated_at);
+    CREATE INDEX sessions_expiration ON sessions(expires_at);
+    CREATE INDEX revoked_tokens_expiration ON revoked_tokens(expires_at);
+    CREATE INDEX mcp_tokens_hash ON mcp_tokens(token_hash);
+    CREATE INDEX refresh_tokens_hash ON oauth_refresh_tokens(token_hash);
+    CREATE TRIGGER protect_admin_role BEFORE UPDATE OF role ON users
+      WHEN OLD.role = 'admin' AND NEW.role <> 'admin'
+        AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id <> OLD.id)
+      BEGIN SELECT RAISE(ABORT, 'At least one administrator is required'); END;
+    CREATE TRIGGER protect_admin_account BEFORE DELETE ON users
+      WHEN OLD.role = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id <> OLD.id)
+      BEGIN SELECT RAISE(ABORT, 'At least one administrator is required'); END;
+  `);
+  tables.settings.set(1, { allow_registration: true });
+}
+
+function importLegacy(file: string): void {
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!data || !Array.isArray(data.users)) throw new Error();
+  } catch {
+    throw new Error("Cannot read legacy store: expected a snapshot with a users collection");
+  }
+
+  for (const [name, table] of Object.entries(tables)) {
+    if (name === "settings") continue;
+    const source = name === "revocations" ? "revokedTokens" : name;
+    const entries = data[source];
+    if (entries === undefined) continue;
+    try {
+      if (!Array.isArray(entries)) throw new Error();
+      for (const entry of entries) {
+        if (!Array.isArray(entry) || entry.length !== 2) throw new Error();
+        const [key, raw] = entry;
+        const numeric = ["users", "userAiConfigs", "userCookies"].includes(name);
+        if (numeric ? !(Number.isSafeInteger(key) && key > 0) : !(typeof key === "string" && key.length)) throw new Error();
+        const record = name === "revocations" ? { expires_at: raw } : raw;
+        if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error();
+        if (name === "users" && record.role !== "admin") record.role = "user";
+        if (name === "transcripts") {
+          if (!Array.isArray(record.segments)) throw new Error();
+          if (record.source === "audio" && record.segments.length &&
+              record.segments.every((s: { text: string }) => /^Bloco de áudio \d+/.test(s.text))) {
+            record.language = "und";
+            record.source = "none";
+            record.segments = [];
+            record.duration ||= 0;
+          }
+        }
+        (table as Table<string | number, object>).set(key, record);
+      }
+      if (table.size !== entries.length) throw new Error();
+    } catch {
+      throw new Error(`Cannot import legacy collection: ${source}`);
+    }
+  }
+  if (data.siteSettings !== undefined) {
+    const settings = data.siteSettings as SiteSettings;
+    if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
+      (settings.allow_registration !== undefined && typeof settings.allow_registration !== "boolean")) {
+      throw new Error("Cannot import legacy collection: siteSettings");
+    }
+    db.settings.set(1, { ...settings, allow_registration: settings.allow_registration ?? true });
+  }
+  sql().exec(`UPDATE users SET role = 'admin' WHERE id = (SELECT min(id) FROM users)
+    AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')`);
+  if (data.nextUserId !== undefined) {
+    const next = data.nextUserId;
+    if (typeof next !== "number" || !Number.isSafeInteger(next) || next < 1) throw new Error("Invalid legacy user sequence");
+    sql().prepare("INSERT INTO sqlite_sequence(name, seq) SELECT 'users', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'users')").run();
+    sql().prepare("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'users'").run(next - 1);
+  }
+}
+
+function initializeDatabase(file: string): void {
+  // Publish a fully committed database. A crash during import leaves the source intact.
+  const temporary = file + "." + crypto.randomUUID() + ".tmp";
+  fs.closeSync(fs.openSync(temporary, "wx", 0o600));
+  try {
+    const connection = openDatabase(temporary);
+    try {
+      transaction(() => {
+        createSchema();
+        const legacy = path.join(DATA_DIR, "store.json");
+        if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
+        connection.exec("PRAGMA user_version = 1");
+      });
+    } finally {
+      connection.close();
+    }
+    try {
+      fs.linkSync(temporary, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  } finally {
+    fs.unlinkSync(temporary);
+  }
 }
 
 export function loadStore(): void {
   ensureDirs();
-  const file = storeFilePath();
-  if (!fs.existsSync(file)) return;
+  const file = path.join(DATA_DIR, "cutso.sqlite");
+  if (!fs.statSync(file, { throwIfNoEntry: false })) initializeDatabase(file);
+  const connection = openDatabase(file);
   try {
-    const raw = fs.readFileSync(file, "utf-8");
-    const data = JSON.parse(raw) as Partial<StoreSnapshot>;
-    if (typeof data.nextUserId === "number" && data.nextUserId >= 1) {
-      nextUserId = data.nextUserId;
+    if (connection.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
+      throw new Error("SQLite database integrity check failed");
     }
-    if (Array.isArray(data.users)) {
-      db.users = new Map(data.users);
+    if (connection.prepare("PRAGMA user_version").get()!.user_version !== 1) {
+      throw new Error("Unsupported or damaged database schema");
     }
-    if (data.siteSettings && typeof data.siteSettings === "object") {
-      if (typeof data.siteSettings.allow_registration === "boolean") {
-        db.siteSettings.allow_registration = data.siteSettings.allow_registration;
-      }
-      if (data.siteSettings.server_cookies && typeof data.siteSettings.server_cookies === "object") {
-        db.siteSettings.server_cookies = data.siteSettings.server_cookies;
-      } else if (data.siteSettings.server_cookies === null) {
-        db.siteSettings.server_cookies = null;
-      }
-    }
-    if (Array.isArray(data.jobs)) db.jobs = new Map(data.jobs);
-    if (Array.isArray(data.videos)) {
-      // Resumable in-progress videos keep their checkpoint status so boot recovery resumes them.
-      db.videos = new Map(data.videos);
-    }
-    if (Array.isArray(data.clips)) db.clips = new Map(data.clips);
-    if (Array.isArray(data.renders)) {
-      // Queued/processing renders keep their status so boot recovery re-queues them cleanly.
-      db.renders = new Map(data.renders);
-    }
-    if (Array.isArray(data.accounts)) db.accounts = new Map(data.accounts);
-    if (Array.isArray(data.posts)) {
-      db.posts = new Map(data.posts);
-      for (const p of db.posts.values()) {
-        if (p.status === "publishing") {
-          p.status = "failed";
-          p.error = "publish interrupted by server restart — verify before retrying";
-        }
-      }
-    }
-    if (Array.isArray(data.transcripts)) {
-      db.transcripts = new Map(data.transcripts);
-      // Versões antigas gravavam "Bloco de áudio N (Xs)" como se fosse fala real.
-      for (const [vid, tr] of db.transcripts.entries()) {
-        const fake =
-          tr.source === "audio" &&
-          tr.segments.length > 0 &&
-          tr.segments.every((s) => /^Bloco de áudio \d+/.test(s.text));
-        if (fake) {
-          db.transcripts.set(vid, { language: "und", duration: tr.duration, source: "none", segments: [] });
-        }
-      }
-    }
-    if (Array.isArray(data.mcpTokens)) db.mcpTokens = new Map(data.mcpTokens);
-    if (Array.isArray(data.mcpSessions)) db.mcpSessions = new Map(data.mcpSessions);
-    if (Array.isArray(data.userCookies)) db.userCookies = new Map(data.userCookies);
-    if (Array.isArray(data.userAiConfigs)) db.userAiConfigs = new Map(data.userAiConfigs);
-    if (Array.isArray(data.sessions)) {
-      const ts = now();
-      db.sessions = new Map(
-        data.sessions.filter(([, s]) => s && typeof s.expires_at === "number" && s.expires_at > ts)
-      );
-    }
-    if (Array.isArray(data.revokedTokens)) {
-      const ts = now();
-      db.revokedTokens = new Map(
-        data.revokedTokens.filter(([h, exp]) => typeof h === "string" && typeof exp === "number" && exp > ts)
-      );
-    }
-    if (Array.isArray(data.oauthClients)) db.oauthClients = new Map(data.oauthClients);
-    if (Array.isArray(data.oauthRefreshTokens)) db.oauthRefreshTokens = new Map(data.oauthRefreshTokens);
-
-    // Ensure at least the first registered user is admin when migrating existing stores
-    if (db.users.size > 0) {
-      let hasAdmin = false;
-      let firstUser: User | null = null;
-      for (const u of db.users.values()) {
-        if (u.role === "admin") hasAdmin = true;
-        if (!firstUser || u.id < firstUser.id) firstUser = u;
-      }
-      let changed = false;
-      if (!hasAdmin && firstUser) {
-        firstUser.role = "admin";
-        changed = true;
-      }
-      for (const u of db.users.values()) {
-        if (u.role !== "admin" && u.role !== "user") {
-          u.role = "user";
-          changed = true;
-        }
-      }
-      if (changed) saveStore();
-    }
-  } catch {
-    // ignore corrupt snapshot
-  }
-}
-
-export function saveStore(): void {
-  try {
-    ensureDirs();
-    const allJobs = [...db.jobs.entries()];
-    const activeJobs = allJobs.filter(([, j]) => j.status === "queued" || j.status === "running");
-    const finishedJobs = allJobs
-      .filter(([, j]) => j.status !== "queued" && j.status !== "running")
-      .sort((a, b) => b[1].updated_at - a[1].updated_at)
-      .slice(0, Math.max(0, 200 - activeJobs.length));
-
-    const snapshot: StoreSnapshot = {
-      nextUserId,
-      users: [...db.users.entries()],
-      videos: [...db.videos.entries()],
-      clips: [...db.clips.entries()],
-      renders: [...db.renders.entries()],
-      accounts: [...db.accounts.entries()],
-      posts: [...db.posts.entries()],
-      jobs: [...activeJobs, ...finishedJobs],
-      transcripts: [...db.transcripts.entries()],
-      mcpTokens: [...db.mcpTokens.entries()],
-      mcpSessions: [...db.mcpSessions.entries()],
-      userCookies: [...db.userCookies.entries()],
-      userAiConfigs: [...db.userAiConfigs.entries()],
-      sessions: [...db.sessions.entries()],
-      revokedTokens: [...db.revokedTokens.entries()],
-      oauthClients: [...db.oauthClients.entries()],
-      oauthRefreshTokens: [...db.oauthRefreshTokens.entries()],
-      siteSettings: db.siteSettings,
-    };
-    const file = storeFilePath();
-    const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(snapshot), "utf-8");
-    fs.renameSync(tmp, file);
-  } catch {
-    // ignore persistence errors in read-only environments
+    transaction(() => {
+      pruneExpiredSessions(now());
+      connection.exec(`UPDATE posts SET status = 'failed',
+        error = 'publish interrupted by server restart — verify before retrying' WHERE status = 'publishing';
+        DELETE FROM jobs WHERE status NOT IN ('queued', 'running') AND id NOT IN (
+          SELECT id FROM jobs WHERE status NOT IN ('queued', 'running') ORDER BY updated_at DESC
+          LIMIT max(0, 200 - (SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')))
+        );`);
+    });
+  } catch (error) {
+    connection.close();
+    throw error;
   }
 }

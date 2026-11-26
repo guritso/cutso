@@ -1,3 +1,4 @@
+import { onCommit } from "./database.js";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -17,7 +18,9 @@ import {
   db,
   newId,
   now,
-  saveStore,
+  claimScheduledPost,
+  findEntityJob,
+  transaction,
   type AnalysisOptions,
   type Clip,
   type ClipRenderOptions,
@@ -98,7 +101,6 @@ export function isMaintenanceMode(): boolean {
 
 export function setMaintenanceMode(enabled: boolean): void {
   manualMaintenanceMode = Boolean(enabled);
-  saveStore();
   emitStateChange("system:maintenance");
 }
 
@@ -273,9 +275,11 @@ function emitKeysForJob(job: Job): string[] {
 }
 
 export function emitStateChange(...keys: string[]): void {
-  for (const k of new Set(keys)) {
-    if (k) stateEmitter.emit(k);
-  }
+  onCommit(() => {
+    for (const k of new Set(keys)) {
+      if (k) stateEmitter.emit(k);
+    }
+  });
 }
 
 export async function waitForKeyCondition<T>(
@@ -1004,15 +1008,12 @@ async function extractThumbnail(videoPath: string, thumbPath: string, duration: 
 }
 
 const MAX_JOB_LOGS = 200;
-const lastLogSaveAt = new Map<string, number>();
-
 export function appendLog(
   video: Video | undefined,
   job: Job | undefined,
   step: JobLogEntry["step"],
   text: string,
-  level: JobLogEntry["level"] = "info",
-  forceSave = false
+  level: JobLogEntry["level"] = "info"
 ): void {
   const clean = String(text || "")
     .replace(/[\x00-\x1f\x7f]/g, " ")
@@ -1022,27 +1023,19 @@ export function appendLog(
   if (!clean) return;
   const entry: JobLogEntry = { ts: now(), step, level, text: clean };
 
-  if (job) {
-    if (!job.logs) job.logs = [];
-    job.logs.push(entry);
-    if (job.logs.length > MAX_JOB_LOGS) {
-      job.logs = job.logs.slice(-MAX_JOB_LOGS);
+  transaction(() => {
+    if (job) {
+      const previous = db.jobs.get(job.id)?.logs ?? [];
+      job.logs = [...previous, entry].slice(-MAX_JOB_LOGS);
+      job.updated_at = entry.ts;
+      db.jobs.update(job);
     }
-    job.updated_at = entry.ts;
-  }
-  if (video) {
-    if (!video.logs) video.logs = [];
-    video.logs.push(entry);
-    if (video.logs.length > MAX_JOB_LOGS) {
-      video.logs = video.logs.slice(-MAX_JOB_LOGS);
+    if (video) {
+      const previous = db.videos.get(video.id)?.logs ?? [];
+      video.logs = [...previous, entry].slice(-MAX_JOB_LOGS);
+      db.videos.update(video);
     }
-    const lastSaved = lastLogSaveAt.get(video.id) || 0;
-    const msNow = Date.now();
-    if (forceSave || level !== "info" || msNow - lastSaved >= 1500) {
-      lastLogSaveAt.set(video.id, msNow);
-      saveStore();
-    }
-  }
+  });
 }
 
 const activeTranscriptions = new Map<string, { controller: AbortController; skipped: boolean }>();
@@ -1054,22 +1047,21 @@ const jobTranscriptionTelemetry = new Map<
 export function skipTranscription(videoId: string, userId: number): { skipped: boolean; status: string } {
   const video = db.videos.get(videoId);
   if (!video || video.user_id !== userId) throw new Error("video not found");
-  video.options = { ...(video.options || {}), skip_transcription: true };
-  const active = activeTranscriptions.get(videoId);
-  const job = [...db.jobs.values()]
-    .filter((j) => j.kind === "analyze" && j.payload.includes(videoId) && ["queued", "running"].includes(j.status))
-    .sort((a, b) => b.created_at - a.created_at)[0];
-  if (active) {
-    active.skipped = true;
-    active.controller.abort();
-  }
-  emitStateChange(`video:${videoId}`, ...(job ? [`job:${job.id}`] : []));
-  if (job) {
-    setJob(job, Math.max(job.progress || 50, 78), "skipping transcription...");
-  }
-  appendLog(video, job, "transcribe", "Transcription skipped by user", "info", true);
-  saveStore();
-  return { skipped: true, status: video.status };
+  return transaction(() => {
+    video.options = { ...(video.options || {}), skip_transcription: true };
+    const active = activeTranscriptions.get(videoId);
+    const job = findEntityJob("analyze", videoId, true);
+    if (active) onCommit(() => {
+      active.skipped = true;
+      active.controller.abort();
+    });
+    emitStateChange(`video:${videoId}`, ...(job ? [`job:${job.id}`] : []));
+    if (job) {
+      setJob(job, Math.max(job.progress || 50, 78), "skipping transcription...");
+    }
+    appendLog(video, job, "transcribe", "Transcription skipped by user", "info");
+    return { skipped: true, status: video.status };
+  });
 }
 
 function buildWhisperInitialPrompt(video?: Video): string {
@@ -1099,12 +1091,12 @@ async function runWhisper(
   if (workerSignal?.aborted || shuttingDown) {
     throw new ShutdownInterruptedError();
   }
-  if (video?.options?.skip_transcription) {
+  if (video && db.videos.get(video.id)?.options.skip_transcription) {
     return { transcript: null, error: null, skipped: true };
   }
   if (!(await hasWhisper())) {
     const msg = "faster-whisper is not installed on the server";
-    appendLog(video, job, "transcribe", msg, "warn", true);
+    appendLog(video, job, "transcribe", msg, "warn");
     return { transcript: null, error: msg, skipped: false };
   }
   const controller = new AbortController();
@@ -1170,13 +1162,13 @@ async function runWhisper(
     if (workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
     }
-    if (entry.skipped || isTranscriptionSkippedError(err) || video?.options?.skip_transcription) {
-      appendLog(video, job, "transcribe", "Whisper transcription cancelled (skipped by user)", "info", true);
+    if (entry.skipped || isTranscriptionSkippedError(err) || (video && db.videos.get(video.id)?.options.skip_transcription)) {
+      appendLog(video, job, "transcribe", "Whisper transcription cancelled (skipped by user)", "info");
       return { transcript: null, error: null, skipped: true };
     }
     log.error("whisper", `failed to transcribe ${path.basename(mediaPath)}`, err);
     const errMsg = err instanceof Error ? err.message : String(err);
-    appendLog(video, job, "transcribe", `faster-whisper failed: ${errMsg}`, "warn", true);
+    appendLog(video, job, "transcribe", `faster-whisper failed: ${errMsg}`, "warn");
     return { transcript: null, error: errMsg, skipped: false };
   } finally {
     workerSignal?.removeEventListener("abort", onWorkerAbort);
@@ -1191,6 +1183,7 @@ function setJob(job: Job, progress: number, message: string): void {
   job.progress = Math.max(0, Math.min(100, Math.round(progress)));
   job.message = message;
   job.updated_at = now();
+  db.jobs.update(job);
   emitStateChange(...emitKeysForJob(job));
 }
 
@@ -1249,15 +1242,11 @@ export function estimateJobEtaSeconds(
 }
 
 export function findLatestVideoJob(videoId: string): Job | undefined {
-  return [...db.jobs.values()]
-    .filter((j) => j.kind === "analyze" && j.payload.includes(videoId))
-    .sort((a, b) => b.created_at - a.created_at)[0];
+  return findEntityJob("analyze", videoId);
 }
 
 export function findRenderJob(renderId: string): Job | undefined {
-  return [...db.jobs.values()]
-    .filter((j) => j.kind === "render" && j.payload.includes(renderId))
-    .sort((a, b) => b.created_at - a.created_at)[0];
+  return findEntityJob("render", renderId);
 }
 
 export function getVideoProgressInfo(v: Video): {
@@ -1497,23 +1486,23 @@ async function transcribeMedia(
   if (workerSignal?.aborted || shuttingDown) {
     throw new ShutdownInterruptedError();
   }
-  if (video?.options?.skip_transcription) {
-    appendLog(video, job, "transcribe", "Skipping transcription as requested", "info", true);
+  if (video && db.videos.get(video.id)?.options.skip_transcription) {
+    appendLog(video, job, "transcribe", "Skipping transcription as requested", "info");
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
 
   const isYouTube = Boolean(captions && extractYouTubeId(captions.url));
   if (captions && isYouTube) {
     setJob(job, 48, "fetching YouTube captions");
-    appendLog(video, job, "transcribe", "Checking YouTube captions first...", "info", true);
+    appendLog(video, job, "transcribe", "Checking YouTube captions first...", "info");
     const yt =
       (await fetchYouTubeTranscript(captions.url, captions.userId, workerSignal)) ||
       (await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal));
     if (workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
     }
-    if (video?.options?.skip_transcription) {
-      appendLog(video, job, "transcribe", "Skipping transcription as requested", "info", true);
+    if (video && db.videos.get(video.id)?.options.skip_transcription) {
+      appendLog(video, job, "transcribe", "Skipping transcription as requested", "info");
       return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
     }
     if (yt && yt.segments.length > 0) {
@@ -1522,18 +1511,17 @@ async function transcribeMedia(
         job,
         "transcribe",
         `YouTube captions loaded: ${yt.segments.length} segments (lang=${yt.language}) — skipping Whisper`,
-        "info",
-        true
+        "info"
       );
       setJob(job, video?.options?.save_as_draft ? 94 : 84, "YouTube captions loaded");
       return { transcript: yt, warning: null };
     }
-    appendLog(video, job, "transcribe", "No YouTube captions available — falling back to local Whisper", "info", true);
+    appendLog(video, job, "transcribe", "No YouTube captions available — falling back to local Whisper", "info");
   }
 
   const range: [number, number] = video?.options?.save_as_draft ? [52, 96] : [52, 84];
   const w = await runWhisper(mediaPath, duration, job, undefined, video, range, workerSignal);
-  if (w.skipped || video?.options?.skip_transcription) {
+  if (w.skipped || (video && db.videos.get(video.id)?.options.skip_transcription)) {
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
   if (w.transcript) return { transcript: w.transcript, warning: null };
@@ -1544,7 +1532,7 @@ async function transcribeMedia(
   const warning = `local transcription failed: ${w.error}`;
   if (captions && !isYouTube) {
     setJob(job, 70, "fetching captions");
-    appendLog(video, job, "transcribe", "Trying subtitle download fallback...", "warn", true);
+    appendLog(video, job, "transcribe", "Trying subtitle download fallback...", "warn");
     const subs = await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal);
     if (workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
@@ -1555,8 +1543,7 @@ async function transcribeMedia(
         job,
         "transcribe",
         `Captions loaded: ${subs.segments.length} segments (lang=${subs.language})`,
-        "info",
-        true
+        "info"
       );
       return { transcript: subs, warning: `${warning} — using captions` };
     }
@@ -2341,16 +2328,17 @@ export function addVideoUrl(
     created_at: ts,
     updated_at: ts,
   };
-  db.videos.set(vid, video);
-  db.jobs.set(jid, job);
-  appendLog(
-    video,
-    job,
-    "probe",
-    `Queued link analysis (${validatedOptions.save_as_draft ? "mode=MCP draft" : `focus=${validatedOptions.focus || "viral"}`})`,
-    "info",
-    true
-  );
+  transaction(() => {
+    db.videos.set(vid, video);
+    db.jobs.set(jid, job);
+    appendLog(
+      video,
+      job,
+      "probe",
+      `Queued link analysis (${validatedOptions.save_as_draft ? "mode=MCP draft" : `focus=${validatedOptions.focus || "viral"}`})`,
+      "info"
+    );
+  });
 
   enqueueVideoTask(vid, jid, (sig) => processAnalyzeUrlJob(vid, jid, sig));
   return { video_id: vid, job_id: jid };
@@ -2416,16 +2404,17 @@ export async function addVideoFile(
     created_at: ts,
     updated_at: ts,
   };
-  db.videos.set(vid, video);
-  db.jobs.set(jid, job);
-  appendLog(
-    video,
-    job,
-    "download",
-    `Uploaded local file (${sizeMb} MB, ${media.resolution || "unknown"}, ${Math.round(media.duration)}s)`,
-    "info",
-    true
-  );
+  transaction(() => {
+    db.videos.set(vid, video);
+    db.jobs.set(jid, job);
+    appendLog(
+      video,
+      job,
+      "download",
+      `Uploaded local file (${sizeMb} MB, ${media.resolution || "unknown"}, ${Math.round(media.duration)}s)`,
+      "info"
+    );
+  });
 
   enqueueVideoTask(vid, jid, (sig) => processAnalyzeFileJob(vid, jid, sig));
   return { video_id: vid, job_id: jid };
@@ -2473,10 +2462,8 @@ function pauseVideoForShutdown(video: Video, job: Job): void {
     job,
     "probe",
     `Server updating — checkpoint saved (${video.resume_stage || video.status}); will resume automatically on startup`,
-    "warn",
-    true
+    "warn"
   );
-  saveStore();
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
@@ -2494,8 +2481,7 @@ async function finishAnalysis(video: Video, job: Job, workerSignal?: AbortSignal
     job.progress = 100;
     job.message = "draft saved for MCP";
     job.updated_at = now();
-    appendLog(video, job, "done", "Saved as MCP draft — ready for AI tools via MCP", "info", true);
-    saveStore();
+    appendLog(video, job, "done", "Saved as MCP draft — ready for AI tools via MCP", "info");
     emitStateChange(`video:${video.id}`, `job:${job.id}`);
     return;
   }
@@ -2503,12 +2489,14 @@ async function finishAnalysis(video: Video, job: Job, workerSignal?: AbortSignal
   video.status = "selecting";
   video.resume_stage = "selecting";
   const aiCfg = resolveAiConfig(video.user_id);
-  setJob(
-    job,
-    85,
-    aiCfg ? `selecting clips with ${aiCfg.provider_name}` : "selecting best clips"
-  );
-  saveStore();
+  transaction(() => {
+    db.videos.update(video);
+    setJob(
+      job,
+      85,
+      aiCfg ? `selecting clips with ${aiCfg.provider_name}` : "selecting best clips"
+    );
+  });
   const res = await generateClipsForVideo(video.id, video.options, undefined, (msg, level) => {
     appendLog(video, job, "select", msg, level || "info");
   });
@@ -2527,10 +2515,8 @@ async function finishAnalysis(video: Video, job: Job, workerSignal?: AbortSignal
     job,
     "done",
     `Done (${res.engine}): ${res.clips.length} clips ready`,
-    "info",
-    true
+    "info"
   );
-  saveStore();
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
@@ -2551,8 +2537,7 @@ function failAnalysis(video: Video, job: Job, err: unknown): void {
   job.error_detail = detail;
   job.updated_at = now();
   log.error("analyze", `video ${video.id} failed`, err);
-  appendLog(video, job, "error", detail && detail !== summary ? `${summary} [${detail}]` : summary, "error", true);
-  saveStore();
+  appendLog(video, job, "error", detail && detail !== summary ? `${summary} [${detail}]` : summary, "error");
   emitStateChange(`video:${video.id}`, `job:${job.id}`);
 }
 
@@ -2575,14 +2560,17 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
     let mediaReady = Boolean(video.has_real_media && video.path && (await isValidLocalMedia(video.path)));
     if (mediaReady && video.path) {
       video.resume_stage = video.resume_stage === "selecting" ? "selecting" : "transcribing";
-      appendLog(video, job, "download", "Checkpoint hit: verified local media already exists on disk — skipping download", "info", true);
+      appendLog(video, job, "download", "Checkpoint hit: verified local media already exists on disk — skipping download", "info");
     } else {
       cleanupPartialVideoFiles(vDir);
       video.has_real_media = false;
       video.path = null;
       video.resume_stage = "downloading";
       video.status = "downloading";
-      setJob(job, 15, "preparing download");
+      transaction(() => {
+        db.videos.update(video);
+        setJob(job, 15, "preparing download");
+      });
       const [potProbe, hasCookies] = await Promise.all([
         checkPotProvider(),
         Promise.resolve(Boolean(getUserCookiesFilePath(video.user_id))),
@@ -2592,8 +2580,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         job,
         "probe",
         `Probing metadata for URL (pot=${potProbe.available ? "active" : "off"}, cookies=${hasCookies ? "fallback" : "none"})...`,
-        "info",
-        true
+        "info"
       );
 
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
@@ -2611,8 +2598,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         job,
         "probe",
         `Metadata: "${meta.title.slice(0, 80)}" (${meta.duration}s${meta.resolution ? `, ${meta.resolution}` : ""})`,
-        "info",
-        true
+        "info"
       );
 
       if (await downloadThumbnail(video.thumbnail_url, thumbPath)) {
@@ -2623,7 +2609,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
       let downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal);
       if (downloaded) {
         const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
-        appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info", true);
+        appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
       }
       let downloadError: string | undefined;
       let downloadDetail: string | undefined;
@@ -2660,13 +2646,12 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         job,
         "download",
         `Media verified with ffprobe: ${localInfo.resolution || "unknown"} · ${Math.round(localInfo.duration)}s`,
-        "info",
-        true
+        "info"
       );
       if (await extractThumbnail(directPath, thumbPath, localInfo.duration)) {
         video.thumbnail_path = thumbPath;
       }
-      saveStore();
+      db.videos.update(video);
       mediaReady = true;
     }
 
@@ -2677,13 +2662,15 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
     // Stage 2: Transcribe (skipped if transcript checkpoint already saved on disk)
     const hasSavedTranscript = db.transcripts.has(videoId);
     if (video.resume_stage === "selecting" && hasSavedTranscript) {
-      appendLog(video, job, "transcribe", "Checkpoint hit: transcript already saved on disk — skipping Whisper", "info", true);
+      appendLog(video, job, "transcribe", "Checkpoint hit: transcript already saved on disk — skipping Whisper", "info");
     } else {
       video.status = "transcribing";
       video.resume_stage = "transcribing";
-      setJob(job, 50, "extracting audio");
-      saveStore();
-      appendLog(video, job, "transcribe", "Starting audio extraction & transcription...", "info", true);
+      transaction(() => {
+        db.videos.update(video);
+        setJob(job, 50, "extracting audio");
+      });
+      appendLog(video, job, "transcribe", "Starting audio extraction & transcription...", "info");
       const { transcript, warning } = await transcribeMedia(
         video.path,
         video.duration || 60,
@@ -2698,10 +2685,12 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         video,
         workerSignal
       );
-      db.transcripts.set(videoId, transcript);
-      video.warning = warning;
-      video.resume_stage = "selecting";
-      saveStore();
+      transaction(() => {
+        db.transcripts.set(videoId, transcript);
+        video.warning = warning;
+        video.resume_stage = "selecting";
+        db.videos.update(video);
+      });
     }
 
     // Stage 3: Clip selection or MCP draft completion
@@ -2729,13 +2718,15 @@ async function processAnalyzeFileJob(videoId: string, jobId: string, workerSigna
     job.status = "running";
     const hasSavedTranscript = db.transcripts.has(videoId);
     if (video.resume_stage === "selecting" && hasSavedTranscript) {
-      appendLog(video, job, "transcribe", "Checkpoint hit: transcript already saved on disk — skipping Whisper", "info", true);
+      appendLog(video, job, "transcribe", "Checkpoint hit: transcript already saved on disk — skipping Whisper", "info");
     } else {
       video.status = "transcribing";
       video.resume_stage = "transcribing";
-      setJob(job, 45, "extracting audio");
-      saveStore();
-      appendLog(video, job, "transcribe", "Starting audio extraction & transcription...", "info", true);
+      transaction(() => {
+        db.videos.update(video);
+        setJob(job, 45, "extracting audio");
+      });
+      appendLog(video, job, "transcribe", "Starting audio extraction & transcription...", "info");
 
       const { transcript, warning } = await transcribeMedia(
         video.path,
@@ -2745,10 +2736,12 @@ async function processAnalyzeFileJob(videoId: string, jobId: string, workerSigna
         video,
         workerSignal
       );
-      db.transcripts.set(videoId, transcript);
-      video.warning = warning;
-      video.resume_stage = "selecting";
-      saveStore();
+      transaction(() => {
+        db.transcripts.set(videoId, transcript);
+        video.warning = warning;
+        video.resume_stage = "selecting";
+        db.videos.update(video);
+      });
     }
 
     await finishAnalysis(video, job, workerSignal);
@@ -2810,15 +2803,16 @@ export function startTranscription(
     created_at: ts,
     updated_at: ts,
   };
-  db.jobs.set(jid, job);
-  appendLog(
-    video,
-    job,
-    "transcribe",
-    `Queued re-transcription (language=${language || "auto"})`,
-    "info",
-    true
-  );
+  transaction(() => {
+    db.jobs.set(jid, job);
+    appendLog(
+      video,
+      job,
+      "transcribe",
+      `Queued re-transcription (language=${language || "auto"})`,
+      "info"
+    );
+  });
   enqueueVideoTask(videoId, jid, (sig) => processTranscribeJob(videoId, jid, language, sig));
   return { job_id: jid };
 }
@@ -2848,8 +2842,10 @@ async function processTranscribeJob(
   video.previous_status = previousStatus;
   video.active_job_id = jobId;
   job.status = "running";
-  setJob(job, 40, "extracting audio");
-  saveStore();
+  transaction(() => {
+    db.videos.update(video);
+    setJob(job, 40, "extracting audio");
+  });
 
   try {
     const w = await runWhisper(
@@ -2861,33 +2857,35 @@ async function processTranscribeJob(
       [45, 96],
       workerSignal
     );
-    if (w.skipped || video.options.skip_transcription) {
+    if (w.skipped || db.videos.get(video.id)?.options.skip_transcription) {
       video.status = previousStatus;
       clearVideoCheckpoint(video);
       job.status = "done";
       job.progress = 100;
       job.message = "transcription skipped";
       job.updated_at = now();
-      appendLog(video, job, "done", "Re-transcription skipped by user", "info", true);
+      appendLog(video, job, "done", "Re-transcription skipped by user", "info");
       return;
     }
-    if (!w.transcript) throw new Error(w.error || "transcription failed");
-    db.transcripts.set(videoId, w.transcript);
-    video.warning = null;
-    video.status = previousStatus;
-    clearVideoCheckpoint(video);
-    job.status = "done";
-    job.progress = 100;
-    job.message = "ready";
-    job.updated_at = now();
-    appendLog(
-      video,
-      job,
-      "done",
-      `Re-transcription complete (${w.transcript.segments.length} segments, lang=${w.transcript.language})`,
-      "info",
-      true
-    );
+    const transcript = w.transcript;
+    if (!transcript) throw new Error(w.error || "transcription failed");
+    transaction(() => {
+      db.transcripts.set(videoId, transcript);
+      video.warning = null;
+      video.status = previousStatus;
+      clearVideoCheckpoint(video);
+      job.status = "done";
+      job.progress = 100;
+      job.message = "ready";
+      job.updated_at = now();
+      appendLog(
+        video,
+        job,
+        "done",
+        `Re-transcription complete (${transcript.segments.length} segments, lang=${transcript.language})`,
+        "info"
+      );
+    });
   } catch (err) {
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       pausedForShutdown = true;
@@ -2906,13 +2904,13 @@ async function processTranscribeJob(
     job.error = video.warning;
     job.error_detail = errMsg.slice(0, 800);
     job.updated_at = now();
-    appendLog(video, job, "error", video.warning, "error", true);
+    appendLog(video, job, "error", video.warning, "error");
   } finally {
     if (!pausedForShutdown && video.status === "transcribing") {
       video.status = previousStatus;
       clearVideoCheckpoint(video);
     }
-    saveStore();
+    db.videos.update(video);
     emitStateChange(`video:${videoId}`, `job:${jobId}`);
   }
 }
@@ -3052,20 +3050,23 @@ export function saveManualClips(
     });
   });
 
-  // 2) Persist only after validation succeeds. Replaces clips unless append=true.
-  if (!opts.append) {
-    for (const [cid, c] of db.clips.entries()) {
-      if (c.video_id === videoId) db.clips.delete(cid);
+  // Persist only after validation succeeds. Replaces clips unless append=true.
+  transaction(() => {
+    if (!opts.append) {
+      for (const clip of db.clips.where("video_id", videoId)) {
+        db.clips.delete(clip.id);
+      }
     }
-  }
-  for (const clip of prepared) db.clips.set(clip.id, clip);
+    for (const clip of prepared) db.clips.set(clip.id, clip);
 
-  video.status = "ready";
-  video.analysis_engine = engine;
-  video.ai_label = opts.aiLabel ?? null;
-  video.error = null;
-  video.error_detail = null;
-  saveStore();
+    video.status = "ready";
+    video.analysis_engine = engine;
+    video.ai_label = opts.aiLabel ?? null;
+    video.error = null;
+    video.error_detail = null;
+    db.videos.update(video);
+  });
+
   emitStateChange(`video:${videoId}`);
   return listClips(videoId, opts.sort ?? "score");
 }
@@ -3092,6 +3093,7 @@ export async function generateClipsForVideo(
     video.options
   );
   video.options = opts;
+  db.videos.update(video);
 
   const tr: Transcript = db.transcripts.get(videoId) || {
     language: "und",
@@ -3102,7 +3104,7 @@ export async function generateClipsForVideo(
 
   const logSelect = (msg: string, level: "info" | "warn" = "info") => {
     if (onLog) onLog(msg, level);
-    else appendLog(video, undefined, "select", msg, level, true);
+    else appendLog(video, undefined, "select", msg, level);
   };
 
   logSelect(
@@ -3173,9 +3175,12 @@ export async function generateClipsForVideo(
   }
 
   video.warning = [prevTrWarning, aiWarning].filter(Boolean).join(" · ") || null;
-  const saved = saveManualClips(videoId, found, engine, { aiLabel });
+  const saved = transaction(() => {
+    db.videos.update(video);
+    return saveManualClips(videoId, found, engine, { aiLabel });
+  });
   if (!onLog) {
-    appendLog(video, undefined, "done", `Saved ${saved.length} clips (${aiLabel || engine})`, "info", true);
+    appendLog(video, undefined, "done", `Saved ${saved.length} clips (${aiLabel || engine})`, "info");
   }
   return { clips: saved, engine, ai_error: aiError, warning: video.warning ?? null };
 }
@@ -3184,7 +3189,7 @@ export function listClips(
   videoId: string,
   sort: "score" | "chronological" = "score"
 ): Clip[] {
-  const rows = [...db.clips.values()].filter((c) => c.video_id === videoId);
+  const rows = db.clips.where("video_id", videoId);
   if (sort === "chronological") {
     return rows.sort((a, b) => a.start - b.start || a.end - b.end);
   }
@@ -3316,7 +3321,7 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
   c.start = start;
   c.end = end;
   if (nextOptions) c.options = nextOptions;
-  saveStore();
+  db.clips.update(c);
   return c;
 }
 
@@ -3348,39 +3353,41 @@ export function startRender(
     );
   }
 
-  if (Object.keys(nextClipOptions).length > 0) {
-    clip.options = nextClipOptions;
-  }
 
   const rid = newId();
   const jid = newId();
   const ts = now();
 
-  db.renders.set(rid, {
-    id: rid,
-    clip_id: clipId,
-    job_id: jid,
-    path: null,
-    options: JSON.stringify(options),
-    status: "queued",
-    error: null,
-    size: null,
-    duration: dur,
-    created_at: ts,
+  transaction(() => {
+    if (Object.keys(nextClipOptions).length) {
+      clip.options = nextClipOptions;
+      db.clips.update(clip);
+    }
+    db.renders.set(rid, {
+      id: rid,
+      clip_id: clipId,
+      job_id: jid,
+      path: null,
+      options: JSON.stringify(options),
+      status: "queued",
+      error: null,
+      size: null,
+      duration: dur,
+      created_at: ts,
+    });
+    db.jobs.set(jid, {
+      id: jid,
+      kind: "render",
+      payload: JSON.stringify({ render_id: rid }),
+      user_id: userId,
+      status: "queued",
+      progress: 10,
+      message: "rendering",
+      error: null,
+      created_at: ts,
+      updated_at: ts,
+    });
   });
-  db.jobs.set(jid, {
-    id: jid,
-    kind: "render",
-    payload: JSON.stringify({ render_id: rid }),
-    user_id: userId,
-    status: "queued",
-    progress: 10,
-    message: "rendering",
-    error: null,
-    created_at: ts,
-    updated_at: ts,
-  });
-  saveStore();
 
   enqueueRenderTask(rid, jid);
   return { render_id: rid, job_id: jid };
@@ -3389,60 +3396,42 @@ export function startRender(
 export function deleteRender(renderId: string): boolean {
   const r = db.renders.get(renderId);
   if (!r) return false;
-  cancelQueuedOrActiveEntity("render", r.id);
-  if (r.path) fs.rmSync(r.path, { force: true });
-  cleanupPartialRenderFiles(r.id);
   db.renders.delete(r.id);
-  saveStore();
+  onCommit(() => {
+    cancelQueuedOrActiveEntity("render", r.id);
+    if (r.path) fs.rmSync(r.path, { force: true });
+    cleanupPartialRenderFiles(r.id);
+  });
   return true;
 }
 
 export function deleteClip(clipId: string): boolean {
-  const c = db.clips.get(clipId);
-  if (!c) return false;
-  for (const r of [...db.renders.values()]) {
-    if (r.clip_id === c.id) {
-      cancelQueuedOrActiveEntity("render", r.id);
-      if (r.path) fs.rmSync(r.path, { force: true });
-      cleanupPartialRenderFiles(r.id);
-      db.renders.delete(r.id);
-    }
-  }
-  db.clips.delete(c.id);
-  saveStore();
-  return true;
+  return transaction(() => {
+    for (const render of db.renders.where("clip_id", clipId)) deleteRender(render.id);
+    return db.clips.delete(clipId);
+  });
 }
 
 export function deleteVideoProject(videoId: string): boolean {
-  const v = db.videos.get(videoId);
-  if (!v) return false;
-  cancelQueuedOrActiveEntity("video", v.id);
-  const active = activeTranscriptions.get(v.id);
-  if (active) {
-    active.skipped = true;
-    active.controller.abort();
-    activeTranscriptions.delete(v.id);
-  }
-  for (const c of listClips(v.id)) {
-    for (const r of [...db.renders.values()]) {
-      if (r.clip_id === c.id) {
-        cancelQueuedOrActiveEntity("render", r.id);
-        if (r.path) fs.rmSync(r.path, { force: true });
-        cleanupPartialRenderFiles(r.id);
-        db.renders.delete(r.id);
+  if (!db.videos.has(videoId)) return false;
+  return transaction(() => {
+    for (const clip of listClips(videoId)) deleteClip(clip.id);
+    db.transcripts.delete(videoId);
+    db.videos.delete(videoId);
+    onCommit(() => {
+      cancelQueuedOrActiveEntity("video", videoId);
+      const active = activeTranscriptions.get(videoId);
+      if (active) {
+        active.skipped = true;
+        active.controller.abort();
+        activeTranscriptions.delete(videoId);
       }
-    }
-    db.clips.delete(c.id);
-  }
-  db.videos.delete(v.id);
-  db.transcripts.delete(v.id);
-  const videosRoot = path.resolve(VIDEOS_DIR);
-  const videoDir = path.resolve(videosRoot, v.id);
-  if (videoDir.startsWith(videosRoot + path.sep)) {
-    fs.rmSync(videoDir, { recursive: true, force: true });
-  }
-  saveStore();
-  return true;
+      const root = path.resolve(VIDEOS_DIR);
+      const directory = path.resolve(root, videoId);
+      if (directory.startsWith(root + path.sep)) fs.rmSync(directory, { recursive: true, force: true });
+    });
+    return true;
+  });
 }
 
 async function processRenderJob(renderId: string, jobId: string, workerSignal?: AbortSignal): Promise<void> {
@@ -3461,7 +3450,10 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
     job.progress = 10;
     job.message = "paused for server update; will resume on startup";
     job.updated_at = now();
-    saveStore();
+    transaction(() => {
+      db.renders.update(r);
+      db.jobs.update(job);
+    });
     emitStateChange(`render:${renderId}`, `job:${jobId}`);
     return;
   }
@@ -3470,8 +3462,11 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
   r.status = "processing";
   r.job_id = jobId;
   job.status = "running";
-  setJob(job, 15, "rendering");
-  saveStore();
+  transaction(() => {
+    setJob(job, 15, "rendering");
+    db.renders.update(r);
+    db.jobs.update(job);
+  });
 
   const out = path.join(RENDERS_DIR, `${renderId}.mp4`);
   ensureDirs();
@@ -3542,7 +3537,10 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
     job.progress = 100;
     job.message = "ready";
     job.updated_at = now();
-    saveStore();
+    transaction(() => {
+      db.renders.update(r);
+      db.jobs.update(job);
+    });
     emitStateChange(`render:${renderId}`, `job:${jobId}`);
   } catch (err) {
     cleanupPartialRenderFiles(renderId);
@@ -3559,7 +3557,10 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       job.progress = 10;
       job.message = "paused for server update; will resume on startup";
       job.updated_at = now();
-      saveStore();
+      transaction(() => {
+        db.renders.update(r);
+        db.jobs.update(job);
+      });
       emitStateChange(`render:${renderId}`, `job:${jobId}`);
       return;
     }
@@ -3569,57 +3570,61 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
     job.status = "failed";
     job.error = r.error;
     job.updated_at = now();
-    saveStore();
+    transaction(() => {
+      db.renders.update(r);
+      db.jobs.update(job);
+    });
     emitStateChange(`render:${renderId}`, `job:${jobId}`);
   }
 }
 
 export function startScheduler(): void {
   if (schedulerTimer) return;
-  schedulerTimer = setInterval(async () => {
-    if (shuttingDown) return;
-    const current = now();
-    let dirty = false;
-    for (const post of db.posts.values()) {
-      if (shuttingDown) break;
-      if (post.status === "scheduled" && post.scheduled_at <= current) {
-        post.status = "publishing";
-        dirty = true;
-        saveStore();
-        try {
-          const acc = db.accounts.get(post.account_id);
-          const render = db.renders.get(post.render_id);
-          const prov = getProvider(post.provider);
-          if (!acc || !prov) throw new Error("account or provider was removed");
-          if (!render?.path || !fs.existsSync(render.path)) {
-            throw new Error("rendered file no longer exists");
-          }
-          const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
-          const targets =
-            post.channels && post.channels.length > 0
-              ? post.channels
-              : acc.channels?.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
-          const res = await prov.publish(
-            render.path,
-            post.title,
-            post.description,
-            creds,
-            post.network,
-            publicRenderUrl(post.render_id),
-            targets
-          );
-          post.status = "published";
-          post.result = JSON.stringify(res);
-          post.error = null;
-        } catch (err) {
-          log.error("scheduler", `post ${post.id} failed`, err);
-          post.status = "failed";
-          post.error = err instanceof Error ? err.message.slice(0, 500) : "publish failed";
-        }
-      }
-    }
-    if (dirty) saveStore();
+  schedulerTimer = setInterval(() => {
+    void publishScheduledPosts().catch((error) => log.error("scheduler", "Could not process scheduled posts", error));
   }, 5000);
+}
+
+async function publishScheduledPosts(): Promise<void> {
+  if (shuttingDown) return;
+  const current = now();
+  for (const post of db.posts.where("status", "scheduled")) {
+    if (shuttingDown) break;
+    if (post.status === "scheduled" && post.scheduled_at <= current) {
+      if (!claimScheduledPost(post.id)) continue;
+      try {
+        const acc = db.accounts.get(post.account_id);
+        const render = db.renders.get(post.render_id);
+        const prov = getProvider(post.provider);
+        if (!acc || !prov) throw new Error("account or provider was removed");
+        if (!render?.path || !fs.existsSync(render.path)) {
+          throw new Error("rendered file no longer exists");
+        }
+        const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+        const targets =
+          post.channels && post.channels.length > 0
+            ? post.channels
+            : acc.channels?.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
+        const res = await prov.publish(
+          render.path,
+          post.title,
+          post.description,
+          creds,
+          post.network,
+          publicRenderUrl(post.render_id),
+          targets
+        );
+        post.status = "published";
+        post.result = JSON.stringify(res);
+        post.error = null;
+      } catch (err) {
+        log.error("scheduler", `post ${post.id} failed`, err);
+        post.status = "failed";
+        post.error = err instanceof Error ? err.message.slice(0, 500) : "publish failed";
+      }
+      db.posts.update(post);
+    }
+  }
 }
 
 export function stopScheduler(): void {
@@ -3724,13 +3729,13 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
         job.status = "failed";
         job.error = v.warning;
         job.updated_at = now();
-        appendLog(v, job, "error", "Could not resume re-transcription: source video file missing", "error", true);
+        appendLog(v, job, "error", "Could not resume re-transcription: source video file missing", "error");
         continue;
       }
       const job = ensureAnalyzeJob(v, "resuming transcription after server restart");
       v.status = "transcribing";
       v.resume_stage = "transcribing";
-      appendLog(v, job, "transcribe", "Server restarted — resuming re-transcription from checkpoint", "info", true);
+      appendLog(v, job, "transcribe", "Server restarted — resuming re-transcription from checkpoint", "info");
       const lang = v.transcribe_language || undefined;
       enqueueVideoTask(v.id, job.id, (sig) => processTranscribeJob(v.id, job.id, lang, sig));
       resumedVideos++;
@@ -3753,8 +3758,7 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
           job,
           "select",
           "Server restarted — resuming from clip selection stage (media & transcript preserved)",
-          "info",
-          true
+          "info"
         );
         enqueueVideoTask(v.id, job.id, (sig) =>
           v.source_url
@@ -3771,8 +3775,7 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
           job,
           "transcribe",
           "Server restarted — resuming from transcription stage (media already on disk)",
-          "info",
-          true
+          "info"
         );
         enqueueVideoTask(v.id, job.id, (sig) =>
           v.source_url
@@ -3796,8 +3799,7 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
         job,
         "download",
         "Server restarted — resuming from download stage",
-        "info",
-        true
+        "info"
       );
       enqueueVideoTask(v.id, job.id, (sig) => processAnalyzeUrlJob(v.id, job.id, sig));
       resumedVideos++;
@@ -3824,6 +3826,10 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
         oldJob.error = r.error;
         oldJob.updated_at = now();
       }
+      transaction(() => {
+        db.renders.update(r);
+        if (oldJob) db.jobs.update(oldJob);
+      });
       continue;
     }
 
@@ -3831,6 +3837,10 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
     r.status = "queued";
     r.path = null;
     r.error = null;
+    transaction(() => {
+      db.renders.update(r);
+      db.jobs.update(job);
+    });
     enqueueRenderTask(r.id, job.id);
     resumedRenders++;
   }
@@ -3838,7 +3848,6 @@ export async function resumeInterruptedJobsOnBoot(): Promise<{
   if (resumedVideos > 0 || resumedRenders > 0) {
     log.info("recovery", `boot auto-resume queued ${resumedVideos} video(s) and ${resumedRenders} render(s)`);
   }
-  saveStore();
   return { resumed_videos: resumedVideos, resumed_renders: resumedRenders };
 }
 
@@ -3880,8 +3889,7 @@ export async function shutdownGracefully(
       ]);
     }
 
-    saveStore();
-    log.info("shutdown", "store saved cleanly; ready to exit");
+    log.info("shutdown", "worker shutdown complete");
   })();
   return shutdownPromise;
 }

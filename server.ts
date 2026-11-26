@@ -40,11 +40,10 @@ import {
 import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, loadStore, newId, now, saveStore, type Clip, type Render, type Video } from "./src/store.js";
+import { db, loadStore, newId, now, transaction, type Clip, type Render, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
-services.startScheduler();
 
 const app = express();
 app.set("trust proxy", true);
@@ -298,8 +297,10 @@ app.post("/api/auth/register", (req, res) => {
   try {
     const email = String(req.body?.email || "");
     const password = String(req.body?.password || "");
-    const uid = auth.register(email, password);
-    const token = auth.makeToken(uid);
+    const { uid, token } = transaction(() => {
+      const uid = auth.register(email, password);
+      return { uid, token: auth.makeToken(uid) };
+    });
     setSessionCookie(req, res, token);
     res.json({
       id: uid,
@@ -420,14 +421,11 @@ app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: A
 });
 
 app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
-  const vs = [...db.videos.values()]
-    .filter((v) => v.user_id === req.uid)
+  const vs = db.videos.where("user_id", req.uid!)
     .sort((a, b) => b.created_at - a.created_at)
     .map((v) => {
-      const clipsCount = [...db.clips.values()].filter((c) => c.video_id === v.id).length;
-      const latestJob = [...db.jobs.values()]
-        .filter((j) => j.kind === "analyze" && j.payload.includes(v.id))
-        .sort((a, b) => b.created_at - a.created_at)[0];
+      const clipsCount = db.clips.where("video_id", v.id).length;
+      const latestJob = services.findLatestVideoJob(v.id);
       return {
         ...v,
         analysis_engine: services.resolveAnalysisEngine(v),
@@ -442,9 +440,7 @@ app.get("/api/videos", currentUser, (req: AuthedRequest, res) => {
 app.get("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
   const sort = req.query.sort === "chronological" ? "chronological" : "score";
-  const latestJob = [...db.jobs.values()]
-    .filter((j) => j.kind === "analyze" && j.payload.includes(v.id))
-    .sort((a, b) => b.created_at - a.created_at)[0];
+  const latestJob = services.findLatestVideoJob(v.id);
   res.json({
     ...v,
     analysis_engine: services.resolveAnalysisEngine(v),
@@ -511,14 +507,12 @@ app.put("/api/videos/:videoId/transcript", currentUser, (req: AuthedRequest, res
     }
     const patched = services.patchTranscriptSegments(existing, replacements);
     db.transcripts.set(v.id, patched.transcript);
-    saveStore();
     res.json(patched.transcript);
     return;
   }
   const text = String(req.body?.text || "");
   const tr = services.buildTranscriptFromPlainText(text, v.duration || 120);
   db.transcripts.set(v.id, tr);
-  saveStore();
   res.json(tr);
 });
 
@@ -564,7 +558,10 @@ app.patch("/api/clips/:clipId", currentUser, (req: AuthedRequest, res) => {
   try {
     res.json(services.updateClip(c, (req.body || {}) as Record<string, unknown>));
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : "error saving clip" });
+    const storageError = (err as NodeJS.ErrnoException)?.code?.startsWith("ERR_SQLITE");
+    res.status(storageError ? 500 : 400).json({
+      detail: storageError ? "Could not save the clip" : err instanceof Error ? err.message : "Invalid clip",
+    });
   }
 });
 
@@ -648,8 +645,7 @@ app.get("/api/providers", (_req, res) => {
 });
 
 app.get("/api/accounts", currentUser, (req: AuthedRequest, res) => {
-  const rows = [...db.accounts.values()]
-    .filter((a) => a.user_id === req.uid)
+  const rows = db.accounts.where("user_id", req.uid!)
     .map(({ id, provider, network, label, channels, created_at }) => ({
       id,
       provider,
@@ -703,7 +699,6 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
     channels: syncedChannels,
     created_at: now(),
   });
-  saveStore();
   res.json({ id: aid, channels: syncedChannels || [] });
 });
 
@@ -724,7 +719,7 @@ app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest
     acc.credentials = JSON.stringify(creds);
     acc.channels = synced.channels;
     acc.network = [...new Set(synced.channels.map((c) => c.identifier))].join(", ");
-    saveStore();
+    db.accounts.update(acc);
     res.json({ ok: true, channels: synced.channels });
   } catch (err) {
     res.status(400).json({
@@ -737,7 +732,6 @@ app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) =>
   const acc = db.accounts.get(String(req.params.accountId));
   if (acc && acc.user_id === req.uid) {
     db.accounts.delete(acc.id);
-    saveStore();
   }
   res.json({ ok: true });
 });
@@ -788,13 +782,11 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     error: null,
     created_at: now(),
   });
-  saveStore();
   res.json({ id: pid, scheduled_at: when });
 });
 
 app.get("/api/posts", currentUser, (req: AuthedRequest, res) => {
-  const ps = [...db.posts.values()]
-    .filter((p) => p.user_id === req.uid)
+  const ps = db.posts.where("user_id", req.uid!)
     .sort((a, b) => b.scheduled_at - a.scheduled_at);
   res.json(ps);
 });
@@ -804,10 +796,9 @@ app.delete("/api/posts/:postId", currentUser, (req: AuthedRequest, res) => {
   if (p && p.user_id === req.uid) {
     if (p.status === "scheduled" && req.query.remove !== "true") {
       p.status = "cancelled";
-      saveStore();
+      db.posts.update(p);
     } else if (p.status === "failed" || p.status === "cancelled" || req.query.remove === "true") {
       db.posts.delete(p.id);
-      saveStore();
     }
   }
   res.json({ ok: true });
@@ -914,8 +905,8 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedReq
   const users = [...db.users.values()]
     .sort((a, b) => a.id - b.id)
     .map((u) => {
-      const videos_count = [...db.videos.values()].filter((v) => v.user_id === u.id).length;
-      const accounts_count = [...db.accounts.values()].filter((a) => a.user_id === u.id).length;
+      const videos_count = db.videos.where("user_id", u.id).length;
+      const accounts_count = db.accounts.where("user_id", u.id).length;
       return {
         id: u.id,
         email: u.email,
@@ -1022,7 +1013,7 @@ app.patch("/api/admin/users/:userId/role", currentUser, requireAdmin, (req: Auth
     }
   }
   u.role = role;
-  saveStore();
+  db.users.update(u);
   res.json({ id: u.id, email: u.email, role: u.role });
 });
 
@@ -1050,31 +1041,32 @@ app.delete("/api/admin/users/:userId", currentUser, requireAdmin, (req: AuthedRe
     }
   }
 
-  for (const v of [...db.videos.values()]) {
-    if (v.user_id === targetUid) services.deleteVideoProject(v.id);
-  }
-  for (const [aid, a] of db.accounts.entries()) {
-    if (a.user_id === targetUid) db.accounts.delete(aid);
-  }
-  for (const [pid, p] of db.posts.entries()) {
-    if (p.user_id === targetUid) db.posts.delete(pid);
-  }
-  for (const [tid, t] of db.mcpTokens.entries()) {
-    if (t.user_id === targetUid) db.mcpTokens.delete(tid);
-  }
-  for (const [sid, s] of db.mcpSessions.entries()) {
-    if (s.user_id === targetUid) db.mcpSessions.delete(sid);
-  }
-  for (const [rid, r] of db.oauthRefreshTokens.entries()) {
-    if (r.user_id === targetUid) db.oauthRefreshTokens.delete(rid);
-  }
-  for (const [sh, s] of db.sessions.entries()) {
-    if (s.user_id === targetUid) db.sessions.delete(sh);
-  }
-  deleteUserAiConfig(targetUid);
-  deleteUserCookies(targetUid);
-  db.users.delete(targetUid);
-  saveStore();
+  transaction(() => {
+    for (const v of [...db.videos.values()]) {
+      if (v.user_id === targetUid) services.deleteVideoProject(v.id);
+    }
+    for (const [aid, a] of db.accounts.entries()) {
+      if (a.user_id === targetUid) db.accounts.delete(aid);
+    }
+    for (const [pid, p] of db.posts.entries()) {
+      if (p.user_id === targetUid) db.posts.delete(pid);
+    }
+    for (const [tid, t] of db.mcpTokens.entries()) {
+      if (t.user_id === targetUid) db.mcpTokens.delete(tid);
+    }
+    for (const [sid, s] of db.mcpSessions.entries()) {
+      if (s.user_id === targetUid) db.mcpSessions.delete(sid);
+    }
+    for (const [rid, r] of db.oauthRefreshTokens.entries()) {
+      if (r.user_id === targetUid) db.oauthRefreshTokens.delete(rid);
+    }
+    for (const [sh, s] of db.sessions.entries()) {
+      if (s.user_id === targetUid) db.sessions.delete(sh);
+    }
+    deleteUserAiConfig(targetUid);
+    deleteUserCookies(targetUid);
+    db.users.delete(targetUid);
+  });
   res.json({ ok: true });
 });
 
@@ -1152,9 +1144,11 @@ app.use((err: Error & { status?: number }, req: Request, res: Response, _next: N
   res.status(status).json({ detail: err.message || "internal error" });
 });
 
+await services.resumeInterruptedJobsOnBoot();
+services.startScheduler();
 const server = app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Cutso listening on http://0.0.0.0:${PORT}`);
-  void services.resumeInterruptedJobsOnBoot();
+  const address = server.address();
+  console.log(`Cutso listening on http://0.0.0.0:${typeof address === "object" && address ? address.port : PORT}`);
 });
 
 for (const sig of ["SIGTERM", "SIGINT"] as const) {

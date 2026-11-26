@@ -1,5 +1,5 @@
-# Cutso — Node (servidor) + ffmpeg + yt-dlp + faster-whisper (transcrição local em CPU)
-FROM node:22-bookworm-slim
+# Cutso — Node server + ffmpeg + yt-dlp + faster-whisper (local CPU transcription)
+FROM node:26-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -10,13 +10,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Python isolado: faster-whisper (transcrição) e yt-dlp[default] + bgutil-ytdlp-pot-provider (PO Token para YouTube).
+# Isolated Python environment for faster-whisper and yt-dlp[default] + bgutil-ytdlp-pot-provider (YouTube PO tokens).
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
  && /opt/venv/bin/pip install --no-cache-dir faster-whisper "yt-dlp[default]" bgutil-ytdlp-pot-provider
 ENV PATH="/opt/venv/bin:${PATH}"
 
-# O modelo vai dentro da imagem: a primeira transcrição não precisa baixar nada.
+# Bundle the model for offline transcription.
 ARG WHISPER_MODEL=small
 ENV CUTSO_WHISPER_MODEL=${WHISPER_MODEL} \
     CUTSO_WHISPER_DIR=/opt/whisper-models

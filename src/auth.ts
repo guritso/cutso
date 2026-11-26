@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL, SECRET_KEY, isLocalOrPrivateHost } from "./config.js";
-import { allocUserId, db, now, saveStore, type UserRole } from "./store.js";
+import { insertUser, db, now, pruneExpiredSessions, transaction, type UserRole } from "./store.js";
 
 export const COOKIE = "cutso_session";
 export const MAX_AGE = 60 * 60 * 24 * 30;
@@ -53,8 +53,7 @@ export function setRegistrationOpen(enabled: boolean): boolean {
   if (isRegistrationEnvLocked()) {
     throw new AuthError(400, "Registration is locked by CUTSO_ALLOW_REGISTRATION=0");
   }
-  db.siteSettings.allow_registration = Boolean(enabled);
-  saveStore();
+  db.settings.set(1, { ...db.siteSettings, allow_registration: Boolean(enabled) });
   return registrationOpen();
 }
 
@@ -80,35 +79,22 @@ export function register(email: string, password: string): number {
   if (!cleanEmail.includes("@") || password.length < 8) {
     throw new AuthError(400, "Invalid email or password under 8 characters");
   }
-  if (!registrationOpen()) {
-    throw new AuthError(403, "Registration is disabled on this server");
-  }
-  for (const u of db.users.values()) {
-    if (u.email === cleanEmail) {
+  const passwordHash = hashPassword(password);
+  return transaction(() => {
+    if (!registrationOpen()) {
+      throw new AuthError(403, "Registration is disabled on this server");
+    }
+    if (db.users.where("email", cleanEmail).length) {
       throw new AuthError(400, "Email is already registered");
     }
-  }
-  const role: UserRole = db.users.size === 0 ? "admin" : "user";
-  const id = allocUserId();
-  db.users.set(id, {
-    id,
-    email: cleanEmail,
-    password_hash: hashPassword(password),
-    role,
-    created_at: now(),
+    return insertUser(cleanEmail, passwordHash);
   });
-  saveStore();
-  return id;
 }
 
 export function login(email: string, password: string): number | null {
   const cleanEmail = email.trim().toLowerCase();
-  for (const u of db.users.values()) {
-    if (u.email === cleanEmail && verifyPassword(password, u.password_hash)) {
-      return u.id;
-    }
-  }
-  return null;
+  const user = db.users.where("email", cleanEmail)[0];
+  return user && verifyPassword(password, user.password_hash) ? user.id : null;
 }
 
 function signPayload(payload: object, salt: string): string {
@@ -155,27 +141,17 @@ function hashSessionToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
-function pruneExpiredSessionState(ts: number): void {
-  for (const [k, s] of db.sessions.entries()) {
-    if (s.expires_at <= ts) db.sessions.delete(k);
-  }
-  for (const [h, exp] of db.revokedTokens.entries()) {
-    if (exp <= ts) db.revokedTokens.delete(h);
-  }
-}
-
 export function makeToken(userId: number): string {
   const token = `cs_${crypto.randomBytes(32).toString("base64url")}`;
   const token_hash = hashSessionToken(token);
   const ts = now();
-  pruneExpiredSessionState(ts);
+  pruneExpiredSessions(ts);
   db.sessions.set(token_hash, {
     token_hash,
     user_id: userId,
     expires_at: ts + MAX_AGE,
     created_at: ts,
   });
-  saveStore();
   return token;
 }
 
@@ -187,7 +163,6 @@ export function readToken(token: string | undefined): number | null {
     if (!rec) return null;
     if (rec.expires_at <= ts) {
       db.sessions.delete(rec.token_hash);
-      saveStore();
       return null;
     }
     return db.users.has(rec.user_id) ? rec.user_id : null;
@@ -209,12 +184,10 @@ export function readToken(token: string | undefined): number | null {
 export function revokeToken(token: string | undefined): void {
   if (!token) return;
   const ts = now();
-  pruneExpiredSessionState(ts);
+  pruneExpiredSessions(ts);
   if (token.startsWith("cs_")) {
     const key = hashSessionToken(token);
-    if (db.sessions.delete(key)) {
-      saveStore();
-    }
+    db.sessions.delete(key);
     return;
   }
   const parsed = verifySignedPayload<{ u: number }>(
@@ -224,7 +197,6 @@ export function revokeToken(token: string | undefined): void {
   );
   if (parsed && typeof parsed.u === "number") {
     db.revokedTokens.set(hashSessionToken(token), ts + MAX_AGE);
-    saveStore();
   }
 }
 
