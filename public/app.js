@@ -362,35 +362,21 @@ function renderShell(activeRoute, topTitle, backHref = null) {
       ${navLink("#/posts", ICONS.calendar, I18N.ui("schedule"), "posts")}
       ${navLink("#/accounts", ICONS.users, I18N.ui("accounts"), "accounts")}
     </div>
-    <div class="nav-section">
+    ${isAdmin() ? `<div class="nav-section">
       <div class="nav-label">${I18N.ui("system")}</div>
-      ${navLink("#/settings", ICONS.settings, I18N.ui("settings"), "settings")}
-      ${isAdmin() ? navLink("#/admin", ICONS.shield, I18N.ui("administration"), "admin") : ""}
-    </div>
+      ${navLink("#/admin", ICONS.shield, I18N.ui("administration"), "admin")}
+    </div>` : ""}
     <div class="sidebar-foot">
       <div class="user-row">
-        <span class="user-email" title="${esc(ME.email)}">${esc(ME.email)}</span>
-        <button class="btn ghost sm" id="out">${I18N.ui("sign_out")}</button>
+        <div class="sidebar-account">
+          <div class="user-email" data-no-i18n title="${esc(ME.email)}">${esc(ME.email)}</div>
+          ${isAdmin() ? `<span class="sidebar-role">${I18N.ui("admin")}</span>` : ""}
+        </div>
+        <a class="nav-item sidebar-settings${activeRoute === "settings" ? " active" : ""}" href="#/settings"
+          aria-label="${I18N.ui("settings")}" title="${I18N.ui("settings")}"${activeRoute === "settings" ? ' aria-current="page"' : ""}>${ICONS.settings}</a>
       </div>
     </div>
   `;
-
-  $("#out", sidebar).onclick = async () => {
-    const outBtn = $("#out", sidebar);
-    if (outBtn) outBtn.disabled = true;
-    clearTimeout(poll);
-    clearTimeout(maintPoll);
-    try {
-      await api("/auth/logout", { method: "POST" });
-    } catch {}
-    ME = null;
-    SYS_STATUS = null;
-    PENDING_DRAFT = null;
-    setToken("");
-    renderMaintBanner();
-    if (location.hash === "#/login") route();
-    else location.hash = "#/login";
-  };
 
   sidebar.querySelectorAll("a").forEach((a) => {
     a.onclick = () => sidebar.classList.remove("open");
@@ -403,8 +389,6 @@ function renderShell(activeRoute, topTitle, backHref = null) {
       <span>${esc(topTitle)}</span>
     </div>
     <div class="topbar-actions">
-      <a class="btn ghost sm" href="#/settings">${I18N.ui("mcp_cookies")}</a>
-      <a class="btn ghost sm" href="#/exports">${I18N.ui("exports")}</a>
     </div>
   `;
   $("#menuBtn", topbar).onclick = () => sidebar.classList.toggle("open");
@@ -547,34 +531,33 @@ async function viewHome() {
   let lastFailedUrl = "";
 
   app.innerHTML = `
-    <div class="hero-drop">
+    <section class="hero-drop" aria-labelledby="homeImportHeading">
+      <h2 id="homeImportHeading">${I18N.ui("home_turn_video_into_clips")}</h2>
       <div class="hero-input-bar">
-        <span style="color:var(--mut);display:inline-flex">${ICONS.link}</span>
-        <input id="url" type="url" autocomplete="off" placeholder="${I18N.ui("paste_a_video_stream_or_mp4_link_here")}">
-        <label class="btn ghost sm" style="margin:0;cursor:pointer">
+        <input id="url" type="url" autocomplete="off" aria-label="${I18N.ui("home_video_link")}" aria-describedby="urlErr" placeholder="${I18N.ui("paste_a_video_stream_or_mp4_link_here")}">
+        <label class="hero-upload" title="${I18N.ui("upload_file")}">
           ${ICONS.upload}
-          <span>${I18N.ui("upload_file")}</span>
-          <input id="file" type="file" accept="video/*" hidden>
+          <input id="file" type="file" accept="video/*" aria-label="${I18N.ui("upload_file")}">
         </label>
       </div>
-      <div id="urlErr" class="err" style="display:none;margin-top:8px;text-align:left"></div>
-      <button class="hero-cta" id="goConfig">${I18N.ui("generate_clips_now")}</button>
-      <div class="hero-note">${I18N.ui("clip_only_your_own_or_authorized_content_generate_on_the")}</div>
-    </div>
+      <div id="urlErr" class="err" role="alert" hidden></div>
+      <button type="button" class="hero-cta" id="goConfig">${I18N.ui("generate_clips_now")}</button>
+      <p class="hero-note">${I18N.ui("clip_only_your_own_or_authorized_content_generate_on_the")}</p>
+    </section>
 
-    <div class="section-bar">
+    <div class="section-bar home-project-toolbar">
       <div class="row">
         <h2 class="section-title">${I18N.ui("your_clips")}</h2>
         <div class="filter-tabs" id="statusTabs">
-          <button type="button" class="tab-btn active" data-st="all">${I18N.ui("all")}</button>
-          <button type="button" class="tab-btn" data-st="ready">${I18N.ui("project_filter_ready")}</button>
-          <button type="button" class="tab-btn" data-st="draft">${I18N.ui("mcp_drafts")}</button>
-          <button type="button" class="tab-btn" data-st="failed">${I18N.ui("errors")}</button>
+          <button type="button" class="tab-btn active" data-st="all" aria-pressed="true">${I18N.ui("all")}</button>
+          <button type="button" class="tab-btn" data-st="ready" aria-pressed="false">${I18N.ui("project_filter_ready")}</button>
+          <button type="button" class="tab-btn" data-st="draft" aria-pressed="false">${I18N.ui("mcp_drafts")}</button>
+          <button type="button" class="tab-btn" data-st="failed" aria-pressed="false">${I18N.ui("errors")}</button>
         </div>
       </div>
       <div class="toolbar-group">
-        <input class="search-input" id="search" type="search" autocomplete="off" placeholder="${I18N.ui("search_videos")}">
-        <select class="field" id="sort" style="width:auto;padding:7px 10px">
+        <input class="search-input" id="search" type="search" autocomplete="off" aria-label="${I18N.ui("search_videos")}" placeholder="${I18N.ui("search_videos")}">
+        <select class="field" id="sort" aria-label="${I18N.ui("home_sort_videos")}">
           <option value="recent">${I18N.ui("most_recent")}</option>
           <option value="clips">${I18N.ui("most_clips")}</option>
           <option value="duration">${I18N.ui("longest")}</option>
@@ -588,13 +571,9 @@ async function viewHome() {
   function setUrlError(msg) {
     const errEl = $("#urlErr");
     if (!errEl) return;
-    if (msg) {
-      errEl.textContent = I18N.message(msg);
-      errEl.style.display = "block";
-    } else {
-      errEl.textContent = "";
-      errEl.style.display = "none";
-    }
+    errEl.textContent = msg ? I18N.message(msg) : "";
+    errEl.hidden = !msg;
+    $("#url").setAttribute("aria-invalid", String(Boolean(msg)));
   }
 
   function isValidVideoUrl(raw) {
@@ -797,6 +776,8 @@ async function viewHome() {
           ? ` data-proxy="${esc(proxyThumb)}"`
           : "";
         const isQueued = v.status === "queued";
+        const active = !["ready", "failed", "draft"].includes(v.status);
+        const progress = Math.max(0, Math.min(100, Number(v.progress) || 0));
         const statusCls = v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : isQueued ? "queue" : "warn";
         const statusLabel =
           v.status === "ready"
@@ -817,21 +798,17 @@ async function viewHome() {
                   : `<div class="thumb-fallback">${ICONS.film}<span>${esc(v.author || I18N.ui("video"))}</span></div>`
               }
               ${v.duration ? `<span class="thumb-duration">${fmt(v.duration)}</span>` : ""}
+              ${active ? `
+                <span class="thumb-status status-text ${statusCls}">${esc(statusLabel)}</span>
+                <div class="bar thumb-progress${isQueued ? " queued" : ""}"><i style="width:${isQueued ? 100 : progress}%"></i></div>` : ""}
             </div>
             <div class="project-body">
-              <div class="project-title">${esc(v.title || v.source_url || I18N.ui("untitled"))}</div>
+              <h3 class="project-title">${esc(v.title || v.source_url || I18N.ui("untitled"))}</h3>
               <div class="meta-line">
-                <span class="status-text ${statusCls}">${esc(statusLabel)}</span>
-                ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
-                ${v.author ? `<span aria-hidden="true">·</span><span>${esc(v.author)}</span>` : ""}
+                ${!active ? `<span class="status-text ${statusCls}">${esc(statusLabel)}</span>` : ""}
+                ${v.resolution ? `${!active ? '<span aria-hidden="true">·</span>' : ""}<span class="num">${esc(v.resolution)}</span>` : ""}
+                ${v.author ? `${!active || v.resolution ? '<span aria-hidden="true">·</span>' : ""}<span data-no-i18n>${esc(v.author)}</span>` : ""}
               </div>
-              ${
-                ["ready", "failed", "draft"].includes(v.status)
-                  ? ""
-                  : isQueued
-                    ? `<div class="bar queued"><i style="width:100%"></i></div>`
-                    : `<div class="bar"><i style="width:${v.progress || 10}%"></i></div>`
-              }
               ${v.error ? `<div class="err">${esc(I18N.message(v.error))}</div>` : ""}
             </div>
           </a>
@@ -843,8 +820,10 @@ async function viewHome() {
   $("#statusTabs").querySelectorAll("[data-st]").forEach((b) => {
     b.onclick = () => {
       statusFilter = b.dataset.st;
-      $("#statusTabs").querySelectorAll("[data-st]").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
+      $("#statusTabs").querySelectorAll("[data-st]").forEach((x) => {
+        x.classList.toggle("active", x === b);
+        x.setAttribute("aria-pressed", String(x === b));
+      });
       renderList();
     };
   });
@@ -1800,20 +1779,20 @@ async function viewVideo(id) {
       </div>
     </dialog>
 
-    <div class="section-bar${viewMode === "grid" ? " clips-grid-toolbar" : ""}">
+    <div class="section-bar clip-toolbar">
       <h2 class="section-title">${I18N.ui("suggested_clips_count", { count: v.clips.length })}</h2>
       ${
         v.clips.length
-          ? `<div class="row" style="gap:8px;flex-wrap:wrap">
-               <div class="seg-tabs" role="tablist" aria-label="${I18N.ui("clips_display_mode")}">
-                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" id="clipViewGrid">${I18N.ui("previews_grid")}</button>
-                 <button type="button" class="seg-tab ${viewMode === "full" ? "active" : ""}" id="clipViewFull">${I18N.ui("full_editor")}</button>
+          ? `<div class="row suggested-clips-controls">
+               <div class="seg-tabs" role="group" aria-label="${I18N.ui("clips_display_mode")}">
+                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" aria-pressed="${viewMode === "grid"}" id="clipViewGrid">${I18N.ui("previews_grid")}</button>
+                 <button type="button" class="seg-tab ${viewMode === "full" ? "active" : ""}" aria-pressed="${viewMode === "full"}" id="clipViewFull">${I18N.ui("full_editor")}</button>
                </div>
-               ${v.clips.length > 1 ? `<select class="field" id="clipSort" style="width:auto;padding:5px 10px;font-size:12.5px">
+               ${v.clips.length > 1 ? `<select class="field" id="clipSort">
                  <option value="score" ${sortMode === "score" ? "selected" : ""}>${I18N.ui("order_top_score")}</option>
                  <option value="chronological" ${sortMode === "chronological" ? "selected" : ""}>${I18N.ui("order_chronological")}</option>
                </select>` : ""}
-               <button class="btn ghost sm" id="renderAll">${I18N.ui("render_all")}</button>
+               <button type="button" class="btn sm" id="renderAll">${I18N.ui("render_all")}</button>
              </div>`
           : ""
       }
@@ -2464,6 +2443,44 @@ function wireCutsoPlayers(root = document) {
   });
 }
 
+function renderGridStage(r) {
+  if (!r) {
+    return `
+      <div class="clip-grid-stage empty">
+        <div style="font-weight:600;color:var(--fg);font-size:13px">${I18N.ui("vertical_preview")}</div>
+        <div class="mut" style="font-size:12px">${I18N.ui("processing_status_and_video_will_appear_here")}</div>
+      </div>`;
+  }
+  if (r.status === "completed") {
+    return `
+      <div class="clip-grid-stage">
+        ${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
+      </div>`;
+  }
+  if (r.status === "failed") {
+    return `
+      <div class="clip-grid-stage failed">
+        <span class="status-text bad">${esc(statusText(r.status))}</span>
+        ${r.error ? `<div class="err" style="margin:0">${esc(I18N.message(r.error))}</div>` : ""}
+      </div>`;
+  }
+  if (r.status === "queued") {
+    return `
+      <div class="clip-grid-stage queued">
+        <span class="status-text queue">${esc(queueStatusText({ ...r, queue_stage: "render" }))}</span>
+        <div class="bar queued" style="width:100%;max-width:180px"><i style="width:100%"></i></div>
+        <div class="mut" style="font-size:12px">${I18N.ui("waiting_for_a_free_slot_in_the_render_queue")}</div>
+      </div>`;
+  }
+  const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
+  return `
+    <div class="clip-grid-stage active">
+      <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
+      <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
+      <div class="mut" style="font-size:12px">${I18N.ui("generating_9_16_preview")}</div>
+    </div>`;
+}
+
 function clipCard(c, v, viewMode = "full", isModal = false) {
   const d = c.end - c.start;
   if (viewMode === "grid" && !isModal) {
@@ -2471,9 +2488,7 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
       <article class="clip-grid-card" id="c${c.id}">
         <div class="clip-grid-media">
           <div class="render-preview-box" data-r>
-            <div class="clip-grid-stage empty">
-              <strong>${I18N.ui("vertical_preview")}</strong>
-            </div>
+            ${renderGridStage(null)}
           </div>
           <span class="score-box sm clip-grid-score">${c.score ?? "-"}</span>
           <span class="clip-warn-slot clip-grid-warning" data-grid-warn hidden></span>
@@ -3027,43 +3042,6 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       </div>`;
   }
 
-  function renderGridStage(r) {
-    if (!r) {
-      return `
-        <div class="clip-grid-stage empty">
-          <div style="font-weight:600;color:var(--fg);font-size:13px">${I18N.ui("vertical_preview")}</div>
-          <div class="mut" style="font-size:12px">${I18N.ui("processing_status_and_video_will_appear_here")}</div>
-        </div>`;
-    }
-    if (r.status === "completed") {
-      return `
-        <div class="clip-grid-stage">
-          ${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
-        </div>`;
-    }
-    if (r.status === "failed") {
-      return `
-        <div class="clip-grid-stage failed">
-          <span class="status-text bad">${esc(statusText(r.status))}</span>
-          ${r.error ? `<div class="err" style="margin:0">${esc(I18N.message(r.error))}</div>` : ""}
-        </div>`;
-    }
-    if (r.status === "queued") {
-      return `
-        <div class="clip-grid-stage queued">
-          <span class="status-text queue">${esc(queueStatusText({ ...r, queue_stage: "render" }))}</span>
-          <div class="bar queued" style="width:100%;max-width:180px"><i style="width:100%"></i></div>
-          <div class="mut" style="font-size:12px">${I18N.ui("waiting_for_a_free_slot_in_the_render_queue")}</div>
-        </div>`;
-    }
-    const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
-    return `
-      <div class="clip-grid-stage active">
-        <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
-        <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
-        <div class="mut" style="font-size:12px">${I18N.ui("generating_9_16_preview")}</div>
-      </div>`;
-  }
 
   function renderHistoryList(older) {
     return `
@@ -3428,48 +3406,33 @@ async function viewExports() {
   }
 
   app.innerHTML = `
-    <div class="section-bar">
+    <div class="section-bar clip-toolbar">
       <h2 class="section-title">${I18N.ui("rendered_videos_count", { count: rs.length })}</h2>
     </div>
-    <div class="exports-grid">
-      ${rs
-        .map(
-          (r) => `
-        <div class="card render-preview-box">
-          <div>
-            <div class="project-title">${esc(r.clip_title || I18N.ui("clip"))}</div>
-            <div class="meta-line" style="margin-top:4px">
-              <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : r.status === "queued" ? "queue" : "warn"}">${
-                esc(r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : r.status === "processing" ? `${statusText(r.status)} (${Math.max(8, Math.min(99, Number(r.progress ?? 35)))}%)` : statusText(r.status))
-              }</span>
-              ${r.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(r.duration)}</span>` : ""}
-              ${r.size ? `<span aria-hidden="true">·</span><span class="num">${(r.size / 1e6).toFixed(1)} MB</span>` : ""}
+    <div class="clips-grid">
+      ${rs.map((r) => {
+        const completed = r.status === "completed";
+        const title = r.clip_title || I18N.ui("clip");
+        const size = r.size > 0
+          ? `${new Intl.NumberFormat(I18N.locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(r.size / 1e6)} MB`
+          : "";
+        return `
+          <article class="clip-grid-card">
+            <div class="clip-grid-media">
+              <div class="render-preview-box">${renderGridStage(r)}</div>
+              ${r.duration ? `<span class="clip-grid-duration num">${fmt(r.duration)}</span>` : ""}
             </div>
-          </div>
-          ${
-            r.status === "completed"
-              ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
-                 <div class="row">
-                   <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download")}</a>
-                   <a class="btn ghost sm" href="#/v/${r.video_id}">${I18N.ui("open")}</a>
-                   <button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>
-                 </div>`
-              : `${
-                  r.error
-                    ? `<div class="err">${esc(I18N.message(r.error))}</div>`
-                    : r.status === "queued"
-                      ? `<div class="bar queued"><i style="width:100%"></i></div>
-                         <div class="mut" style="font-size:12px">${I18N.ui("waiting_for_a_free_slot_in_the_render_queue")}</div>`
-                      : `<div class="bar"><i style="width:${Math.max(8, Math.min(99, Number(r.progress ?? 35)))}%"></i></div>`
-                }
-                 <div class="row">
-                   <a class="btn ghost sm grow" href="#/v/${r.video_id}">${I18N.ui("open")}</a>
-                   <button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>
-                 </div>`
-          }
-        </div>`
-        )
-        .join("")}
+            <h3 class="clip-grid-title" data-no-i18n title="${esc(title)}">${esc(title)}</h3>
+            ${completed ? `<div class="clip-grid-meta">
+              <span class="status-text ok">${esc(statusText(r.status))}</span>${size ? ` · <span class="num">${size}</span>` : ""}
+            </div>` : ""}
+            <div class="clip-grid-actions">
+              ${completed ? `<a class="btn sm clip-grid-primary" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download")}</a>` : ""}
+              <a class="btn ghost sm" href="#/v/${r.video_id}">${I18N.ui("open")}</a>
+              <button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>
+            </div>
+          </article>`;
+      }).join("")}
     </div>
   `;
 
@@ -4376,9 +4339,7 @@ async function viewPosts() {
 
 // ---------- configurações (compacta: Cookies + IA + MCP + Motores) ----------
 let COOKIE_EDITOR_OPEN = false;
-let AI_EDITOR_OPEN = false;
 let ADMIN_COOKIE_EDITOR_OPEN = false;
-let ADMIN_AI_EDITOR_OPEN = false;
 
 function renderMaintCardHtml(st) {
   const s = st || {
@@ -4409,9 +4370,7 @@ function renderMaintCardHtml(st) {
 
   const btnHtml = s.env_locked
     ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_cutso_maintenance_1")}</button>`
-    : s.maintenance_mode
-      ? `<button class="btn ghost sm" type="button" id="toggleMaintBtn">${I18N.ui("disable_maintenance_mode")}</button>`
-      : `<button class="btn sm" type="button" id="toggleMaintBtn">${I18N.ui("enable_maintenance_mode")}</button>`;
+    : `<button class="admin-switch" type="button" id="toggleMaintBtn" role="switch" aria-checked="${Boolean(s.maintenance_mode)}" aria-label="${I18N.ui("server_updates_maintenance")}" ${s.shutting_down ? "disabled" : ""}></button>`;
 
   return `
     <div class="cookie-row">
@@ -4495,7 +4454,6 @@ async function viewSettings(freshToken = null) {
           : cookies.source === "env"
             ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("server_cookies")}</strong> · <span class="mono">.env</span>`
             : `<span class="status-text ok">${I18N.ui("active")}</span> · ${I18N.ui("youtube_cookie_summary", { count: cookies.cookie_count, domains: (cookies.domains || []).join(", ") })}${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`;
-  const showAiBox = !ai.configured || AI_EDITOR_OPEN;
   const aiProviders = Array.isArray(ai.providers) ? ai.providers : [];
   const activeProv = aiProviders.find((p) => p.id === ai.provider) || aiProviders[0] || {
     id: "gemini",
@@ -4511,205 +4469,229 @@ async function viewSettings(freshToken = null) {
       : `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${esc(ai.provider_name)}</strong>${ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""}${ai.api_key_hint ? ` · <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
 
   app.innerHTML = `
-    <div class="settings-compact">
-      <div class="compact-card">
-        <div class="cookie-row">
-          <div>
-            <div style="font-weight:700;font-size:15px">${I18N.ui("youtube_access")}</div>
-            <div class="mut" style="margin-top:2px">${ytSummaryHtml}</div>
+    <div class="settings-columns">
+      <div class="settings-column">
+        <div class="compact-card">
+          <div class="cookie-row">
+            <div>
+              <div style="font-weight:700;font-size:15px">${I18N.ui("youtube_access")}</div>
+              <div class="mut" style="margin-top:2px">${ytSummaryHtml}</div>
+            </div>
+            <div class="row" style="gap:8px">
+              ${
+                cookies.configured && !COOKIE_EDITOR_OPEN
+                  ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">${cookies.source === "pot" || cookies.source === "server" || cookies.source === "env" ? I18N.ui("use_my_cookies_fallback") : I18N.ui("change")}</button>`
+                  : ""
+              }
+              ${
+                cookies.user_configured
+                  ? `<button class="btn danger sm" type="button" id="delCookies">${I18N.ui("remove")}</button>`
+                  : ""
+              }
+            </div>
           </div>
-          <div class="row" style="gap:8px">
-            ${
-              cookies.configured && !COOKIE_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">${cookies.source === "pot" || cookies.source === "server" || cookies.source === "env" ? I18N.ui("use_my_cookies_fallback") : I18N.ui("change")}</button>`
-                : ""
-            }
-            ${
-              cookies.user_configured
-                ? `<button class="btn danger sm" type="button" id="delCookies">${I18N.ui("remove")}</button>`
-                : ""
-            }
-          </div>
-        </div>
-        ${
-          showCookieBox
-            ? `<div style="margin-top:12px">
-                 ${
-                   cookies.pot_active
-                     ? `<div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("the_server_already_generates_po_tokens_automatically_only_add_your")}</div>`
-                     : ""
-                 }
-                 <textarea class="field mono" id="cookieText" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
-                 <div class="row" style="margin-top:8px">
-                   <button class="btn sm" type="button" id="saveCookies">${I18N.ui("save_cookies")}</button>
-                   <label class="btn ghost sm" style="margin:0;cursor:pointer">
-                     ${I18N.ui("upload_txt")}
-                     <input type="file" id="cookieFile" accept=".txt" hidden>
-                   </label>
-                   ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">${I18N.ui("cancel")}</button>` : ""}
-                 </div>
-               </div>`
-            : ""
-        }
-      </div>
-
-      <div class="compact-card">
-        <div class="cookie-row">
-          <div>
-            <div style="font-weight:700;font-size:15px">${I18N.ui("ai_for_clip_selection")}</div>
-            <div class="mut" style="margin-top:2px">${aiSummaryHtml}</div>
-          </div>
-          <div class="row" style="gap:8px">
-            ${
-              ai.configured && !AI_EDITOR_OPEN
-                ? `${ai.source !== "server" ? `<button class="btn ghost sm" type="button" id="testAiQuick">${I18N.ui("test")}</button>` : ""}
-                   <button class="btn ghost sm" type="button" id="editAiBtn">${ai.source === "server" ? I18N.ui("use_my_key") : I18N.ui("change")}</button>`
-                : ""
-            }
-            ${
-              ai.configured && ai.source === "web"
-                ? `<button class="btn danger sm" type="button" id="delAiBtn">${I18N.ui("remove")}</button>`
-                : ""
-            }
-          </div>
-        </div>
-        ${
-          showAiBox
-            ? `<div style="margin-top:12px">
-                 <div class="settings-split" style="margin-top:0">
-                   <div>
-                     <label class="field-label" style="margin-top:0">${I18N.ui("provider")}</label>
-                     <select class="field" id="aiProvider">
-                       ${aiProviders
-                         .map(
-                           (p) => `<option value="${esc(p.id)}" ${p.id === activeProv.id ? "selected" : ""}>${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</option>`
-                         )
-                         .join("")}
-                     </select>
+          ${
+            showCookieBox
+              ? `<div style="margin-top:12px">
+                   ${
+                     cookies.pot_active
+                       ? `<div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("the_server_already_generates_po_tokens_automatically_only_add_your")}</div>`
+                       : ""
+                   }
+                   <textarea class="field mono" id="cookieText" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
+                   <div class="row" style="margin-top:8px">
+                     <button class="btn sm" type="button" id="saveCookies">${I18N.ui("save_cookies")}</button>
+                     <label class="btn ghost sm" style="margin:0;cursor:pointer">
+                       ${I18N.ui("upload_txt")}
+                       <input type="file" id="cookieFile" accept=".txt" hidden>
+                     </label>
+                     ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">${I18N.ui("cancel")}</button>` : ""}
                    </div>
-                   <div>
-                     <label class="field-label" style="margin-top:0">${I18N.ui("model")}</label>
-                     <input class="field mono" id="aiModel" list="aiModelList" value="${esc(ai.model || activeProv.default_model)}" placeholder="${esc(activeProv.default_model)}">
-                     <datalist id="aiModelList">
-                       ${(activeProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
-                     </datalist>
+                 </div>`
+              : ""
+          }
+        </div>
+
+        <div class="compact-card">
+          <div class="cookie-row">
+            <div>
+              <div style="font-weight:700;font-size:15px">${I18N.ui("ai_for_clip_selection")}</div>
+              <div class="mut" style="margin-top:2px">${aiSummaryHtml}</div>
+            </div>
+            <div class="row" style="gap:8px">
+              ${ai.configured && ai.source !== "server" ? `<button class="btn ghost sm" type="button" id="testAiQuick">${I18N.ui("test")}</button>` : ""}
+              <button class="btn ghost sm" type="button" id="editAiBtn">${ai.source === "web" ? I18N.ui("change") : I18N.ui("use_my_key")}</button>
+              ${
+                ai.configured && ai.source === "web"
+                  ? `<button class="btn danger sm" type="button" id="delAiBtn">${I18N.ui("remove")}</button>`
+                  : ""
+              }
+            </div>
+          </div>
+
+        </div>
+        <section class="compact-card">
+          <div class="cookie-row">
+            <div>
+              <h2 style="margin:0;font-size:15px">${I18N.ui("account")}</h2>
+              <div class="mut" data-no-i18n style="overflow-wrap:anywhere">${esc(ME.email)}</div>
+            </div>
+            <button type="button" class="btn ghost sm" id="out">${I18N.ui("sign_out")}</button>
+          </div>
+        </section>
+      </div>
+      <div class="settings-column">
+        <div class="compact-card">
+          <div class="section-bar" style="margin-bottom:10px">
+            <div>
+              <h2 style="margin:0;font-size:15px">${I18N.ui("mcp_server_model_context_protocol")}</h2>
+              <div class="mut" style="font-size:12px">${I18N.ui("use_the_url_below_with_oauth_auto_detect_in_claude")}</div>
+            </div>
+            <button class="btn ghost sm" id="refreshMcp">${I18N.ui("refresh")}</button>
+          </div>
+
+          <div class="settings-mcp-stack">
+            <div>
+              <label class="field-label" for="settingsMcpUrl">${I18N.ui("mcp_endpoint_oauth_2_1")}</label>
+              <div class="row settings-mcp-input">
+                <input class="field mono" id="settingsMcpUrl" readonly value="${esc(mcpUrl)}">
+                <button class="btn ghost sm" id="copyUrl">${I18N.ui("copy_url")}</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label" for="tokLabel">${I18N.ui("generate_bearer_token")}</label>
+              <div class="row settings-mcp-input">
+                <input class="field" id="tokLabel" placeholder="${I18N.ui("e_g_claude_desktop_cursor")}">
+                <button class="btn sm" id="newTok">${I18N.ui("generate")}</button>
+              </div>
+            </div>
+          </div>
+
+          ${
+            freshToken
+              ? `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft)">
+                   <div style="font-weight:600;margin-bottom:6px;font-size:13px">${I18N.ui("mcp_token_created_copy", { label: freshToken.label })}</div>
+                   <div class="row settings-mcp-input">
+                     <input class="field mono" readonly value="${esc(freshToken.token)}">
+                     <button class="btn sm" id="copyNewTok">${I18N.ui("copy_token")}</button>
                    </div>
-                 </div>
-                 <div id="aiBaseWrap" style="margin-top:10px;${activeProv.needs_base_url ? "" : "display:none"}">
-                   <label class="field-label" style="margin-top:0">${I18N.ui("api_base_url_openai_compatible")}</label>
-                   <input class="field mono" id="aiBaseUrl" value="${esc(ai.base_url || "")}" placeholder="${esc(activeProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
-                 </div>
-                 <div style="margin-top:10px">
-                   <label class="field-label" style="margin-top:0">${I18N.ui("api_key")}</label>
-                   <input class="field mono secret-input" id="aiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${ai.source === "web" ? I18N.ui("leave_blank_to_keep_the_current_key") : I18N.ui("paste_your_api_key_here")}">
-                 </div>
-                 <div class="row" style="margin-top:10px">
-                   <button class="btn sm" type="button" id="saveAiBtn">${I18N.ui("save_ai")}</button>
-                   <button class="btn ghost sm" type="button" id="testAiBtn">${I18N.ui("test")}</button>
-                   ${ai.configured ? `<button class="btn ghost sm" type="button" id="cancelAiBtn">${I18N.ui("cancel")}</button>` : ""}
-                 </div>
-               </div>`
-            : ""
-        }
+                 </div>`
+              : ""
+          }
+
+          <div class="settings-mcp-stack">
+            <div>
+              <h3 class="settings-mcp-subtitle">${I18N.ui("active_tokens_count", { count: mcp.tokens.length })}</h3>
+              ${
+                mcp.tokens.length
+                  ? mcp.tokens
+                      .map(
+                        (t) => `
+                    <div class="list-item" style="padding:7px 0">
+                      <div>
+                        <strong>${esc(t.label)}</strong> <span class="mono mut">${esc(t.prefix)}</span>
+                        <div class="mut" style="font-size:12px">${I18N.ui("mcp_token_last_used", { date: fmtDate(t.last_used_at) })}</div>
+                      </div>
+                      <button class="btn danger sm" data-rev="${t.id}">${I18N.ui("revoke")}</button>
+                    </div>`
+                      )
+                      .join("")
+                  : `<div class="mut" style="font-size:12.5px">${I18N.ui("no_mcp_token_created_yet")}</div>`
+              }
+            </div>
+            <div>
+              <h3 class="settings-mcp-subtitle">${I18N.ui("connected_clients_count", { count: mcp.sessions.length })}</h3>
+              ${
+                mcp.sessions.length
+                  ? mcp.sessions
+                      .map(
+                        (s) => `
+                    <div class="list-item" style="padding:7px 0">
+                      <div>
+                        <strong>${esc(s.client_name)}</strong>
+                        ${s.token_label && s.token_label !== s.client_name ? `<span class="mut" style="font-size:11.5px;margin-left:6px" data-no-i18n>${esc(s.token_label)}</span>` : ""}
+                        <div class="mut" style="font-size:12px"><code class="mono">${esc(s.last_tool || "—")}</code> · ${fmtDate(s.last_seen)}</div>
+                      </div>
+                      <button class="btn danger sm" data-disc="${s.id}">${I18N.ui("disconnect")}</button>
+                    </div>`
+                      )
+                      .join("")
+                  : `<div class="mut" style="font-size:12.5px">${I18N.ui("no_active_mcp_session_right_now")}</div>`
+              }
+            </div>
+          </div>
+
+          <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
+            <summary style="cursor:pointer;font-weight:600;font-size:13px">${I18N.ui("json_config_and_mcp_tools_24")}</summary>
+            <div style="margin-top:10px">
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <span class="mut">${I18N.ui("client_json_mcp_apps_mcp_tasks_long_poll")}</span>
+                <button class="btn ghost sm" id="copyJson">${I18N.ui("copy_json")}</button>
+              </div>
+              <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
+              <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
+                <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">skip_transcription</code>, <code class="mono">update_transcript</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">delete_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_job_status</code>, <code class="mono">wait_for_video</code>, <code class="mono">wait_for_job</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
+              </div>
+            </div>
+          </details>
+        </div>
       </div>
-
-      <div class="compact-card">
-        <div class="section-bar" style="margin-bottom:10px">
-          <div>
-            <h2 style="margin:0;font-size:15px">${I18N.ui("mcp_server_model_context_protocol")}</h2>
-            <div class="mut" style="font-size:12px">${I18N.ui("use_the_url_below_with_oauth_auto_detect_in_claude")}</div>
-          </div>
-          <button class="btn ghost sm" id="refreshMcp">${I18N.ui("refresh")}</button>
-        </div>
-
-        <div class="settings-split">
-          <div>
-            <label class="field-label" style="margin-top:0">${I18N.ui("mcp_endpoint_oauth_2_1")}</label>
-            <div class="row">
-              <input class="field mono" readonly value="${esc(mcpUrl)}">
-              <button class="btn ghost sm" id="copyUrl">${I18N.ui("copy_url")}</button>
-            </div>
-          </div>
-          <div>
-            <label class="field-label" style="margin-top:0">${I18N.ui("generate_bearer_token")}</label>
-            <div class="row">
-              <input class="field" id="tokLabel" placeholder="${I18N.ui("e_g_claude_desktop_cursor")}">
-              <button class="btn sm" id="newTok">${I18N.ui("generate")}</button>
-            </div>
-          </div>
-        </div>
-
-        ${
-          freshToken
-            ? `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft)">
-                 <div style="font-weight:600;margin-bottom:6px;font-size:13px">${I18N.ui("mcp_token_created_copy", { label: freshToken.label })}</div>
-                 <div class="row">
-                   <input class="field mono" readonly value="${esc(freshToken.token)}">
-                   <button class="btn sm" id="copyNewTok">${I18N.ui("copy_token")}</button>
-                 </div>
-               </div>`
-            : ""
-        }
-
-        <div class="settings-split">
-          <div>
-            <label class="field-label" style="margin-top:4px">${I18N.ui("active_tokens_count", { count: mcp.tokens.length })}</label>
-            ${
-              mcp.tokens.length
-                ? mcp.tokens
-                    .map(
-                      (t) => `
-                  <div class="list-item" style="padding:7px 0">
-                    <div>
-                      <strong>${esc(t.label)}</strong> <span class="mono mut">${esc(t.prefix)}</span>
-                      <div class="mut" style="font-size:12px">${I18N.ui("mcp_token_last_used", { date: fmtDate(t.last_used_at) })}</div>
-                    </div>
-                    <button class="btn danger sm" data-rev="${t.id}">${I18N.ui("revoke")}</button>
-                  </div>`
-                    )
-                    .join("")
-                : `<div class="mut" style="font-size:12.5px">${I18N.ui("no_mcp_token_created_yet")}</div>`
-            }
-          </div>
-          <div>
-            <label class="field-label" style="margin-top:4px">${I18N.ui("connected_clients_count", { count: mcp.sessions.length })}</label>
-            ${
-              mcp.sessions.length
-                ? mcp.sessions
-                    .map(
-                      (s) => `
-                  <div class="list-item" style="padding:7px 0">
-                    <div>
-                      <strong>${esc(s.client_name)}</strong>
-                      ${s.token_label && s.token_label !== s.client_name ? `<span class="mut" style="font-size:11.5px;margin-left:6px" data-no-i18n>${esc(s.token_label)}</span>` : ""}
-                      <div class="mut" style="font-size:12px"><code class="mono">${esc(s.last_tool || "—")}</code> · ${fmtDate(s.last_seen)}</div>
-                    </div>
-                    <button class="btn danger sm" data-disc="${s.id}">${I18N.ui("disconnect")}</button>
-                  </div>`
-                    )
-                    .join("")
-                : `<div class="mut" style="font-size:12.5px">${I18N.ui("no_active_mcp_session_right_now")}</div>`
-            }
-          </div>
-        </div>
-
-        <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-          <summary style="cursor:pointer;font-weight:600;font-size:13px">${I18N.ui("json_config_and_mcp_tools_24")}</summary>
-          <div style="margin-top:10px">
-            <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span class="mut">${I18N.ui("client_json_mcp_apps_mcp_tasks_long_poll")}</span>
-              <button class="btn ghost sm" id="copyJson">${I18N.ui("copy_json")}</button>
-            </div>
-            <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
-            <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
-              <code class="mono">list_drafts</code>, <code class="mono">list_videos</code>, <code class="mono">delete_video</code>, <code class="mono">get_video_config_and_transcript</code>, <code class="mono">add_video_url</code>, <code class="mono">save_ai_clips</code>, <code class="mono">generate_clips_with_ai</code>, <code class="mono">transcribe_video</code>, <code class="mono">skip_transcription</code>, <code class="mono">update_transcript</code>, <code class="mono">list_clips</code>, <code class="mono">update_clip</code>, <code class="mono">delete_clip</code>, <code class="mono">render_clip</code>, <code class="mono">get_job_status</code>, <code class="mono">wait_for_video</code>, <code class="mono">wait_for_job</code>, <code class="mono">get_render_status</code>, <code class="mono">list_renders</code>, <code class="mono">delete_render</code>, <code class="mono">list_accounts</code>, <code class="mono">schedule_post</code>, <code class="mono">list_posts</code>, <code class="mono">delete_post</code>.
-            </div>
-          </div>
-        </details>
-      </div>
-
     </div>
+    <dialog class="ai-config-dialog" id="settingsAiDialog" aria-labelledby="settingsAiHeading">
+      <h2 id="settingsAiHeading">${ai.source === "web" ? I18N.ui("ai_for_clip_selection") : I18N.ui("use_my_key")}</h2>
+      <form id="settingsAiForm">
+        <div class="settings-split" style="margin-top:0">
+          <div>
+            <label class="field-label" style="margin-top:0" for="aiProvider">${I18N.ui("provider")}</label>
+            <select class="field" id="aiProvider">
+              ${aiProviders
+                .map(
+                  (p) => `<option value="${esc(p.id)}" ${p.id === activeProv.id ? "selected" : ""}>${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div>
+            <label class="field-label" style="margin-top:0" for="aiModel">${I18N.ui("model")}</label>
+            <input class="field mono" id="aiModel" list="aiModelList" value="${esc(ai.model || activeProv.default_model)}" placeholder="${esc(activeProv.default_model)}">
+            <datalist id="aiModelList">
+              ${(activeProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
+            </datalist>
+          </div>
+        </div>
+        <div id="aiBaseWrap" style="margin-top:10px;${activeProv.needs_base_url ? "" : "display:none"}">
+          <label class="field-label" style="margin-top:0" for="aiBaseUrl">${I18N.ui("api_base_url_openai_compatible")}</label>
+          <input class="field mono" id="aiBaseUrl" value="${esc(ai.base_url || "")}" placeholder="${esc(activeProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
+        </div>
+        <div style="margin-top:10px">
+          <label class="field-label" style="margin-top:0" for="aiKey">${I18N.ui("api_key")}</label>
+          <input class="field mono secret-input" id="aiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${ai.source === "web" ? I18N.ui("leave_blank_to_keep_the_current_key") : I18N.ui("paste_your_api_key_here")}">
+        </div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn sm" type="button" id="saveAiBtn">${I18N.ui("save_ai")}</button>
+          <button class="btn ghost sm" type="button" id="testAiBtn">${I18N.ui("test")}</button>
+          <button class="btn ghost sm" type="button" id="cancelAiBtn">${I18N.ui("cancel")}</button>
+        </div>
+      </form>
+    </dialog>
   `;
+
+  $("#out").onclick = async () => {
+    const outBtn = $("#out");
+    if (outBtn) outBtn.disabled = true;
+    clearTimeout(poll);
+    clearTimeout(maintPoll);
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch {}
+    ME = null;
+    SYS_STATUS = null;
+    PENDING_DRAFT = null;
+    setToken("");
+    renderMaintBanner();
+    if (location.hash === "#/login") route();
+    else location.hash = "#/login";
+  };
 
   $("#copyUrl").onclick = () => copyText(mcpUrl, I18N.ui("mcp_url_copied"));
   $("#copyJson").onclick = () => copyText(I18N.resolve(sampleConfig), I18N.ui("json_copied"));
@@ -4748,22 +4730,20 @@ async function viewSettings(freshToken = null) {
   });
 
   // --- AI Settings handlers ---
-  if ($("#editAiBtn")) {
-    $("#editAiBtn").onclick = () => {
-      AI_EDITOR_OPEN = true;
-      viewSettings(freshToken);
-    };
-  }
-  if ($("#cancelAiBtn")) {
-    $("#cancelAiBtn").onclick = () => {
-      AI_EDITOR_OPEN = false;
-      viewSettings(freshToken);
-    };
-  }
+  const aiDialog = $("#settingsAiDialog");
+  const aiForm = $("#settingsAiForm");
+  $("#editAiBtn").onclick = () => aiDialog.showModal();
+  $("#cancelAiBtn").onclick = () => aiDialog.close();
+  aiForm.onsubmit = (event) => event.preventDefault();
+  aiDialog.onclose = () => {
+    aiForm.reset();
+    $("#aiBaseWrap", aiForm).style.display = activeProv.needs_base_url ? "" : "none";
+    $("#aiModel", aiForm).placeholder = activeProv.default_model;
+    $("#aiModelList", aiForm).innerHTML = (activeProv.models || []).map((model) => `<option value="${esc(model)}">`).join("");
+  };
   if ($("#delAiBtn")) {
     $("#delAiBtn").onclick = async () => {
       await api("/settings/ai", { method: "DELETE" });
-      AI_EDITOR_OPEN = false;
       await refreshConfig();
       toast(I18N.ui("ai_configuration_removed"));
       viewSettings();
@@ -4810,7 +4790,6 @@ async function viewSettings(freshToken = null) {
             api_key: $("#aiKey").value,
           },
         });
-        AI_EDITOR_OPEN = false;
         await refreshConfig();
         toast(I18N.ui("ai_configured_on_server"));
         viewSettings(freshToken);
@@ -4924,7 +4903,6 @@ async function viewAdmin() {
   const whisper = data.whisper || {};
   const pot = data.pot || {};
   const serverCookies = data.server_cookies || { configured: false, source: "none", cookie_count: 0, domains: [], updated_at: null };
-  const envDefaults = data.env_defaults || {};
   const conc = data.concurrency || {
     download_concurrency: 2,
     transcribe_concurrency: 1,
@@ -4946,6 +4924,7 @@ async function viewAdmin() {
     api_key_hint: null,
     providers: [],
   };
+  const geminiConfigured = defaultAi.configured && defaultAi.provider === "gemini";
   const admProviders = Array.isArray(defaultAi.providers) ? defaultAi.providers : [];
   const activeAdmProv = admProviders.find((p) => p.id === defaultAi.provider) || admProviders[0] || {
     id: "gemini",
@@ -4954,7 +4933,6 @@ async function viewAdmin() {
     models: ["gemini-2.5-flash"],
     needs_base_url: false,
   };
-  const showAdminAiBox = !defaultAi.configured || ADMIN_AI_EDITOR_OPEN;
   const adminAiSummary = !defaultAi.configured
     ? `<span class="status-text warn">${I18N.ui("not_configured")}</span> ${I18N.ui("set_default_provider_model_and_key_for_all_users")}`
     : defaultAi.source === "env"
@@ -4969,194 +4947,10 @@ async function viewAdmin() {
       : `<span class="status-text ok">${I18N.ui("active")}</span> · ${I18N.ui("youtube_cookie_summary", { count: serverCookies.cookie_count, domains: (serverCookies.domains || []).join(", ") })}${serverCookies.updated_at ? ` · ${fmtDate(serverCookies.updated_at)}` : ""}`;
 
   app.innerHTML = `
-    <div class="settings-compact">
-      <div class="compact-card" id="maintCard">
-        ${renderMaintCardHtml(SYS_STATUS)}
-      </div>
-
-      <div class="compact-card">
-        <div class="cookie-row" style="margin-bottom:12px">
-          <div>
-            <div style="font-weight:700;font-size:15px">${I18N.ui("concurrent_processing_queues")}</div>
-            <div class="mut" style="margin-top:2px">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
-          </div>
-          <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save_limits")}</button>
-        </div>
-        <div class="conc-grid">
-          <div class="conc-box">
-            <label class="field-label" style="margin-top:0" for="admDlConc">${I18N.ui("concurrent_downloads")}</label>
-            <input class="field num" id="admDlConc" type="number" min="1" max="16" value="${esc(conc.download_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.download?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.download?.waiting ?? 0}</span></div>
-          </div>
-          <div class="conc-box">
-            <label class="field-label" style="margin-top:0" for="admTrConc">${I18N.ui("concurrent_transcriptions_whisper")}</label>
-            <input class="field num" id="admTrConc" type="number" min="1" max="16" value="${esc(conc.transcribe_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.transcribe?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
-          </div>
-          <div class="conc-box">
-            <label class="field-label" style="margin-top:0" for="admRnConc">${I18N.ui("concurrent_renders")}</label>
-            <input class="field num" id="admRnConc" type="number" min="1" max="16" value="${esc(conc.render_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="compact-card">
-        <div class="cookie-row">
-          <div>
-            <div style="font-weight:700;font-size:15px">${I18N.ui("default_server_ai")}</div>
-            <div class="mut" style="margin-top:2px">${adminAiSummary}</div>
-          </div>
-          <div class="row" style="gap:8px">
-            ${
-              defaultAi.configured && !ADMIN_AI_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="testAdminAiQuick">${I18N.ui("test")}</button>
-                   <button class="btn ghost sm" type="button" id="editAdminAiBtn">${defaultAi.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change")}</button>`
-                : ""
-            }
-            ${
-              defaultAi.source === "server"
-                ? `<button class="btn danger sm" type="button" id="delAdminAiBtn">${I18N.ui("remove")}</button>`
-                : ""
-            }
-          </div>
-        </div>
-        ${
-          showAdminAiBox
-            ? `<div style="margin-top:12px">
-                 <div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("used_automatically_for_all_users_who_have_not_configured_a")}</div>
-                 <div class="settings-split" style="margin-top:0">
-                   <div>
-                     <label class="field-label" style="margin-top:0">${I18N.ui("default_provider")}</label>
-                     <select class="field" id="admAiProvider">
-                       ${admProviders
-                         .map(
-                           (p) => `<option value="${esc(p.id)}" ${p.id === activeAdmProv.id ? "selected" : ""}>${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</option>`
-                         )
-                         .join("")}
-                     </select>
-                   </div>
-                   <div>
-                     <label class="field-label" style="margin-top:0">${I18N.ui("default_model")}</label>
-                     <input class="field mono" id="admAiModel" list="admAiModelList" value="${esc(defaultAi.model || activeAdmProv.default_model)}" placeholder="${esc(activeAdmProv.default_model)}">
-                     <datalist id="admAiModelList">
-                       ${(activeAdmProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
-                     </datalist>
-                   </div>
-                 </div>
-                 <div id="admAiBaseWrap" style="margin-top:10px;${activeAdmProv.needs_base_url ? "" : "display:none"}">
-                   <label class="field-label" style="margin-top:0">${I18N.ui("api_base_url_openai_compatible")}</label>
-                   <input class="field mono" id="admAiBaseUrl" value="${esc(defaultAi.base_url || "")}" placeholder="${esc(activeAdmProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
-                 </div>
-                 <div style="margin-top:10px">
-                   <label class="field-label" style="margin-top:0">${I18N.ui("default_api_key")}</label>
-                   <input class="field mono secret-input" id="admAiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${defaultAi.source === "server" ? I18N.ui("leave_blank_to_keep_the_panel_saved_key") : I18N.ui("paste_the_server_default_api_key")}">
-                 </div>
-                 <div class="row" style="margin-top:10px">
-                   <button class="btn sm" type="button" id="saveAdmAiBtn">${I18N.ui("save_default_ai")}</button>
-                   <button class="btn ghost sm" type="button" id="testAdmAiBtn">${I18N.ui("test")}</button>
-                   ${defaultAi.configured ? `<button class="btn ghost sm" type="button" id="cancelAdmAiBtn">${I18N.ui("cancel")}</button>` : ""}
-                 </div>
-               </div>`
-            : ""
-        }
-      </div>
-
-      <div class="compact-card">
-        <div class="cookie-row">
-          <div>
-            <div style="font-weight:700;font-size:15px">${I18N.ui("global_youtube_cookies")}</div>
-            <div class="mut" style="margin-top:2px">${adminCookieSummary}</div>
-          </div>
-          <div class="row" style="gap:8px">
-            ${
-              serverCookies.configured && !ADMIN_COOKIE_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="editAdminCookiesBtn">${serverCookies.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change")}</button>`
-                : ""
-            }
-            ${
-              serverCookies.source === "admin"
-                ? `<button class="btn danger sm" type="button" id="delAdminCookies">${I18N.ui("remove")}</button>`
-                : ""
-            }
-          </div>
-        </div>
-        ${
-          showAdminCookieBox
-            ? `<div style="margin-top:12px">
-                 <div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("used_automatically_by_all_users_as_the_server_default_personal")}</div>
-                 <textarea class="field mono" id="adminCookieText" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
-                 <div class="row" style="margin-top:8px">
-                   <button class="btn sm" type="button" id="saveAdminCookies">${I18N.ui("save_global_cookies")}</button>
-                   <label class="btn ghost sm" style="margin:0;cursor:pointer">
-                     ${I18N.ui("upload_txt")}
-                     <input type="file" id="adminCookieFile" accept=".txt" hidden>
-                   </label>
-                   ${serverCookies.configured ? `<button class="btn ghost sm" type="button" id="cancelAdminCookies">${I18N.ui("cancel")}</button>` : ""}
-                 </div>
-               </div>`
-            : ""
-        }
-      </div>
-
-      <div class="compact-card">
-        <div class="cookie-row" style="margin-bottom:12px">
-          <div>
-            <div style="font-weight:700;font-size:15px">${I18N.ui("signups_users_count", { count: users.length })}</div>
-            <div class="mut" style="margin-top:2px">
-              ${
-                reg.env_locked
-                  ? `<span class="status-text warn">${I18N.ui("signups_locked_by_cutso_allow_registration_0")}</span>`
-                  : reg.open
-                    ? `<span class="status-text ok">${I18N.ui("signups_open")}</span> ${I18N.ui("signups_open_default_role")}`
-                    : `<span class="status-text warn">${I18N.ui("signups_closed")}</span> ${I18N.ui("signups_closed_existing_users")}`
-              }
-            </div>
-          </div>
-          <div class="row" style="gap:8px">
-            ${
-              reg.env_locked
-                ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_environment")}</button>`
-                : `<button class="btn ${reg.open ? "ghost" : ""} sm" type="button" id="toggleRegBtn">${reg.open ? I18N.ui("close_signups") : I18N.ui("open_signups")}</button>`
-            }
-          </div>
-        </div>
-
-        <div>
-          ${users
-            .map((u) => {
-              const isSelf = u.id === ME.id;
-              const isUserAdmin = u.role === "admin";
-              return `
-                <div class="list-item" style="padding:9px 0">
-                  <div>
-                    <div class="row" style="gap:8px;align-items:center">
-                      <strong>${esc(u.email)}</strong>
-                      <span class="status-text ${isUserAdmin ? "ok" : ""}">${isUserAdmin ? I18N.ui("admin") : I18N.ui("user")}</span>
-                      ${isSelf ? `<span class="mut" style="font-size:12px">${I18N.ui("you")}</span>` : ""}
-                    </div>
-                    <div class="mut" style="font-size:12px;margin-top:2px">
-                      ${I18N.ui("admin_user_summary", { id: String(u.id), videos: I18N.ui("video_count", { count: u.videos_count }), accounts: I18N.ui("user_account_count", { count: u.accounts_count }), date: fmtDate(u.created_at) })}
-                    </div>
-                  </div>
-                  <div class="row" style="gap:8px">
-                    ${
-                      isSelf
-                        ? ""
-                        : `<button class="btn ghost sm" type="button" data-role-uid="${u.id}" data-next-role="${isUserAdmin ? "user" : "admin"}">${isUserAdmin ? I18N.ui("make_user") : I18N.ui("make_admin")}</button>
-                           <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">${I18N.ui("remove")}</button>`
-                    }
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      </div>
-
-      <div class="compact-card engine-strip">
-        <div><span class="mut">${I18N.ui("admin_transcription_label")}</span> <strong>${whisper.available ? I18N.ui("local_whisper_model", { model: whisper.model || "small" }) : I18N.ui("faster_whisper_unavailable")}</strong></div>
-        <div class="row" style="gap:8px;align-items:center">
+    <div class="admin-layout">
+      <div class="admin-status-strip">
+        <div class="admin-status-chip ${whisper.available ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_transcription_label")}</span> <strong>${whisper.available ? I18N.ui("local_whisper_model", { model: whisper.model || "small" }) : I18N.ui("faster_whisper_unavailable")}</strong></div>
+        <div class="admin-status-chip row ${pot.available ? "ok" : "warn"}">
           <span><span class="mut">${I18N.ui("po_token_bgutil")}</span> <strong>${
             !pot.configured
               ? I18N.ui("not_set")
@@ -5166,10 +4960,195 @@ async function viewAdmin() {
           }</strong></span>
           ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">${I18N.ui("test")}</button>` : ""}
         </div>
-        <div><span class="mut">${I18N.ui("gemini_key_env")}</span> <strong>${envDefaults.gemini_configured ? I18N.ui("configured") : I18N.ui("admin_gemini_key_missing")}</strong></div>
-        <div><span class="mut">${I18N.ui("cookies_env")}</span> <strong>${envDefaults.cookies_configured ? I18N.ui("admin_cookies_configured") : I18N.ui("not_set")}</strong></div>
+        <div class="admin-status-chip ${geminiConfigured ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_gemini_key")}</span> <strong>${geminiConfigured ? I18N.ui("configured") : I18N.ui("admin_gemini_key_missing")}</strong></div>
+        <div class="admin-status-chip ${serverCookies.configured ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_cookies")}</span> <strong>${serverCookies.configured ? I18N.ui("admin_cookies_configured") : I18N.ui("not_set")}</strong></div>
+      </div>
+      <div class="settings-columns">
+        <div class="settings-column">
+          <div class="compact-card" id="maintCard">
+            ${renderMaintCardHtml(SYS_STATUS)}
+          </div>
+
+          <div class="compact-card">
+            <div class="cookie-row" style="margin-bottom:12px">
+              <div>
+                <div style="font-weight:700;font-size:15px">${I18N.ui("concurrent_processing_queues")}</div>
+                <div class="mut" style="margin-top:2px">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
+              </div>
+              <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save_limits")}</button>
+            </div>
+            <div class="conc-grid">
+              <div class="conc-box">
+                <label class="field-label" style="margin-top:0" for="admDlConc">${I18N.ui("concurrent_downloads")}</label>
+                <input class="field num" id="admDlConc" type="number" min="1" max="16" value="${esc(conc.download_concurrency)}">
+                <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.download?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.download?.waiting ?? 0}</span></div>
+              </div>
+              <div class="conc-box">
+                <label class="field-label" style="margin-top:0" for="admTrConc">${I18N.ui("concurrent_transcriptions_whisper")}</label>
+                <input class="field num" id="admTrConc" type="number" min="1" max="16" value="${esc(conc.transcribe_concurrency)}">
+                <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.transcribe?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
+              </div>
+              <div class="conc-box">
+                <label class="field-label" style="margin-top:0" for="admRnConc">${I18N.ui("concurrent_renders")}</label>
+                <input class="field num" id="admRnConc" type="number" min="1" max="16" value="${esc(conc.render_concurrency)}">
+                <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="compact-card">
+            <div class="cookie-row">
+              <div>
+                <div style="font-weight:700;font-size:15px">${I18N.ui("default_server_ai")}</div>
+                <div class="mut" style="margin-top:2px">${adminAiSummary}</div>
+              </div>
+              <div class="row" style="gap:8px">
+                ${defaultAi.configured ? `<button class="btn ghost sm" type="button" id="testAdminAiQuick">${I18N.ui("test")}</button>` : ""}
+                <button class="btn ghost sm" type="button" id="editAdminAiBtn">${defaultAi.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change")}</button>
+                ${
+                  defaultAi.source === "server"
+                    ? `<button class="btn danger sm" type="button" id="delAdminAiBtn">${I18N.ui("remove")}</button>`
+                    : ""
+                }
+              </div>
+            </div>
+
+          </div>
+
+        </div>
+        <div class="settings-column">
+          <div class="compact-card">
+            <div class="cookie-row">
+              <div>
+                <div style="font-weight:700;font-size:15px">${I18N.ui("global_youtube_cookies")}</div>
+                <div class="mut" style="margin-top:2px">${adminCookieSummary}</div>
+              </div>
+              <div class="row" style="gap:8px">
+                ${
+                  serverCookies.configured && !ADMIN_COOKIE_EDITOR_OPEN
+                    ? `<button class="btn ghost sm" type="button" id="editAdminCookiesBtn">${serverCookies.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change")}</button>`
+                    : ""
+                }
+                ${
+                  serverCookies.source === "admin"
+                    ? `<button class="btn danger sm" type="button" id="delAdminCookies">${I18N.ui("remove")}</button>`
+                    : ""
+                }
+              </div>
+            </div>
+            ${
+              showAdminCookieBox
+                ? `<div style="margin-top:12px">
+                     <div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("used_automatically_by_all_users_as_the_server_default_personal")}</div>
+                     <textarea class="field mono" id="adminCookieText" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
+                     <div class="row" style="margin-top:8px">
+                       <button class="btn sm" type="button" id="saveAdminCookies">${I18N.ui("save_global_cookies")}</button>
+                       <label class="btn ghost sm" style="margin:0;cursor:pointer">
+                         ${I18N.ui("upload_txt")}
+                         <input type="file" id="adminCookieFile" accept=".txt" hidden>
+                       </label>
+                       ${serverCookies.configured ? `<button class="btn ghost sm" type="button" id="cancelAdminCookies">${I18N.ui("cancel")}</button>` : ""}
+                     </div>
+                   </div>`
+                : ""
+            }
+          </div>
+
+          <div class="compact-card">
+            <div class="cookie-row" style="margin-bottom:12px">
+              <div>
+                <div style="font-weight:700;font-size:15px">${I18N.ui("signups_users_count", { count: users.length })}</div>
+                <div class="mut" style="margin-top:2px">
+                  ${
+                    reg.env_locked
+                      ? `<span class="status-text warn">${I18N.ui("signups_locked_by_cutso_allow_registration_0")}</span>`
+                      : reg.open
+                        ? `<span class="status-text ok">${I18N.ui("signups_open")}</span> ${I18N.ui("signups_open_default_role")}`
+                        : `<span class="status-text warn">${I18N.ui("signups_closed")}</span> ${I18N.ui("signups_closed_existing_users")}`
+                  }
+                </div>
+              </div>
+              <div class="row" style="gap:8px">
+                ${
+                  reg.env_locked
+                    ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_environment")}</button>`
+                    : `<button class="admin-switch" type="button" id="toggleRegBtn" role="switch" aria-checked="${reg.open}" aria-label="${I18N.ui("signups_open")}"></button>`
+                }
+              </div>
+            </div>
+
+            <div>
+              ${users
+                .map((u) => {
+                  const isSelf = u.id === ME.id;
+                  const isUserAdmin = u.role === "admin";
+                  return `
+                    <div class="list-item admin-user">
+                      <div>
+                        <div class="row" style="gap:8px;align-items:center">
+                          <strong data-no-i18n>${esc(u.email)}</strong>
+                          <span class="status-text ${isUserAdmin ? "ok" : ""}">${isUserAdmin ? I18N.ui("admin") : I18N.ui("user")}</span>
+                          ${isSelf ? `<span class="mut" style="font-size:12px">${I18N.ui("you")}</span>` : ""}
+                        </div>
+                        <div class="mut" style="font-size:12px;margin-top:2px">
+                          ${I18N.ui("admin_user_summary", { id: String(u.id), videos: I18N.ui("video_count", { count: u.videos_count }), accounts: I18N.ui("user_account_count", { count: u.accounts_count }), date: fmtDate(u.created_at) })}
+                        </div>
+                      </div>
+                      <div class="row" style="gap:8px">
+                        ${
+                          isSelf
+                            ? ""
+                            : `<button class="btn ghost sm" type="button" data-role-uid="${u.id}" data-next-role="${isUserAdmin ? "user" : "admin"}">${isUserAdmin ? I18N.ui("make_user") : I18N.ui("make_admin")}</button>
+                               <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">${I18N.ui("remove")}</button>`
+                        }
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+        </div>
       </div>
     </div>
+    <dialog class="ai-config-dialog" id="adminAiDialog" aria-labelledby="adminAiHeading">
+      <h2 id="adminAiHeading">${I18N.ui("default_server_ai")}</h2>
+      <form id="adminAiForm">
+        <div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("used_automatically_for_all_users_who_have_not_configured_a")}</div>
+          <div class="settings-split" style="margin-top:0">
+            <div>
+              <label class="field-label" style="margin-top:0" for="admAiProvider">${I18N.ui("default_provider")}</label>
+              <select class="field" id="admAiProvider">
+                ${admProviders
+                  .map(
+                    (p) => `<option value="${esc(p.id)}" ${p.id === activeAdmProv.id ? "selected" : ""}>${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <div>
+              <label class="field-label" style="margin-top:0" for="admAiModel">${I18N.ui("default_model")}</label>
+              <input class="field mono" id="admAiModel" list="admAiModelList" value="${esc(defaultAi.model || activeAdmProv.default_model)}" placeholder="${esc(activeAdmProv.default_model)}">
+              <datalist id="admAiModelList">
+                ${(activeAdmProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
+              </datalist>
+            </div>
+          </div>
+          <div id="admAiBaseWrap" style="margin-top:10px;${activeAdmProv.needs_base_url ? "" : "display:none"}">
+            <label class="field-label" style="margin-top:0" for="admAiBaseUrl">${I18N.ui("api_base_url_openai_compatible")}</label>
+            <input class="field mono" id="admAiBaseUrl" value="${esc(defaultAi.base_url || "")}" placeholder="${esc(activeAdmProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
+          </div>
+          <div style="margin-top:10px">
+            <label class="field-label" style="margin-top:0" for="admAiKey">${I18N.ui("default_api_key")}</label>
+            <input class="field mono secret-input" id="admAiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${defaultAi.source === "server" ? I18N.ui("leave_blank_to_keep_the_panel_saved_key") : I18N.ui("paste_the_server_default_api_key")}">
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn sm" type="button" id="saveAdmAiBtn">${I18N.ui("save_default_ai")}</button>
+            <button class="btn ghost sm" type="button" id="testAdmAiBtn">${I18N.ui("test")}</button>
+            <button class="btn ghost sm" type="button" id="cancelAdmAiBtn">${I18N.ui("cancel")}</button>
+          </div>
+      </form>
+    </dialog>
   `;
 
   wireMaintCard();
@@ -5196,22 +5175,20 @@ async function viewAdmin() {
     };
   }
 
-  if ($("#editAdminAiBtn")) {
-    $("#editAdminAiBtn").onclick = () => {
-      ADMIN_AI_EDITOR_OPEN = true;
-      viewAdmin();
-    };
-  }
-  if ($("#cancelAdmAiBtn")) {
-    $("#cancelAdmAiBtn").onclick = () => {
-      ADMIN_AI_EDITOR_OPEN = false;
-      viewAdmin();
-    };
-  }
+  const aiDialog = $("#adminAiDialog");
+  const aiForm = $("#adminAiForm");
+  $("#editAdminAiBtn").onclick = () => aiDialog.showModal();
+  $("#cancelAdmAiBtn").onclick = () => aiDialog.close();
+  aiForm.onsubmit = (event) => event.preventDefault();
+  aiDialog.onclose = () => {
+    aiForm.reset();
+    $("#admAiBaseWrap", aiForm).style.display = activeAdmProv.needs_base_url ? "" : "none";
+    $("#admAiModel", aiForm).placeholder = activeAdmProv.default_model;
+    $("#admAiModelList", aiForm).innerHTML = (activeAdmProv.models || []).map((model) => `<option value="${esc(model)}">`).join("");
+  };
   if ($("#delAdminAiBtn")) {
     $("#delAdminAiBtn").onclick = async () => {
       await api("/admin/ai", { method: "DELETE" });
-      ADMIN_AI_EDITOR_OPEN = false;
       await refreshConfig();
       toast(I18N.ui("panel_default_ai_removed"));
       viewAdmin();
@@ -5258,7 +5235,6 @@ async function viewAdmin() {
             api_key: $("#admAiKey").value,
           },
         });
-        ADMIN_AI_EDITOR_OPEN = false;
         await refreshConfig();
         toast(I18N.ui("server_default_ai_saved"));
         viewAdmin();
