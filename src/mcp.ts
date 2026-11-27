@@ -1157,7 +1157,7 @@ async function executeMcpTool(
         video_id: v.id,
         engine: result.engine,
         analysis_engine: result.engine,
-        ai_error: result.ai_error,
+        ai_error: services.getAiGenerationError(result.ai_error, admin),
         warning: admin ? result.warning : services.sanitizeWarningForUser(result.warning),
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
@@ -1348,7 +1348,7 @@ async function executeMcpTool(
         duration: r.duration,
         size: r.size,
         error: admin ? r.error : services.sanitizeErrorForUser(r.error),
-        warnings: r.warnings ?? [],
+        warnings: services.getRenderWarnings(r, admin),
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
         public_url: r.status === "completed" ? auth.publicRenderUrl(r.id, reqOrigin) : null,
       };
@@ -1377,7 +1377,7 @@ async function executeMcpTool(
             duration: r.duration,
             size: r.size,
             error: admin ? r.error : services.sanitizeErrorForUser(r.error),
-            warnings: r.warnings ?? [],
+            warnings: services.getRenderWarnings(r, admin),
             public_url: r.status === "completed" ? auth.publicRenderUrl(r.id, reqOrigin) : null,
             created_at: r.created_at,
           };
