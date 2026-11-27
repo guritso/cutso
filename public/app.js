@@ -1,34 +1,34 @@
-// i18n.js é carregado antes; se faltar, o site continua funcionando em português.
-const I18N = window.CutsoI18n || { tr: (x) => x, locale: () => "pt-BR" };
+const I18N = window.CutsoI18n;
 const STATUS_LABELS = {
-  queued: "Na fila",
-  downloading: "Baixando",
-  transcribing: "Transcrevendo",
-  selecting: "Selecionando cortes",
-  processing: "Processando",
-  ready: "Pronto",
-  failed: "Falhou",
-  draft: "Rascunho MCP",
-  completed: "Concluído",
-  scheduled: "Agendado",
-  publishing: "Publicando",
-  published: "Publicado",
+  queued: I18N.ui("queued"),
+  downloading: I18N.ui("downloading"),
+  transcribing: I18N.ui("transcribing"),
+  selecting: I18N.ui("selecting_clips"),
+  processing: I18N.ui("processing"),
+  ready: I18N.ui("ready"),
+  failed: I18N.ui("failed"),
+  draft: I18N.ui("mcp_draft"),
+  completed: I18N.ui("completed"),
+  scheduled: I18N.ui("scheduled"),
+  publishing: I18N.ui("publishing"),
+  published: I18N.ui("published"),
+  cancelled: I18N.ui("cancelled"),
 };
-const statusText = (st) => STATUS_LABELS[st] || st || "";
+const statusText = (st) => Object.hasOwn(STATUS_LABELS, st) ? STATUS_LABELS[st] : st || "";
 
 function queueStageLabel(stage) {
-  if (stage === "transcribe") return "Na fila de transcrição";
-  if (stage === "render") return "Na fila de renderização";
-  if (stage === "download") return "Na fila de download";
-  return "Na fila";
+  if (stage === "transcribe") return I18N.ui("queued_for_transcription");
+  if (stage === "render") return I18N.ui("queued_for_rendering");
+  if (stage === "download") return I18N.ui("queued_for_download");
+  return I18N.ui("queued");
 }
 
 function queueStatusText(item) {
   const base = queueStageLabel(item?.queue_stage);
   const pos = Number(item?.queue_position || 0);
   const tot = Number(item?.queue_total || 0);
-  if (pos > 0 && tot > 0) return `${base} (${pos} de ${tot})`;
-  if (pos > 0) return `${base} (posição ${pos})`;
+  if (pos > 0 && tot > 0) return I18N.ui("queue_position_total", { stage: base, position: pos, total: tot });
+  if (pos > 0) return I18N.ui("queue_position", { stage: base, position: pos });
   return base;
 }
 
@@ -124,20 +124,6 @@ function suppressNonLoginAutofill(root = document) {
   });
 }
 
-function autoLogsEnabled() {
-  try {
-    return localStorage.getItem("cutso_auto_logs") !== "0";
-  } catch {
-    return true;
-  }
-}
-
-function setAutoLogsEnabled(val) {
-  try {
-    localStorage.setItem("cutso_auto_logs", val ? "1" : "0");
-  } catch {}
-}
-
 let TOKEN = "";
 
 function setToken(t) {
@@ -169,23 +155,23 @@ const fmt = (s) => {
 
 function fmtDate(ts) {
   if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleString(I18N.locale());
+  return I18N.date(ts * 1000);
 }
 
 function toast(m) {
   const t = $("#toast");
-  t.textContent = I18N.tr(String(m ?? ""));
+  t.textContent = I18N.message(m);
   t.classList.add("show");
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.remove("show"), 3400);
 }
 
-async function copyText(text, label = "Copiado") {
+async function copyText(text, label = I18N.ui("copied")) {
   try {
     await navigator.clipboard.writeText(text);
     toast(label);
   } catch {
-    toast("Não foi possível copiar automaticamente");
+    toast(I18N.ui("could_not_copy_automatically"));
   }
 }
 
@@ -220,11 +206,16 @@ async function api(path, opts = {}) {
     if (path !== "/me" && !path.startsWith("/auth/")) {
       if (location.hash === "#/login" || location.hash.startsWith("#/oauth")) route();
       else location.hash = "#/login";
-      throw new Error("faça login");
+      throw new Error(I18N.ui("please_sign_in"));
     }
   }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.detail || d.error || "erro " + r.status);
+  if (!r.ok) {
+    const error = new Error(d.detail || d.error_description || d.error?.message || d.error || "");
+    error.code = d.code || d.error_code || d.error?.code || d.error;
+    error.status = r.status;
+    throw error;
+  }
   return d;
 }
 
@@ -259,9 +250,9 @@ function renderMaintBanner() {
     banner.className = "maint-banner";
     banner.innerHTML = `
       <div class="maint-banner-text">
-        <span class="maint-banner-state">Modo manutenção ativo</span>
+        <span class="maint-banner-state">${I18N.ui("maintenance_mode_active")}</span>
         <span aria-hidden="true">·</span>
-        <span class="mut">Novos envios pausados</span>
+        <span class="mut">${I18N.ui("new_uploads_paused")}</span>
       </div>
     `;
     return;
@@ -277,25 +268,25 @@ function renderMaintBanner() {
   const ready = total === 0 && !SYS_STATUS.shutting_down;
   banner.hidden = false;
   banner.className = "maint-banner" + (ready ? " ready" : "");
-  const countLabel = total === 1 ? "1 tarefa ativa" : `${total} tarefas ativas`;
+  const countLabel = I18N.ui("active_task_count", { count: total });
   const detailLabel = total > 0
-    ? `${vids} ${vids === 1 ? "vídeo" : "vídeos"} · ${rends} ${rends === 1 ? "render" : "renders"}`
-    : "Pode reiniciar o servidor com segurança";
+    ? I18N.ui("maintenance_task_breakdown", { videos: I18N.ui("video_count", { count: vids }), renders: I18N.ui("render_count", { count: rends }) })
+    : I18N.ui("you_can_restart_the_server_safely");
   const onAdmin = location.hash === "#/admin";
   banner.innerHTML = `
     <div class="maint-banner-text">
-      <span class="maint-banner-state">${ready ? "Pronto para atualizar" : "Modo manutenção ativo"}</span>
+      <span class="maint-banner-state">${ready ? I18N.ui("ready_to_update") : I18N.ui("maintenance_mode_active")}</span>
       <span aria-hidden="true">·</span>
       <span class="num">${esc(countLabel)}</span>
       <span aria-hidden="true">·</span>
-      <span class="mut">${ready ? detailLabel : `${detailLabel} · Novos envios pausados`}</span>
+      <span class="mut">${ready ? detailLabel : I18N.ui("maintenance_uploads_paused", { detail: detailLabel })}</span>
     </div>
     <div class="row" style="gap:8px">
       ${
         onAdmin && !SYS_STATUS.env_locked && !SYS_STATUS.shutting_down
-          ? `<button class="btn ghost sm" type="button" id="bannerDisableMaint">Desativar</button>`
+          ? `<button class="btn ghost sm" type="button" id="bannerDisableMaint">${I18N.ui("disable")}</button>`
           : !onAdmin
-            ? `<a class="btn ghost sm" href="#/admin">Gerenciar</a>`
+            ? `<a class="btn ghost sm" href="#/admin">${I18N.ui("manage")}</a>`
             : ""
       }
     </div>
@@ -308,9 +299,9 @@ function renderMaintBanner() {
         SYS_STATUS = await api("/system/maintenance", { method: "POST", body: { enabled: false } });
         renderMaintBanner();
         updateMaintCardInPlace();
-        toast("Modo manutenção desativado");
+        toast(I18N.ui("maintenance_mode_disabled"));
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         disBtn.disabled = false;
       }
     };
@@ -359,27 +350,27 @@ function renderShell(activeRoute, topTitle, backHref = null) {
       </a>
     </div>
     <div class="nav-section">
-      <div class="nav-label">Cortes</div>
-      ${navLink("#/", ICONS.scissors, "Cortar vídeo", "home")}
+      <div class="nav-label">${I18N.ui("clips")}</div>
+      ${navLink("#/", ICONS.scissors, I18N.ui("cut_video"), "home")}
     </div>
     <div class="nav-section">
-      <div class="nav-label">Editor</div>
-      ${navLink("#/exports", ICONS.film, "Exportados", "exports")}
+      <div class="nav-label">${I18N.ui("editor")}</div>
+      ${navLink("#/exports", ICONS.film, I18N.ui("exports"), "exports")}
     </div>
     <div class="nav-section">
-      <div class="nav-label">Publicar</div>
-      ${navLink("#/posts", ICONS.calendar, "Agenda", "posts")}
-      ${navLink("#/accounts", ICONS.users, "Contas", "accounts")}
+      <div class="nav-label">${I18N.ui("publish")}</div>
+      ${navLink("#/posts", ICONS.calendar, I18N.ui("schedule"), "posts")}
+      ${navLink("#/accounts", ICONS.users, I18N.ui("accounts"), "accounts")}
     </div>
     <div class="nav-section">
-      <div class="nav-label">Sistema</div>
-      ${navLink("#/settings", ICONS.settings, "Configurações", "settings")}
-      ${isAdmin() ? navLink("#/admin", ICONS.shield, "Administração", "admin") : ""}
+      <div class="nav-label">${I18N.ui("system")}</div>
+      ${navLink("#/settings", ICONS.settings, I18N.ui("settings"), "settings")}
+      ${isAdmin() ? navLink("#/admin", ICONS.shield, I18N.ui("administration"), "admin") : ""}
     </div>
     <div class="sidebar-foot">
       <div class="user-row">
         <span class="user-email" title="${esc(ME.email)}">${esc(ME.email)}</span>
-        <button class="btn ghost sm" id="out">Sair</button>
+        <button class="btn ghost sm" id="out">${I18N.ui("sign_out")}</button>
       </div>
     </div>
   `;
@@ -407,13 +398,13 @@ function renderShell(activeRoute, topTitle, backHref = null) {
 
   topbar.innerHTML = `
     <div class="topbar-title">
-      <button class="menu-btn" id="menuBtn" aria-label="Menu">☰</button>
-      ${backHref ? `<a class="btn ghost sm" href="${backHref}">← Voltar</a>` : ""}
+      <button class="menu-btn" id="menuBtn" aria-label="${I18N.ui("navigation_menu")}">☰</button>
+      ${backHref ? `<a class="btn ghost sm" href="${backHref}">${I18N.ui("back")}</a>` : ""}
       <span>${esc(topTitle)}</span>
     </div>
     <div class="topbar-actions">
-      <a class="btn ghost sm" href="#/settings">MCP & Cookies</a>
-      <a class="btn ghost sm" href="#/exports">Exportados</a>
+      <a class="btn ghost sm" href="#/settings">${I18N.ui("mcp_cookies")}</a>
+      <a class="btn ghost sm" href="#/exports">${I18N.ui("exports")}</a>
     </div>
   `;
   $("#menuBtn", topbar).onclick = () => sidebar.classList.toggle("open");
@@ -429,7 +420,7 @@ function getOAuthQueryString() {
 }
 
 function viewLogin() {
-  renderShell("login", "Entrar");
+  renderShell("login", I18N.ui("sign_in"));
   const reg = CFG.registration_open !== false;
   const oauthQuery = getOAuthQueryString();
   const oauthParams = oauthQuery ? new URLSearchParams(oauthQuery) : null;
@@ -450,24 +441,24 @@ function viewLogin() {
         ${
           oauthParams
             ? `<div style="margin-bottom:14px;padding:10px 12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft);font-size:13px">
-                 <strong>Conexão MCP (OAuth):</strong> entre no Cutso para autorizar <strong>${esc(oauthClient || "Cliente MCP")}</strong>${oauthHost ? ` (${esc(oauthHost)})` : ""}.
+                 <strong>${I18N.ui("mcp_connection_oauth")}</strong> ${I18N.ui("sign_in_to_cutso_to_authorize")} <strong>${esc(oauthClient || I18N.ui("mcp_client"))}</strong>${oauthHost ? ` (${esc(oauthHost)})` : ""}.
                </div>`
             : ""
         }
         <form id="loginForm" autocomplete="on">
-          <h1>${reg ? "Criar conta ou entrar" : "Entrar no workspace"}</h1>
+          <h1>${reg ? I18N.ui("create_account_or_sign_in") : I18N.ui("sign_in_to_your_workspace")}</h1>
           <p class="mut" style="margin:0 0 14px">${
             reg
-              ? "Entre com seu e-mail e senha ou crie uma nova conta para acessar o studio."
-              : "Entre com seu e-mail e senha cadastrados."
+              ? I18N.ui("sign_in_or_register_hint")
+              : I18N.ui("sign_in_with_your_registered_email_and_password")
           }</p>
-          <label class="field-label">E-mail</label>
-          <input class="field" id="em" name="email" type="email" autocomplete="username" placeholder="voce@exemplo.com">
-          <label class="field-label">Senha</label>
-          <input class="field" id="pw" name="password" type="password" autocomplete="current-password" placeholder="mínimo 8 caracteres">
+          <label class="field-label">${I18N.ui("email")}</label>
+          <input class="field" id="em" name="email" type="email" autocomplete="username" placeholder="${I18N.ui("sign_in_email_placeholder")}">
+          <label class="field-label">${I18N.ui("password")}</label>
+          <input class="field" id="pw" name="password" type="password" autocomplete="current-password" placeholder="${I18N.ui("minimum_8_characters")}">
           <div class="row" style="margin-top:18px">
-            <button class="btn grow" id="go" type="submit">Entrar</button>
-            ${reg ? '<button class="btn ghost grow" id="reg" type="button">Criar conta</button>' : ""}
+            <button class="btn grow" id="go" type="submit">${I18N.ui("sign_in")}</button>
+            ${reg ? `<button class="btn ghost grow" id="reg" type="button">${I18N.ui("create_account")}</button>` : ""}
           </div>
           <div class="err" id="er" role="alert"></div>
         </form>
@@ -479,12 +470,12 @@ function viewLogin() {
     const password = $("#pw").value;
     $("#er").textContent = "";
     if (!email || !email.includes("@")) {
-      $("#er").textContent = "Informe um e-mail válido.";
+      $("#er").textContent = I18N.ui("enter_a_valid_email_address");
       $("#em").focus();
       return;
     }
     if (password.length < 8) {
-      $("#er").textContent = "A senha precisa ter pelo menos 8 caracteres.";
+      $("#er").textContent = I18N.ui("password_must_be_at_least_8_characters");
       $("#pw").focus();
       return;
     }
@@ -493,8 +484,8 @@ function viewLogin() {
     const isReg = p === "/auth/register";
     goBtn.disabled = true;
     if (regBtn) regBtn.disabled = true;
-    goBtn.textContent = isReg ? "Entrar" : "Entrando...";
-    if (regBtn) regBtn.textContent = isReg ? "Criando conta..." : "Criar conta";
+    goBtn.textContent = isReg ? I18N.ui("sign_in") : I18N.ui("signing_in");
+    if (regBtn) regBtn.textContent = isReg ? I18N.ui("creating_account") : I18N.ui("create_account");
     try {
       const res = await api(p, {
         method: "POST",
@@ -503,19 +494,19 @@ function viewLogin() {
       if (res.token) setToken(res.token);
       ME = res;
       await refreshConfig();
-      toast(isReg ? "Conta criada com sucesso" : "Login realizado");
+      toast(isReg ? I18N.ui("account_created_successfully") : I18N.ui("signed_in"));
       if (location.hash === "#/" || location.hash.startsWith("#/oauth")) {
         route();
       } else {
         location.hash = "#/";
       }
     } catch (e) {
-      $("#er").textContent = e.message || "Não foi possível autenticar.";
-      toast(e.message || "Erro na autenticação");
+      $("#er").textContent = I18N.error(e) || I18N.ui("could_not_sign_in");
+      toast(I18N.error(e) || I18N.ui("authentication_error"));
       goBtn.disabled = false;
       if (regBtn) regBtn.disabled = false;
-      goBtn.textContent = "Entrar";
-      if (regBtn) regBtn.textContent = "Criar conta";
+      goBtn.textContent = I18N.ui("sign_in");
+      if (regBtn) regBtn.textContent = I18N.ui("create_account");
     }
   };
   $("#loginForm").onsubmit = (e) => {
@@ -546,7 +537,7 @@ function readLocalVideoMeta(file) {
 }
 
 async function viewHome() {
-  renderShell("home", "Cortar vídeo");
+  renderShell("home", I18N.ui("cut_video"));
   let allVideos = [];
   let searchQ = "";
   let sortMode = "recent";
@@ -559,36 +550,36 @@ async function viewHome() {
     <div class="hero-drop">
       <div class="hero-input-bar">
         <span style="color:var(--mut);display:inline-flex">${ICONS.link}</span>
-        <input id="url" type="url" autocomplete="off" placeholder="Cole o link de um vídeo, live ou MP4 aqui...">
+        <input id="url" type="url" autocomplete="off" placeholder="${I18N.ui("paste_a_video_stream_or_mp4_link_here")}">
         <label class="btn ghost sm" style="margin:0;cursor:pointer">
           ${ICONS.upload}
-          <span>Enviar arquivo</span>
+          <span>${I18N.ui("upload_file")}</span>
           <input id="file" type="file" accept="video/*" hidden>
         </label>
       </div>
       <div id="urlErr" class="err" style="display:none;margin-top:8px;text-align:left"></div>
-      <button class="hero-cta" id="goConfig">Gerar cortes agora ›</button>
-      <div class="hero-note">Clipe apenas conteúdo seu ou autorizado · Gere na web ou salve como rascunho para sua IA via MCP</div>
+      <button class="hero-cta" id="goConfig">${I18N.ui("generate_clips_now")}</button>
+      <div class="hero-note">${I18N.ui("clip_only_your_own_or_authorized_content_generate_on_the")}</div>
     </div>
 
     <div class="section-bar">
       <div class="row">
-        <h2 class="section-title">Seus clipes</h2>
+        <h2 class="section-title">${I18N.ui("your_clips")}</h2>
         <div class="filter-tabs" id="statusTabs">
-          <button type="button" class="tab-btn active" data-st="all">Todos</button>
-          <button type="button" class="tab-btn" data-st="ready">Prontos</button>
-          <button type="button" class="tab-btn" data-st="draft">Rascunhos MCP</button>
-          <button type="button" class="tab-btn" data-st="failed">Erros</button>
+          <button type="button" class="tab-btn active" data-st="all">${I18N.ui("all")}</button>
+          <button type="button" class="tab-btn" data-st="ready">${I18N.ui("project_filter_ready")}</button>
+          <button type="button" class="tab-btn" data-st="draft">${I18N.ui("mcp_drafts")}</button>
+          <button type="button" class="tab-btn" data-st="failed">${I18N.ui("errors")}</button>
         </div>
       </div>
       <div class="toolbar-group">
-        <input class="search-input" id="search" type="search" autocomplete="off" placeholder="Buscar vídeos...">
+        <input class="search-input" id="search" type="search" autocomplete="off" placeholder="${I18N.ui("search_videos")}">
         <select class="field" id="sort" style="width:auto;padding:7px 10px">
-          <option value="recent">Mais recente</option>
-          <option value="clips">Mais cortes</option>
-          <option value="duration">Maior duração</option>
+          <option value="recent">${I18N.ui("most_recent")}</option>
+          <option value="clips">${I18N.ui("most_clips")}</option>
+          <option value="duration">${I18N.ui("longest")}</option>
         </select>
-        <button class="btn ghost sm" id="refresh">↻ Atualizar</button>
+        <button class="btn ghost sm" id="refresh">${I18N.ui("refresh")}</button>
       </div>
     </div>
     <div id="list" class="projects-grid"></div>
@@ -598,7 +589,7 @@ async function viewHome() {
     const errEl = $("#urlErr");
     if (!errEl) return;
     if (msg) {
-      errEl.textContent = I18N.tr(msg);
+      errEl.textContent = I18N.message(msg);
       errEl.style.display = "block";
     } else {
       errEl.textContent = "";
@@ -651,23 +642,23 @@ async function viewHome() {
     const u = String(rawUrl || "").trim();
     if (!u) {
       if (explicitTrigger) {
-        setUrlError("Cole um link ou envie um arquivo de vídeo");
-        toast("Cole um link ou envie um arquivo de vídeo");
+        setUrlError(I18N.ui("paste_a_link_or_upload_a_video_file"));
+        toast(I18N.ui("paste_a_link_or_upload_a_video_file"));
         $("#url")?.focus();
       }
       return;
     }
     if (!u.startsWith("http://") && !u.startsWith("https://")) {
       if (explicitTrigger) {
-        setUrlError("Informe um link http(s) válido");
-        toast("Informe um link http(s) válido");
+        setUrlError(I18N.ui("enter_a_valid_http_s_link"));
+        toast(I18N.ui("enter_a_valid_http_s_link"));
       }
       return;
     }
     if (!isValidVideoUrl(u)) {
       if (explicitTrigger) {
-        setUrlError("Informe o link direto de um vídeo, live ou arquivo MP4.");
-        toast("Informe o link direto de um vídeo, live ou arquivo MP4.");
+        setUrlError(I18N.ui("enter_the_direct_link_to_a_video_livestream_or_mp4"));
+        toast(I18N.ui("enter_the_direct_link_to_a_video_livestream_or_mp4"));
       }
       return;
     }
@@ -679,7 +670,7 @@ async function viewHome() {
     probingUrl = true;
     clearTimeout(probeTimer);
     btn.disabled = true;
-    btn.textContent = "Carregando informações do vídeo...";
+    btn.textContent = I18N.ui("loading_video_information");
     try {
       const meta = await api("/videos/probe", { method: "POST", body: { url: u } });
       lastFailedUrl = "";
@@ -700,11 +691,11 @@ async function viewHome() {
       }
     } catch (e) {
       lastFailedUrl = u;
-      setUrlError(e.message);
-      toast(e.message);
+      setUrlError(I18N.error(e));
+      toast(I18N.error(e));
       if ($("#goConfig")) {
         $("#goConfig").disabled = false;
-        $("#goConfig").textContent = "Gerar cortes agora ›";
+        $("#goConfig").textContent = I18N.ui("generate_clips_now");
       }
     } finally {
       probingUrl = false;
@@ -784,9 +775,9 @@ async function viewHome() {
       el.className = "";
       el.innerHTML = `<div class="empty-state">
         <p style="margin:0 0 8px;color:var(--fg);font-weight:600">${
-          allVideos.length ? "Nenhum vídeo encontrado neste filtro." : "Nenhum vídeo analisado ainda."
+          allVideos.length ? I18N.ui("no_videos_found_for_this_filter") : I18N.ui("no_videos_analyzed_yet")
         }</p>
-        <p class="mut" style="margin:0">Cole um link acima ou envie um arquivo MP4/MOV para gerar cortes 9:16.</p>
+        <p class="mut" style="margin:0">${I18N.ui("paste_a_link_above_or_upload_an_mp4_mov_file")}</p>
       </div>`;
       return;
     }
@@ -809,26 +800,26 @@ async function viewHome() {
         const statusCls = v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : isQueued ? "queue" : "warn";
         const statusLabel =
           v.status === "ready"
-            ? `${v.clips_count} cortes`
+            ? I18N.ui("clip_count", { count: v.clips_count })
             : v.status === "draft"
-              ? "Rascunho MCP"
+              ? I18N.ui("mcp_draft")
               : v.status === "failed"
-                ? "Falhou"
+                ? I18N.ui("failed")
                 : isQueued
                   ? queueStatusText(v)
-                  : v.message || statusText(v.status);
+                  : I18N.message(v.message) || statusText(v.status);
         return `
           <a class="project-card" href="#/v/${v.id}">
             <div class="thumb-wrap">
               ${
                 thumbSrc
                   ? `<img src="${esc(thumbSrc)}"${fallbackAttr} alt="${esc(v.title)}" referrerpolicy="no-referrer" onerror="if(this.dataset.proxy&&!this.dataset.proxied){this.dataset.proxied='1';this.src=this.dataset.proxy;}else{this.remove();}">`
-                  : `<div class="thumb-fallback">${ICONS.film}<span>${esc(v.author || "Vídeo")}</span></div>`
+                  : `<div class="thumb-fallback">${ICONS.film}<span>${esc(v.author || I18N.ui("video"))}</span></div>`
               }
               ${v.duration ? `<span class="thumb-duration">${fmt(v.duration)}</span>` : ""}
             </div>
             <div class="project-body">
-              <div class="project-title">${esc(v.title || v.source_url || "Sem título")}</div>
+              <div class="project-title">${esc(v.title || v.source_url || I18N.ui("untitled"))}</div>
               <div class="meta-line">
                 <span class="status-text ${statusCls}">${esc(statusLabel)}</span>
                 ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
@@ -841,7 +832,7 @@ async function viewHome() {
                     ? `<div class="bar queued"><i style="width:100%"></i></div>`
                     : `<div class="bar"><i style="width:${v.progress || 10}%"></i></div>`
               }
-              ${v.error ? `<div class="err">${esc(v.error)}</div>` : ""}
+              ${v.error ? `<div class="err">${esc(I18N.message(v.error))}</div>` : ""}
             </div>
           </a>
         `;
@@ -868,7 +859,7 @@ async function viewHome() {
         poll = setTimeout(load, 2500);
       }
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   }
 
@@ -886,13 +877,24 @@ async function viewHome() {
 }
 
 // ---------- configure: Gerar clipes / Salvar rascunho MCP ----------
+function translateConfigureCaptionSample() {
+  const caption = $("#cfgPreviewCaption");
+  if (!caption) return;
+
+  const words = I18N.t("caption_preview_sample").split(/\s+/);
+  const highlightedIndex = Math.max(0, words.length - 2);
+  caption.innerHTML = words.map((word, index) =>
+    index === highlightedIndex ? `<span>${esc(word)}</span>` : esc(word)
+  ).join(" ");
+}
+
 function viewConfigure() {
   if (!PENDING_DRAFT) {
     location.hash = "#/";
     return;
   }
   const d = PENDING_DRAFT;
-  renderShell("home", "Gerar clipes", "#/");
+  renderShell("home", I18N.ui("configure_generate_clips"), "#/");
 
   const initialDur = Math.max(5, Math.round(d.duration || 180));
   const savedPrefs = loadConfigurePrefs();
@@ -947,30 +949,29 @@ function viewConfigure() {
     creditsText: typeof savedPrefs?.creditsText === "string" ? savedPrefs.creditsText : "",
     skipTranscription: Boolean(savedPrefs?.skipTranscription),
     autoRenderOnAi: Boolean(savedPrefs?.autoRenderOnAi),
-    showLogs: autoLogsEnabled(),
   };
 
   const FOCUS_OPTS = [
-    { id: "viral", label: "⚡ Viral", desc: "Ganchos curtos, perguntas e frases de impacto." },
-    { id: "humor", label: "☺ Humor", desc: "Momentos descontraídos, reações e histórias leves." },
-    { id: "podcast", label: "🎙 Podcast", desc: "Blocos narrativos completos de pergunta e resposta." },
-    { id: "dicas", label: "💡 Dicas", desc: "Explicações práticas, passos e aprendizados." },
-    { id: "polemicas", label: "🔥 Polêmicas", desc: "Opiniões fortes, contrastes e debates." },
-    { id: "custom", label: "✎ Escrever", desc: "Prioriza trechos com o tema ou instruções que você escrever." },
+    { id: "viral", label: I18N.ui("configure_focus_viral"), desc: I18N.ui("short_hooks_questions_and_punchy_lines") },
+    { id: "humor", label: I18N.ui("configure_focus_humor"), desc: I18N.ui("lighthearted_moments_reactions_and_fun_stories") },
+    { id: "podcast", label: I18N.ui("configure_focus_podcast"), desc: I18N.ui("complete_question_and_answer_story_blocks") },
+    { id: "dicas", label: I18N.ui("tips"), desc: I18N.ui("practical_explanations_steps_and_takeaways") },
+    { id: "polemicas", label: I18N.ui("controversial"), desc: I18N.ui("strong_opinions_contrasts_and_debates") },
+    { id: "custom", label: I18N.ui("custom_prompt"), desc: I18N.ui("prioritizes_segments_matching_the_topic_or_instructions_you_write") },
   ];
 
   const DUR_PRESETS = [
-    { id: "15-30", label: "15 a 30 s", min: 15, max: 30 },
-    { id: "30-90", label: "30 a 90 s", min: 30, max: 90 },
-    { id: "60-120", label: "1 a 2 min", min: 60, max: 120 },
-    { id: "120-300", label: "2 a 5 min", min: 120, max: 300 },
-    { id: "custom", label: "Personalizar", min: 20, max: 75 },
+    { id: "15-30", label: "15–30 s", min: 15, max: 30 },
+    { id: "30-90", label: "30–90 s", min: 30, max: 90 },
+    { id: "60-120", label: "1–2 min", min: 60, max: 120 },
+    { id: "120-300", label: "2–5 min", min: 120, max: 300 },
+    { id: "custom", label: I18N.ui("custom"), min: 20, max: 75 },
   ];
 
   const STYLES = [
-    { id: "yellow", name: "Amarelo viral", preview: "PALAVRA EM DESTAQUE", color: "#fde047" },
-    { id: "white", name: "Branco limpo", preview: "LEGENDA MINIMALISTA", color: "#ffffff" },
-    { id: "violet", name: "Lavanda", preview: "ESTILO ESTÚDIO", color: "#a195ff" },
+    { id: "yellow", name: I18N.ui("viral_yellow"), preview: I18N.ui("highlighted_word"), color: "#fde047" },
+    { id: "white", name: I18N.ui("clean_white"), preview: I18N.ui("minimal_caption"), color: "#ffffff" },
+    { id: "violet", name: I18N.ui("lavender"), preview: I18N.ui("studio_style"), color: "#a195ff" },
   ];
 
   function estClipsText() {
@@ -978,12 +979,12 @@ function viewConfigure() {
     const avg = (state.minLen + state.maxLen) / 2;
     const est = Math.max(1, Math.min(state.maxClips, Math.round(span / Math.max(15, avg))));
     const low = Math.max(1, Math.min(est, state.maxClips));
-    return `até ${state.maxClips} clipes (≈ ${low})`;
+    return I18N.ui("configure_estimated_clips", { max: state.maxClips, estimate: low });
   }
 
   function render() {
     const focusObj = FOCUS_OPTS.find((x) => x.id === state.focus) || FOCUS_OPTS[0];
-    const analyzedMin = Math.max(1, Math.ceil((state.trimEnd - state.trimStart) / 60));
+    const aiReady = Boolean(CFG.ai?.configured || CFG.gemini_configured);
 
     const youtubeReady = CFG.youtube_ready !== undefined ? CFG.youtube_ready : CFG.cookies_configured !== false;
     const isYtUrl = d.kind === "url" && /(?:youtube\.com|youtu\.be)/i.test(d.url || "");
@@ -991,180 +992,179 @@ function viewConfigure() {
     const cookieAlertHtml = showCookieAlert
       ? `<div class="warn-box" style="margin:0 0 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
            <div>
-             <strong>Acesso ao YouTube não configurado</strong>
-             <div style="margin-top:2px;color:var(--fg)">Sem PO Token ativo no servidor nem <span class="mono">cookies.txt</span>, o download ou a leitura automática da duração podem ser bloqueados pelo YouTube.</div>
+             <strong>${I18N.ui("youtube_access_not_configured")}</strong>
+             <div style="margin-top:2px;color:var(--fg)">${I18N.ui("without_an_active_server_po_token_or")} <span class="mono">cookies.txt</span>${I18N.ui("downloads_or_automatic_duration_detection_may_be_blocked_by_youtube")}</div>
            </div>
-           <a class="btn sm" href="#/settings">Configurar acesso</a>
+           <a class="btn sm" href="#/settings">${I18N.ui("configure_access")}</a>
          </div>`
       : !d.duration_detected
         ? `<div class="warn-box" style="margin:0 0 16px">
-             <strong>Duração automática indisponível neste link</strong> — ajuste a duração total em segundos abaixo antes de gerar os clipes.
+             <strong>${I18N.ui("automatic_duration_unavailable_for_this_link")}</strong> ${I18N.ui("adjust_the_total_duration_in_seconds_below_before_generating_clips")}
            </div>`
         : "";
 
     app.innerHTML = `
       ${cookieAlertHtml}
       <div class="config-layout">
-        <div>
+        <div class="config-column">
           <div class="config-block">
             <div class="config-head">
-              <div class="config-label">✂ Trecho do vídeo</div>
-              <div class="mono" style="font-size:13px" id="rngText">${fmt(state.trimStart)} - ${fmt(state.trimEnd)}</div>
+              <h2 class="config-label">${I18N.ui("configure_video_range")}</h2>
+              <div class="mono" id="rngText">${fmt(state.trimStart)} - ${fmt(state.trimEnd)}</div>
             </div>
             <div class="range-dual">
               <div>
-                <label class="field-label" style="margin-top:0" id="rngStartLbl">Início (${fmt(state.trimStart)})</label>
-                <input id="rngStart" type="range" min="0" max="${Math.max(1, state.totalDur - 5)}" value="${state.trimStart}">
+                <label class="field-label" style="margin-top:0" for="numStart">${I18N.ui("start_seconds")}</label>
+                <input id="rngStart" aria-label="${I18N.ui("start_in_the_video")}" type="range" min="0" max="${Math.max(1, state.totalDur - 5)}" value="${state.trimStart}">
                 <input id="numStart" class="field num" type="number" min="0" max="${Math.max(1, state.totalDur - 5)}" value="${state.trimStart}" style="margin-top:6px">
               </div>
               <div>
-                <label class="field-label" style="margin-top:0" id="rngEndLbl">Fim (${fmt(state.trimEnd)})</label>
-                <input id="rngEnd" type="range" min="5" max="${state.totalDur}" value="${state.trimEnd}">
+                <label class="field-label" style="margin-top:0" for="numEnd">${I18N.ui("end_seconds")}</label>
+                <input id="rngEnd" aria-label="${I18N.ui("end_in_the_video")}" type="range" min="5" max="${state.totalDur}" value="${state.trimEnd}">
                 <input id="numEnd" class="field num" type="number" min="5" max="${state.totalDur}" value="${state.trimEnd}" style="margin-top:6px">
               </div>
             </div>
             ${
               !d.duration_detected
                 ? `<div class="warn-box row" style="margin-top:10px;justify-content:space-between">
-                     <span>Duração automática indisponível; ajuste a duração total (s)${d.kind === "url" ? ` ou <a href="#/settings" style="color:inherit;font-weight:600;text-decoration:underline">configure cookies.txt</a>` : ""}:</span>
-                     <input id="totalDurInput" class="field num" type="number" min="10" max="36000" value="${state.totalDur}" style="width:110px;padding:6px 10px">
+                     <span><span>${I18N.ui("automatic_duration_unavailable_adjust_total_duration_s")}</span>${d.kind === "url" ? ` <span>${I18N.ui("or")}</span> <a href="#/settings" style="color:inherit;font-weight:600;text-decoration:underline">${I18N.ui("set_up_cookies_txt")}</a>` : ""}:</span>
+                     <input id="totalDurInput" class="field num" aria-label="${I18N.ui("total_duration_s")}" type="number" min="10" max="36000" value="${state.totalDur}" style="width:110px;padding:6px 10px">
                    </div>`
-                : `<div class="mut" style="margin-top:8px">Duração real detectada: <strong class="num">${fmt(state.totalDur)}</strong> (${state.totalDur} s)</div>`
+                : `<div class="mut" style="margin-top:8px">${I18N.ui("video_duration")} <strong class="num">${fmt(state.totalDur)}</strong> (${state.totalDur} s)</div>`
             }
           </div>
 
           <div class="config-block">
             <div class="config-head">
-              <div class="config-label">◎ O que procurar no vídeo?</div>
+              <h2 class="config-label">${I18N.ui("what_to_look_for")}</h2>
             </div>
             <div class="focus-grid">
               ${FOCUS_OPTS.map(
-                (f) => `<button type="button" class="focus-btn ${state.focus === f.id ? "active" : ""}" data-focus="${f.id}">${f.label}</button>`
+                (f) => `<button type="button" class="focus-btn ${state.focus === f.id ? "active" : ""}" data-focus="${f.id}" aria-pressed="${state.focus === f.id}">${f.label}</button>`
               ).join("")}
             </div>
-            <div class="mut" style="margin-top:10px">${focusObj.desc}</div>
             ${
               state.focus === "custom"
-                ? `<div style="margin-top:10px"><input class="field" id="customPrompt" value="${esc(state.customPrompt)}" placeholder="Ex.: momentos falando sobre vendas, IA ou bastidores..."></div>`
-                : ""
+                ? `<div style="margin-top:10px"><input class="field" id="customPrompt" aria-label="${I18N.ui("describe_what_to_look_for")}" value="${esc(state.customPrompt)}" placeholder="${I18N.ui("e_g_moments_about_sales_ai_or_behind_the_scenes")}"></div>`
+                : `<div class="mut">${focusObj.desc}</div>`
             }
           </div>
 
           <div class="config-block">
             <div class="config-head">
-              <div class="config-label">◷ Duração e quantidade de clipes</div>
-              <div style="color:var(--acc);font-size:13px;font-weight:600" id="estText">${estClipsText()}</div>
+              <h2 class="config-label">${I18N.ui("length_and_clip_count")}</h2>
             </div>
             <div class="seg-bar">
               ${DUR_PRESETS.map(
-                (p) => `<button type="button" class="seg-btn ${state.durPreset === p.id ? "active" : ""}" data-dur="${p.id}">${p.label}</button>`
+                (p) => `<button type="button" class="seg-btn ${state.durPreset === p.id ? "active" : ""}" data-dur="${p.id}" aria-pressed="${state.durPreset === p.id}">${p.label}</button>`
               ).join("")}
             </div>
             ${
               state.durPreset === "custom"
                 ? `<div class="times-grid" style="margin-top:12px">
-                    <div><label class="field-label" style="margin-top:0">Mínimo (s)</label><input class="field" id="cMin" type="number" min="5" max="1800" value="${state.minLen}"></div>
-                    <div><label class="field-label" style="margin-top:0">Máximo (s)</label><input class="field" id="cMax" type="number" min="10" max="1800" value="${state.maxLen}"></div>
+                    <div><label class="field-label" for="cMin" style="margin-top:0">${I18N.ui("minimum_s")}</label><input class="field" id="cMin" type="number" min="5" max="1800" value="${state.minLen}"></div>
+                    <div><label class="field-label" for="cMax" style="margin-top:0">${I18N.ui("maximum_s")}</label><input class="field" id="cMax" type="number" min="10" max="1800" value="${state.maxLen}"></div>
                   </div>`
                 : ""
             }
             <div class="row" style="margin-top:12px;justify-content:space-between">
-              <span class="mut">Quantidade máxima de clipes escolhidos</span>
+              <span class="mut">${I18N.ui("maximum_clips")}</span>
               <div class="row" style="gap:6px">
                 ${[3, 5, 8, 12, 15]
                   .map(
-                    (n) => `<button type="button" class="tab-btn ${state.maxClips === n ? "active" : ""}" data-maxc="${n}">${n}</button>`
+                    (n) => `<button type="button" class="tab-btn ${state.maxClips === n ? "active" : ""}" data-maxc="${n}" aria-pressed="${state.maxClips === n}">${n}</button>`
                   )
                   .join("")}
-                <input class="field num" id="cfgMaxClips" type="number" min="1" max="20" value="${state.maxClips}" style="width:68px;padding:5px 8px">
+                <input class="field num" id="cfgMaxClips" aria-label="${I18N.ui("custom_clip_count")}" type="number" min="1" max="20" value="${state.maxClips}" style="width:68px;padding:5px 8px">
               </div>
-            </div>
-          </div>
-
-          <div class="config-block" style="border-bottom:0">
-            <div class="config-head">
-              <div class="config-label">▣ Estilo da legenda e visual</div>
-            </div>
-            <div class="options-3col" style="margin-bottom:12px">
-              <div>
-                <label class="field-label" for="cfgMode" style="margin-top:0">Enquadramento 9:16</label>
-                <select class="field" id="cfgMode">
-                  <option value="auto" ${state.smartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
-                  <option value="fill" ${state.smartFraming === "off" && state.mode === "fill" ? "selected" : ""}>Recortar ao centro (tela cheia)</option>
-                  <option value="blur" ${state.smartFraming === "off" && state.mode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Tamanho da legenda</label>
-                <select class="field" id="cfgCapSize">
-                  <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>Pequena (compacta)</option>
-                  <option value="md" ${state.captionSize === "md" ? "selected" : ""}>Média (padrão)</option>
-                  <option value="lg" ${state.captionSize === "lg" ? "selected" : ""}>Grande (impacto)</option>
-                  <option value="xl" ${state.captionSize === "xl" ? "selected" : ""}>Extra grande (máximo)</option>
-                </select>
-              </div>
-              <div style="display:flex;align-items:flex-end;gap:14px;padding-bottom:8px">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
-                  <input type="checkbox" id="cfgCap" ${state.captions ? "checked" : ""}> Legendas
-                </label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
-                  <input type="checkbox" id="cfgUp" ${state.uppercase ? "checked" : ""}> Caixa alta
-                </label>
-              </div>
-            </div>
-            <label class="field-label" for="cfgCaptionLanguage">Subtitle language</label>
-            <select class="field" id="cfgCaptionLanguage">
-              ${Object.entries({"":"Keep the original language",pt:"Portuguese",en:"English",es:"Spanish",fr:"French",de:"German",it:"Italian",ja:"Japanese"}).map(([code,label]) => `<option value="${code}" ${state.captionLanguage === code ? "selected" : ""}>${label}</option>`).join("")}
-            </select>
-            <div class="style-grid">
-              ${STYLES.map(
-                (st) => `
-                <button type="button" class="style-card ${state.captionStyle === st.id ? "active" : ""}" data-style="${st.id}">
-                  <div class="style-preview" style="color:${st.color};font-size:${state.captionSize === "sm" ? "11.5px" : state.captionSize === "xl" ? "17px" : state.captionSize === "lg" ? "15px" : "13px"}">${st.preview}</div>
-                  <div class="mut">${st.name}</div>
-                </button>`
-              ).join("")}
-            </div>
-            <div class="times-grid" style="margin-top:14px">
-              <div>
-                <label class="field-label" style="margin-top:0">Título no vídeo</label>
-                <select class="field" id="cfgShowTitle">
-                  <option value="0" ${!state.showTitle ? "selected" : ""}>Sem título</option>
-                  <option value="1" ${state.showTitle ? "selected" : ""}>Com título</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Local do título</label>
-                <select class="field" id="cfgTitlePos" ${!state.showTitle ? "disabled" : ""}>
-                  <option value="top" ${state.titlePosition === "top" ? "selected" : ""}>Topo</option>
-                  <option value="center" ${state.titlePosition === "center" ? "selected" : ""}>Centro</option>
-                  <option value="bottom" ${state.titlePosition === "bottom" ? "selected" : ""}>Embaixo</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Duração do título</label>
-                <select class="field" id="cfgTitleDur" ${!state.showTitle ? "disabled" : ""}>
-                  <option value="always" ${state.titleDuration === "always" ? "selected" : ""}>Vídeo todo</option>
-                  <option value="start" ${state.titleDuration === "start" ? "selected" : ""}>Apenas no começo (4s)</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" style="margin-top:0">Fundo do título</label>
-                <select class="field" id="cfgTitleBg" ${!state.showTitle ? "disabled" : ""}>
-                  <option value="none" ${state.titleBackground === "none" ? "selected" : ""}>Sem fundo</option>
-                  <option value="dark" ${state.titleBackground === "dark" ? "selected" : ""}>Faixa escura (ponta a ponta)</option>
-                  <option value="accent" ${state.titleBackground === "accent" ? "selected" : ""}>Faixa na cor da legenda</option>
-                </select>
-              </div>
-            </div>
-            <div class="row" style="margin-top:12px;align-items:center;gap:12px">
-              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px">
-                <input type="checkbox" id="cfgCredits" ${state.showCredits ? "checked" : ""}> Créditos discretos no rodapé
-              </label>
-              <input class="field grow" id="cfgCreditsText" value="${esc(state.creditsText)}" placeholder="Padrão: autor do vídeo" ${!state.showCredits ? "disabled" : ""} style="max-width:300px">
             </div>
           </div>
         </div>
+
+        <section class="config-block config-visual">
+          <div class="config-head">
+            <h2 class="config-label">${I18N.ui("captions_and_appearance")}</h2>
+          </div>
+          <div class="config-select-grid">
+            <div>
+              <label class="field-label" for="cfgMode" style="margin-top:0">${I18N.ui("vertical_framing")}</label>
+              <select class="field" id="cfgMode">
+                <option value="auto" ${state.smartFraming === "auto" ? "selected" : ""}>${I18N.ui("smart_framing")}</option>
+                <option value="fill" ${state.smartFraming === "off" && state.mode === "fill" ? "selected" : ""}>${I18N.ui("crop_to_center_full_screen")}</option>
+                <option value="blur" ${state.smartFraming === "off" && state.mode === "blur" ? "selected" : ""}>${I18N.ui("full_frame_with_blurred_background")}</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="cfgCaptionLanguage">${I18N.ui("caption_language")}</label>
+              <select class="field" id="cfgCaptionLanguage">
+                ${Object.entries({ "": I18N.ui("caption_language_original"), "pt": I18N.ui("caption_language_portuguese"), "en": I18N.ui("caption_language_english"), "es": I18N.ui("caption_language_spanish"), "fr": I18N.ui("caption_language_french"), "de": I18N.ui("caption_language_german"), "it": I18N.ui("caption_language_italian"), "ja": I18N.ui("caption_language_japanese") }).map(([code,label]) => `<option value="${code}" ${state.captionLanguage === code ? "selected" : ""}>${label}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="config-caption-controls">
+            <label class="config-toggle">
+              <input type="checkbox" id="cfgCap" ${state.captions ? "checked" : ""}> ${I18N.ui("captions")}
+            </label>
+            <select class="field" id="cfgCapSize" aria-label="${I18N.ui("caption_size")}" ${state.captions ? "" : "disabled"}>
+              <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>${I18N.ui("small_compact")}</option>
+              <option value="md" ${state.captionSize === "md" ? "selected" : ""}>${I18N.ui("caption_size_medium_default")}</option>
+              <option value="lg" ${state.captionSize === "lg" ? "selected" : ""}>${I18N.ui("large_bold")}</option>
+              <option value="xl" ${state.captionSize === "xl" ? "selected" : ""}>${I18N.ui("extra_large_maximum")}</option>
+            </select>
+            <label class="config-uppercase" title="${I18N.ui("uppercase_captions")}">
+              <input type="checkbox" id="cfgUp" aria-label="${I18N.ui("uppercase_captions")}" ${state.uppercase ? "checked" : ""} ${state.captions ? "" : "disabled"}>
+              <span aria-hidden="true">AA</span>
+            </label>
+          </div>
+          <div class="style-grid">
+            ${STYLES.map(
+              (st) => `
+              <button type="button" class="style-card ${state.captionStyle === st.id ? "active" : ""}" data-style="${st.id}" aria-pressed="${state.captionStyle === st.id}" ${state.captions ? "" : "disabled"}>
+                <div class="style-preview" style="color:${st.color}">${esc(st.preview)}</div>
+                <div class="mut">${esc(st.name)}</div>
+              </button>`
+            ).join("")}
+          </div>
+          <label class="config-toggle config-divider">
+            <input type="checkbox" id="cfgShowTitle" ${state.showTitle ? "checked" : ""}> ${I18N.ui("video_title")}
+          </label>
+          <div class="config-title-grid">
+            <div>
+              <label class="field-label" for="cfgTitlePos">${I18N.ui("position")}</label>
+              <select class="field" id="cfgTitlePos" ${!state.showTitle ? "disabled" : ""}>
+                <option value="top" ${state.titlePosition === "top" ? "selected" : ""}>${I18N.ui("top")}</option>
+                <option value="center" ${state.titlePosition === "center" ? "selected" : ""}>${I18N.ui("center")}</option>
+                <option value="bottom" ${state.titlePosition === "bottom" ? "selected" : ""}>${I18N.ui("bottom")}</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="cfgTitleDur">${I18N.ui("duration")}</label>
+              <select class="field" id="cfgTitleDur" ${!state.showTitle ? "disabled" : ""}>
+                <option value="always" ${state.titleDuration === "always" ? "selected" : ""}>${I18N.ui("full_video")}</option>
+                <option value="start" ${state.titleDuration === "start" ? "selected" : ""}>${I18N.ui("start_only_4s")}</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="cfgTitleBg">${I18N.ui("background")}</label>
+              <select class="field" id="cfgTitleBg" ${!state.showTitle ? "disabled" : ""}>
+                <option value="none" ${state.titleBackground === "none" ? "selected" : ""}>${I18N.ui("no_background")}</option>
+                <option value="dark" ${state.titleBackground === "dark" ? "selected" : ""}>${I18N.ui("dark_bar_edge_to_edge")}</option>
+                <option value="accent" ${state.titleBackground === "accent" ? "selected" : ""}>${I18N.ui("caption_colored_bar")}</option>
+              </select>
+            </div>
+          </div>
+          <div class="config-credits config-divider">
+            <label class="config-toggle">
+              <input type="checkbox" id="cfgCredits" ${state.showCredits ? "checked" : ""}> ${I18N.ui("credits")}
+            </label>
+            <input class="field" aria-label="${I18N.ui("credit_text")}" id="cfgCreditsText" value="${esc(state.creditsText)}" placeholder="${I18N.ui("default_video_author")}" ${!state.showCredits ? "disabled" : ""}>
+          </div>
+          <div class="config-preview" role="group" aria-label="${I18N.ui("title_captions_and_credits_preview")}">
+            <div id="cfgPreviewTitle" class="live-overlay-title" hidden>${I18N.ui("clip_preview_title")}</div>
+            <div id="cfgPreviewCaption" class="live-overlay-caption" data-no-i18n hidden></div>
+            <div id="cfgPreviewCredits" class="live-overlay-credits" data-no-i18n hidden></div>
+          </div>
+        </section>
 
         <aside class="summary-card">
           <div class="summary-video">
@@ -1175,70 +1175,73 @@ function viewConfigure() {
                 const cfgSrc = cfgPreferProxy ? cfgProxy : d.thumbnail_url || cfgProxy || "";
                 const cfgFallback = !cfgPreferProxy && cfgProxy ? ` data-proxy="${esc(cfgProxy)}"` : "";
                 return cfgSrc
-                  ? `<img src="${esc(cfgSrc)}"${cfgFallback} alt="${esc(d.title)}" referrerpolicy="no-referrer" onerror="if(this.dataset.proxy&&!this.dataset.proxied){this.dataset.proxied='1';this.src=this.dataset.proxy;}else{this.remove();}">`
+                  ? `<img src="${esc(cfgSrc)}"${cfgFallback} alt="" referrerpolicy="no-referrer" onerror="if(this.dataset.proxy&&!this.dataset.proxied){this.dataset.proxied='1';this.src=this.dataset.proxy;}else{this.remove();}">`
                   : `<div class="thumb-fallback" style="height:100%">${ICONS.film}</div>`;
               })()}
             </div>
             <div class="grow">
               <div class="project-title">${esc(d.title)}</div>
-              <div class="mut">${esc(d.author)} · <span class="num" id="sumTotalDur">${fmt(state.totalDur)}</span></div>
+              <div class="mut"><span data-no-i18n>${esc(d.author)}</span> · <span class="num" id="sumTotalDur">${fmt(state.totalDur)}</span></div>
             </div>
           </div>
           <div class="summary-kv">
-            <span class="mut">Clipes estimados</span>
+            <span class="mut">${I18N.ui("estimated_clips")}</span>
             <strong class="num" id="sumEst">${estClipsText()}</strong>
           </div>
-          <div class="summary-kv">
-            <span class="mut">Trecho analisado</span>
-            <strong class="num" id="sumMin">${analyzedMin} min</strong>
-          </div>
-          <div class="summary-kv">
-            <span class="mut">Transcrição</span>
-            <strong>${
-              isAdmin()
-                ? (CFG.whisper_available ? `Whisper local (${esc(CFG.whisper_model || "small")})` : "Indisponível (instale faster-whisper)")
-                : (CFG.whisper_available ? "Automática" : "Indisponível")
-            }</strong>
-          </div>
-          <div class="summary-kv">
-            <span class="mut">Motor na web</span>
-            <strong>${CFG.ai?.configured || CFG.gemini_configured ? esc(CFG.ai?.engine_label || "IA ativa") : "Rascunho MCP / Heurística"}</strong>
-          </div>
-          <label class="check-row" style="margin-top:2px">
+          <label class="config-toggle">
             <input type="checkbox" id="cfgSkipTr" ${state.skipTranscription ? "checked" : ""}>
-            <span>Pular transcrição (vídeo sem fala)</span>
-          </label>
-          <label class="check-row" style="margin-top:2px" title="${(CFG.ai?.configured || CFG.gemini_configured) ? "" : "Configure uma IA nas Configurações ou no servidor para ativar"}">
-            <input type="checkbox" id="cfgAutoRender" ${state.autoRenderOnAi && (CFG.ai?.configured || CFG.gemini_configured) ? "checked" : ""} ${(CFG.ai?.configured || CFG.gemini_configured) ? "" : "disabled"}>
-            <span>Renderizar todos automaticamente (apenas com IA)</span>
+            <span>${I18N.ui("skip_transcription_no_speech_video")}</span>
           </label>
           ${
-            !(CFG.ai?.configured || CFG.gemini_configured)
-              ? `<div class="mut" style="font-size:11.5px;margin:-8px 0 0 23px">Requer IA configurada (não executa em heurística ou rascunho).</div>`
+            aiReady
+              ? `<label class="config-toggle">
+                   <input type="checkbox" id="cfgAutoRender" ${state.autoRenderOnAi ? "checked" : ""}>
+                   <span>${I18N.ui("auto_render_all_clips_ai_only")}</span>
+                 </label>`
               : ""
           }
-          <label class="check-row" style="margin-top:2px">
-            <input type="checkbox" id="cfgShowLogs" ${state.showLogs ? "checked" : ""}>
-            <span>Abrir logs ao gerar</span>
-          </label>
-          <button class="hero-cta" id="startBtn" style="margin-top:0">Gerar clipes</button>
-          <button class="btn ghost" id="draftBtn" style="width:100%">Salvar como rascunho (MCP)</button>
-          <a class="btn ghost" href="#/" style="width:100%">Cancelar</a>
+          <div class="config-actions">
+            <button class="hero-cta" id="startBtn" style="margin-top:0">${I18N.ui("configure_generate_clips")}</button>
+            <button class="btn ghost" id="draftBtn" style="width:100%">${I18N.ui("save_as_draft_mcp")}</button>
+            <a class="btn ghost" href="#/">${I18N.ui("cancel")}</a>
+          </div>
         </aside>
       </div>
     `;
 
+    translateConfigureCaptionSample();
+
+    function syncVisualPreview() {
+      const title = $("#cfgPreviewTitle");
+      const caption = $("#cfgPreviewCaption");
+      const credits = $("#cfgPreviewCredits");
+      const highlight = CAPTION_STYLE_HEX[state.captionStyle];
+      const uppercase = state.uppercase ? "uppercase" : "";
+
+      title.hidden = !state.showTitle;
+      title.className = `live-overlay-title pos-${state.titlePosition} bg-${state.titleBackground}`;
+      title.style.color = highlight;
+      title.style.backgroundColor = state.titleBackground === "accent" ? highlight : "";
+      title.style.textTransform = uppercase;
+
+      caption.hidden = !state.captions;
+      caption.style.fontSize = `${CAPTION_SIZE_PX[state.captionSize]}px`;
+      caption.style.textTransform = uppercase;
+      caption.style.setProperty("--cfg-caption-highlight", highlight);
+
+      credits.hidden = !state.showCredits;
+      credits.textContent = state.creditsText.trim() || d.author || I18N.ui("video_author_placeholder");
+    }
+
+    syncVisualPreview();
+
     function syncRangeLabels() {
       $("#rngText").textContent = `${fmt(state.trimStart)} - ${fmt(state.trimEnd)}`;
-      $("#rngStartLbl").textContent = `Início (${fmt(state.trimStart)})`;
-      $("#rngEndLbl").textContent = `Fim (${fmt(state.trimEnd)})`;
       $("#rngStart").value = String(state.trimStart);
       $("#numStart").value = String(state.trimStart);
       $("#rngEnd").value = String(state.trimEnd);
       $("#numEnd").value = String(state.trimEnd);
-      $("#estText").textContent = estClipsText();
       $("#sumEst").textContent = estClipsText();
-      $("#sumMin").textContent = `${Math.max(1, Math.ceil((state.trimEnd - state.trimStart) / 60))} min`;
       $("#sumTotalDur").textContent = fmt(state.totalDur);
     }
 
@@ -1300,13 +1303,11 @@ function viewConfigure() {
       $("#cMin").oninput = (e) => {
         state.minLen = Math.max(5, Number(e.target.value) || 20);
         saveConfigurePrefs(state);
-        $("#estText").textContent = estClipsText();
         $("#sumEst").textContent = estClipsText();
       };
       $("#cMax").oninput = (e) => {
         state.maxLen = Math.max(state.minLen + 5, Number(e.target.value) || 75);
         saveConfigurePrefs(state);
-        $("#estText").textContent = estClipsText();
         $("#sumEst").textContent = estClipsText();
       };
     }
@@ -1341,25 +1342,34 @@ function viewConfigure() {
     $("#cfgCapSize").onchange = (e) => {
       state.captionSize = e.target.value;
       saveConfigurePrefs(state);
-      render();
+      syncVisualPreview();
     };
     $("#cfgCap").onchange = (e) => {
       state.captions = e.target.checked;
+      $("#cfgCapSize").disabled = !state.captions;
+      $("#cfgUp").disabled = !state.captions;
+      app.querySelectorAll("[data-style]").forEach((button) => {
+        button.disabled = !state.captions;
+      });
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgUp").onchange = (e) => {
       state.uppercase = e.target.checked;
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgShowTitle").onchange = (e) => {
-      state.showTitle = e.target.value === "1";
+      state.showTitle = e.target.checked;
       $("#cfgTitlePos").disabled = !state.showTitle;
       $("#cfgTitleDur").disabled = !state.showTitle;
       $("#cfgTitleBg").disabled = !state.showTitle;
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgTitlePos").onchange = (e) => {
       state.titlePosition = e.target.value;
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgTitleDur").onchange = (e) => {
@@ -1368,15 +1378,18 @@ function viewConfigure() {
     };
     $("#cfgTitleBg").onchange = (e) => {
       state.titleBackground = e.target.value;
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgCredits").onchange = (e) => {
       state.showCredits = e.target.checked;
       $("#cfgCreditsText").disabled = !state.showCredits;
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgCreditsText").oninput = (e) => {
       state.creditsText = e.target.value;
+      syncVisualPreview();
       saveConfigurePrefs(state);
     };
     $("#cfgSkipTr").onchange = (e) => {
@@ -1389,10 +1402,6 @@ function viewConfigure() {
         saveConfigurePrefs(state);
       };
     }
-    $("#cfgShowLogs").onchange = (e) => {
-      state.showLogs = e.target.checked;
-      setAutoLogsEnabled(state.showLogs);
-    };
     app.querySelectorAll("[data-style]").forEach((b) => {
       b.onclick = () => {
         state.captionStyle = b.dataset.style;
@@ -1408,12 +1417,11 @@ function viewConfigure() {
       startBtn.disabled = true;
       draftBtn.disabled = true;
       if (saveAsDraft) {
-        draftBtn.textContent = d.kind === "file" ? "Salvando rascunho..." : "Criando rascunho...";
+        draftBtn.textContent = d.kind === "file" ? I18N.ui("saving_draft") : I18N.ui("creating_draft");
       } else {
-        startBtn.textContent = d.kind === "file" ? "Enviando arquivo..." : "Iniciando análise...";
+        startBtn.textContent = d.kind === "file" ? I18N.ui("uploading_file") : I18N.ui("starting_analysis");
       }
 
-      const aiReady = Boolean(CFG.ai?.configured || CFG.gemini_configured);
       const options = {
         trim_start: state.trimStart,
         trim_end: state.trimEnd,
@@ -1462,22 +1470,19 @@ function viewConfigure() {
             },
           });
         }
-        if (state.showLogs && res?.video_id) {
-          OPEN_LOGS.add(res.video_id);
-        }
         PENDING_DRAFT = null;
         if (saveAsDraft) {
-          toast("Rascunho salvo para MCP");
+          toast(I18N.ui("draft_saved_for_mcp"));
           location.hash = "#/";
         } else {
           location.hash = "#/v/" + res.video_id;
         }
       } catch (err) {
-        toast(err.message);
+        toast(I18N.error(err));
         startBtn.disabled = false;
         draftBtn.disabled = false;
-        startBtn.textContent = "Gerar clipes";
-        draftBtn.textContent = "Salvar como rascunho (MCP)";
+        startBtn.textContent = I18N.ui("configure_generate_clips");
+        draftBtn.textContent = I18N.ui("save_as_draft_mcp");
       }
     };
 
@@ -1501,70 +1506,81 @@ function fmtLogTime(ts) {
   );
 }
 
-function renderPipelineSteps(v, tr, engineLabel) {
+function renderPipelineSteps(v, tr, engineLabel, compact = false) {
   const segCount = tr.segments?.length || 0;
   const st = v.status;
 
   let s1State = "pending";
-  let s1Sub = "aguardando";
+  let s1Sub = I18N.ui("waiting");
   if (st === "queued" && v.queue_stage !== "transcribe" && !v.has_real_media) {
     s1State = "queued";
     s1Sub = queueStatusText({ ...v, queue_stage: v.queue_stage || "download" });
   } else if (st === "downloading") {
     s1State = "active";
-    s1Sub = v.message || "baixando o vídeo";
+    s1Sub = I18N.message(v.message) || I18N.ui("downloading_video");
   } else if (st === "failed" && !v.has_real_media) {
     s1State = "error";
-    s1Sub = "falha no download";
+    s1Sub = I18N.ui("download_failed");
   } else if (v.has_real_media || ["transcribing", "selecting", "ready", "draft"].includes(st) || (st === "queued" && v.queue_stage === "transcribe")) {
     s1State = "done";
     s1Sub = `${v.resolution || "MP4"}${v.duration ? ` · ${fmt(v.duration)}` : ""}`;
   }
 
   let s2State = "pending";
-  let s2Sub = "aguardando";
+  let s2Sub = I18N.ui("waiting");
   if (st === "queued" && (v.queue_stage === "transcribe" || v.has_real_media)) {
     s2State = "queued";
     s2Sub = queueStatusText({ ...v, queue_stage: "transcribe" });
   } else if (st === "transcribing") {
     s2State = "active";
-    s2Sub = v.message || (isAdmin() ? "transcrevendo o áudio (Whisper)" : "transcrevendo o áudio");
+    s2Sub = I18N.message(v.message) || (isAdmin() ? I18N.ui("transcribing_audio_whisper") : I18N.ui("transcribing_audio"));
   } else if (st === "failed" && v.has_real_media && segCount === 0) {
     s2State = "error";
-    s2Sub = "sem transcrição";
+    s2Sub = I18N.ui("no_transcript");
   } else if (["selecting", "ready", "draft"].includes(st)) {
     if (segCount > 0) {
       s2State = "done";
       const src = tr.source && tr.source !== "none"
-        ? (isAdmin() ? tr.source : (tr.source === "whisper" || tr.source === "automatic" ? "automática" : tr.source))
+        ? (isAdmin() ? tr.source : (tr.source === "whisper" || tr.source === "automatic" ? I18N.ui("transcript_source_automatic") : tr.source))
         : null;
-      s2Sub = src ? `${segCount} trechos (${src})` : `${segCount} trechos`;
+      s2Sub = src ? I18N.ui("transcript_segment_count_source", { count: segCount, source: src }) : I18N.ui("transcript_segment_count", { count: segCount });
     } else {
       s2State = "warn";
-      s2Sub = "sem transcrição";
+      s2Sub = I18N.ui("no_transcript");
     }
   }
 
   let s3State = "pending";
-  let s3Sub = "aguardando";
+  let s3Sub = I18N.ui("waiting");
   if (st === "selecting") {
     s3State = "active";
-    s3Sub = v.message || "selecionando melhores trechos";
+    s3Sub = I18N.message(v.message) || I18N.ui("selecting_best_clips");
   } else if (st === "ready") {
-    s3State = "done";
-    s3Sub = `${v.clips?.length || 0} cortes (${engineLabel})`;
+    s3State = v.analysis_engine === "heuristic" ? "warn" : "done";
+    s3Sub = I18N.ui("clip_count_engine", { count: v.clips?.length || 0, engine: engineLabel });
   } else if (st === "draft") {
     s3State = "done";
-    s3Sub = "rascunho MCP";
+    s3Sub = I18N.ui("pipeline_mcp_draft");
   } else if (st === "failed" && v.has_real_media && segCount > 0) {
     s3State = "error";
-    s3Sub = "Falhou";
+    s3Sub = I18N.ui("failed");
+  }
+
+  if (compact) {
+    const badges = [
+      [I18N.ui("result_download"), s1State, s1Sub],
+      [I18N.ui("transcription"), s2State, s2Sub],
+      [I18N.ui("result_selection_count", { count: v.clips.length }), s3State, s3Sub],
+    ];
+    return `<div class="result-badges">${badges.map(([label, state, detail]) =>
+      `<span class="result-badge ${state}" title="${esc(detail)}"><span aria-hidden="true">${state === "done" ? "✓" : state === "pending" ? "·" : "!"}</span> ${label}</span>`
+    ).join("")}</div>`;
   }
 
   const steps = [
-    { label: "1. Download / Mídia", state: s1State, sub: s1Sub },
-    { label: "2. Transcrição", state: s2State, sub: s2Sub },
-    { label: "3. Escolha de clipes", state: s3State, sub: s3Sub },
+    { label: I18N.ui("download_media"), state: s1State, sub: s1Sub },
+    { label: I18N.ui("pipeline_transcription"), state: s2State, sub: s2Sub },
+    { label: I18N.ui("clip_selection"), state: s3State, sub: s3Sub },
   ];
 
   return `<div class="steps-bar">
@@ -1580,12 +1596,12 @@ function renderPipelineSteps(v, tr, engineLabel) {
 }
 
 const GENERIC_LOG_STEPS = {
-  probe: "Análise",
-  download: "Mídia",
-  transcribe: "Transcrição",
-  select: "Clipes",
-  done: "Concluído",
-  error: "Erro",
+  probe: I18N.ui("analysis"),
+  download: I18N.ui("media"),
+  transcribe: I18N.ui("transcription"),
+  select: I18N.ui("log_step_clips"),
+  done: I18N.ui("completed"),
+  error: I18N.ui("error"),
 };
 
 function renderLogsPanel(logs) {
@@ -1593,8 +1609,8 @@ function renderLogsPanel(logs) {
   const rows = (logs || []).length
     ? logs
         .map((l) => {
-          const step = admin ? (l.step || "info") : I18N.tr(GENERIC_LOG_STEPS[l.step] || l.step || "info");
-          const msg = admin ? l.text : I18N.tr(l.text);
+          const step = admin ? (l.step || "info") : GENERIC_LOG_STEPS[l.step] || l.step || "info";
+          const msg = admin ? l.text : I18N.message(l.text);
           return `<div class="log-row ${esc(l.level || "info")}"${admin ? " data-no-i18n" : ""}>
             <span class="log-ts">${fmtLogTime(l.ts)}</span>
             <span class="log-step">[${esc(step)}]</span>
@@ -1602,12 +1618,15 @@ function renderLogsPanel(logs) {
           </div>`;
         })
         .join("")
-    : `<div class="mut">Aguardando registros de execução...</div>`;
+    : `<div class="mut">${I18N.ui("waiting_for_execution_logs")}</div>`;
 
   return `<div class="log-panel">
     <div class="log-head">
-      <span>Logs de processamento</span>
-      <button class="btn ghost sm" type="button" id="copyLogsBtn">Copiar logs</button>
+      <span id="resultLogsHeading">${I18N.ui("processing_logs")}</span>
+      <div class="row">
+        <button class="btn ghost sm" type="button" id="copyLogsBtn">${I18N.ui("copy_logs")}</button>
+        <button class="btn ghost sm" type="button" data-close-result-dialog>${I18N.ui("close")}</button>
+      </div>
     </div>
     <div class="log-box" id="logBox">${rows}</div>
   </div>`;
@@ -1617,25 +1636,19 @@ const CLIP_SORT = new Map();
 const CLIP_VIEW_MODE = new Map(); // videoId -> "grid" | "full"
 
 async function viewVideo(id) {
-  const prevTrEl = $("#trEdit");
-  const prevTrDirty =
-    prevTrEl &&
-    prevTrEl.dataset.videoId === id &&
-    prevTrEl.dataset.dirty === "1"
-      ? prevTrEl.value
-      : null;
-  const prevTrOpen =
-    $("#trDetails") && $("#trDetails").dataset.videoId === id
-      ? $("#trDetails").open
-      : null;
-
   const sortMode = CLIP_SORT.get(id) || "score";
   const [v, tr] = await Promise.all([
     api(`/videos/${id}?sort=${encodeURIComponent(sortMode)}`),
     api(`/videos/${id}/transcript`).catch(() => ({ segments: [], source: "none" })),
   ]);
   if (location.hash !== "#/v/" + id) return;
-  renderShell("home", v.title || "Vídeo", "#/");
+  const prevTrEl = $("#trEdit");
+  const prevTrDialog = $("#trDetails");
+  const prevTrDirty = prevTrEl?.dataset.videoId === id && prevTrEl.dataset.dirty === "1"
+    ? prevTrEl.value
+    : null;
+  const prevTrOpen = prevTrDialog?.dataset.videoId === id && prevTrDialog.open;
+  renderShell("home", v.title || I18N.ui("video"), "#/");
 
   const isDraft = v.status === "draft";
   const isQueued = v.status === "queued";
@@ -1652,78 +1665,84 @@ async function viewVideo(id) {
     v.ai_label
       ? v.ai_label
       : v.analysis_engine === "gemini"
-        ? "Gemini AI"
+        ? I18N.ui("gemini_ai")
         : v.analysis_engine === "ai"
-          ? "IA configurada"
+          ? I18N.ui("configured_ai")
           : v.analysis_engine === "mcp"
-            ? "IA via MCP"
+            ? I18N.ui("ai_via_mcp")
             : v.analysis_engine === "heuristic"
-              ? "Automático"
-              : "Aguardando";
+              ? I18N.ui("analysis_engine_automatic")
+              : I18N.ui("analysis_engine_waiting");
+
+  const transcriptSummary = {
+    segments: I18N.ui("transcript_segment_count", { count: tr.segments?.length || 0 }),
+    source: tr.source && tr.source !== "none"
+      ? (isAdmin() ? tr.source : (tr.source === "whisper" || tr.source === "automatic" ? I18N.ui("transcript_source_automatic") : tr.source))
+      : I18N.ui("transcript_no_source"),
+    language: tr.language,
+  };
 
   app.innerHTML = `
-    <div class="card" style="margin-bottom:18px">
-      <div class="row" style="justify-content:space-between">
-        <div class="grow">
-          <h1 style="margin:0 0 6px">${esc(v.title || "Vídeo")}</h1>
-          <div class="meta-line">
-            ${v.author ? `<span>${esc(v.author)}</span>` : ""}
-            ${v.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(v.duration)}</span>` : ""}
-            ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
-            <span aria-hidden="true">·</span>
-            <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : isQueued ? "queue" : "warn"}">${
-              esc(isQueued ? queueStatusText(v) : statusText(v.status))
-            }</span>
-            ${v.status === "ready" ? `<span aria-hidden="true">·</span><span>${esc(engineLabel)}</span>` : ""}
-          </div>
+    <header class="card result-header">
+      <div class="result-heading">
+        <h1 data-no-i18n>${esc(v.title || I18N.ui("video"))}</h1>
+        <div class="meta-line">
+          ${v.author ? `<span data-no-i18n>${esc(v.author)}</span>` : ""}
+          ${v.duration ? `<span aria-hidden="true">·</span><span class="num">${fmt(v.duration)}</span>` : ""}
+          ${v.resolution ? `<span aria-hidden="true">·</span><span class="num">${esc(v.resolution)}</span>` : ""}
+          <span aria-hidden="true">·</span>
+          <span class="status-text ${v.status === "ready" ? "ok" : v.status === "failed" ? "bad" : isQueued ? "queue" : "warn"}">${
+            esc(isQueued ? queueStatusText(v) : statusText(v.status))
+          }</span>
+          ${v.status === "ready" ? `<span aria-hidden="true">·</span><span>${esc(engineLabel)}</span>` : ""}
         </div>
-        <div class="row">
-          <button class="btn ghost sm" type="button" id="toggleLogs">${
-            logsOpen ? `Ocultar logs (${logs.length})` : `Ver logs (${logs.length})`
-          }</button>
-          <select class="field" id="reMaxClips" title="Quantidade máxima de clipes" style="width:auto;padding:5px 10px;font-size:12.5px">
-            ${[3, 5, 8, 12, 15, 20]
-              .map(
-                (n) => `<option value="${n}" ${(v.options?.max_clips || 8) === n ? "selected" : ""}>Máx. ${n} clipes</option>`
-              )
-              .join("")}
-          </select>
-          <button class="btn ghost sm" id="re">${isDraft ? "Gerar agora na web" : "Reanalisar"}</button>
-          <button class="btn danger sm" id="del">Excluir</button>
-        </div>
+        ${!isProcessing && v.status !== "failed" ? renderPipelineSteps(v, tr, engineLabel, true) : ""}
       </div>
+      <div class="row result-actions">
+        <button class="btn ghost sm" type="button" id="openTranscript">${I18N.ui("result_transcript_count", { count: tr.segments?.length || 0 })}</button>
+        <button class="btn ghost sm" type="button" id="toggleLogs">${I18N.ui("result_logs_count", { count: logs.length })}</button>
+        <select class="field" id="reMaxClips" aria-label="${I18N.ui("maximum_number_of_clips")}">
+          ${[3, 5, 8, 12, 15, 20]
+            .map(
+              (n) => `<option value="${n}" ${(v.options?.max_clips || 8) === n ? "selected" : ""}>${I18N.ui("configure_max_clips", { max: n })}</option>`
+            )
+            .join("")}
+        </select>
+        <button class="btn ghost sm" id="re">${isDraft ? I18N.ui("generate_now_on_web") : I18N.ui("re_analyze")}</button>
+        <button class="btn danger sm" id="del">${I18N.ui("delete")}</button>
+      </div>
+    </header>
 
-      ${isProcessing || v.status === "failed" || logsOpen ? renderPipelineSteps(v, tr, engineLabel) : ""}
+    ${isProcessing || v.status === "failed" || isDraft || (!v.has_real_media && v.status === "ready") ? `<div class="card result-progress">
+      ${isProcessing || v.status === "failed" ? renderPipelineSteps(v, tr, engineLabel) : ""}
 
       ${
         isProcessing
           ? isQueued
             ? `<div class="bar queued" style="margin-top:12px"><i style="width:100%"></i></div>
                <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
-                 <div class="mut"><span class="status-text queue">${esc(queueStatusText(v))}</span> <span aria-hidden="true">·</span> <span>Aguardando vaga disponível na fila...</span></div>
-                 ${v.queue_stage === "transcribe" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
+                 <div class="mut"><span class="status-text queue">${esc(queueStatusText(v))}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("waiting_for_a_free_slot_in_the_queue")}</span></div>
+                 ${v.queue_stage === "transcribe" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">${I18N.ui("skip_transcription")}</button>` : ""}
                </div>`
             : `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
                <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
-                 <div class="mut"><span>${esc(v.message || "Analisando vídeo e preparando transcrição...")}</span> <span aria-hidden="true">·</span> <span class="num">${pct}%</span>${
+                 <div class="mut"><span>${esc(I18N.message(v.message) || I18N.ui("analyzing_video_and_preparing_transcription"))}</span> <span aria-hidden="true">·</span> <span class="num">${pct}%</span>${
                    v.estimated_remaining_seconds > 0 ? ` <span aria-hidden="true">·</span> <span class="num">~${fmt(v.estimated_remaining_seconds)}</span>` : ""
                  }</div>
-                 ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">Pular transcrição</button>` : ""}
+                 ${v.status === "transcribing" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">${I18N.ui("skip_transcription")}</button>` : ""}
                </div>`
           : ""
       }
 
-      ${logsOpen ? renderLogsPanel(logs) : ""}
-
       ${
         isDraft
           ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
-               <div style="font-weight:600;margin-bottom:4px">Rascunho pronto para sua IA via MCP</div>
+               <div style="font-weight:600;margin-bottom:4px">${I18N.ui("draft_ready_for_your_ai_via_mcp")}</div>
                <div class="mut">
-                 ID do vídeo: <code class="mono">${esc(v.id)}</code> · Foco: <strong>${esc(v.options?.focus || "viral")}</strong> · Duração alvo: <span class="num">${esc(v.options?.min_len || 30)}–${esc(v.options?.max_len || 90)}s</span>
+                 ${I18N.ui("video_id")} <code class="mono">${esc(v.id)}</code> ${I18N.ui("focus")} <strong>${esc(v.options?.focus || "viral")}</strong> ${I18N.ui("target_length")} <span class="num">${esc(v.options?.min_len || 30)}–${esc(v.options?.max_len || 90)}s</span>
                </div>
                <div class="mut" style="margin-top:6px">
-                 No seu cliente MCP, peça para a IA chamar <code class="mono">list_drafts</code>, ler <code class="mono">get_video_config_and_transcript</code> e enviar os cortes com <code class="mono">save_ai_clips</code> (ou usar <code class="mono">generate_clips_with_ai</code>).
+                 ${I18N.ui("in_your_mcp_client_ask_the_ai_to_call")} <code class="mono">list_drafts</code>${I18N.ui("read")} <code class="mono">get_video_config_and_transcript</code> ${I18N.ui("and_submit_clips_with")} <code class="mono">save_ai_clips</code> ${I18N.ui("or_use")} <code class="mono">generate_clips_with_ai</code>${I18N.ui("label")}
                </div>
              </div>`
           : ""
@@ -1732,24 +1751,26 @@ async function viewVideo(id) {
       ${
         !v.has_real_media && v.status === "ready"
           ? `<div class="mut" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
-               O arquivo de vídeo original não está disponível no servidor, então os cortes não podem ser renderizados. Importe o vídeo novamente (link ou arquivo MP4/MOV).
+               ${I18N.ui("the_original_video_file_is_not_available_on_the_server")}
              </div>`
           : ""
       }
-      ${v.status === "failed" ? `<div class="err">${esc(v.error)}</div>` : ""}
-      ${v.warning ? `<div class="warn-box"><strong>Aviso:</strong> <span>${esc(v.warning)}</span></div>` : ""}
-    </div>
+      ${v.status === "failed" ? `<div class="err">${esc(I18N.message(v.error))}</div>` : ""}
+    </div>` : ""}
+    ${v.warning ? `<section class="warn-box result-warning">
+      <div><strong>${I18N.ui("warning")}</strong> <span>${esc(I18N.message(v.warning))}</span></div>
+      <button class="btn ghost sm" type="button" id="openWarningLogs">${I18N.ui("result_view_details")}</button>
+    </section>` : ""}
 
-    <details class="card" id="trDetails" data-video-id="${esc(id)}" style="margin-bottom:18px" ${
-      prevTrOpen !== null ? (prevTrOpen ? "open" : "") : tr.segments?.length ? "" : "open"
-    }>
-      <summary style="cursor:pointer;font-weight:600">
-        Transcrição (${tr.segments?.length || 0} trechos · fonte: ${esc(
-          tr.source && tr.source !== "none"
-            ? (isAdmin() ? tr.source : (tr.source === "whisper" || tr.source === "automatic" ? "automática" : tr.source))
-            : "nenhuma"
-        )}${tr.language && tr.language !== "und" ? ` · idioma: ${esc(tr.language)}` : ""})
-      </summary>
+    <dialog class="result-dialog" id="resultLogs" aria-labelledby="resultLogsHeading">
+      ${renderLogsPanel(logs)}
+    </dialog>
+
+    <dialog class="result-dialog result-transcript" id="trDetails" data-video-id="${esc(id)}" aria-labelledby="resultTranscriptHeading">
+      <div class="row result-dialog-head">
+        <strong id="resultTranscriptHeading">${tr.language && tr.language !== "und" ? I18N.ui("transcript_summary_language", transcriptSummary) : I18N.ui("transcript_summary", transcriptSummary)}</strong>
+        <button class="btn ghost sm" type="button" data-close-result-dialog>${I18N.ui("close")}</button>
+      </div>
       <div style="margin-top:12px">
         ${
           tr.segments?.length
@@ -1764,35 +1785,35 @@ async function viewVideo(id) {
                   )
                   .join("")}
                </div>`
-            : `<div class="mut" style="margin-bottom:8px">Este vídeo ainda não tem transcrição. Use "Transcrever novamente" ou cole uma transcrição manual abaixo (uma linha por frase, opcionalmente com <code class="mono">[mm:ss]</code> no início) e salve.</div>`
+            : `<div class="mut" style="margin-bottom:8px">${I18N.ui("this_video_has_no_transcript_yet_use_transcribe_again_or")} <code class="mono">[mm:ss]</code> ${I18N.ui("at_the_start_and_save")}</div>`
         }
-        <label class="field-label">Editar ou colar transcrição</label>
-        <textarea class="field" id="trEdit" data-video-id="${esc(id)}" rows="3" placeholder="[00:05] Frase inicial do vídeo...">${esc(
+        <label class="field-label" for="trEdit">${I18N.ui("edit_or_paste_transcript")}</label>
+        <textarea class="field" id="trEdit" data-video-id="${esc(id)}" rows="3" placeholder="${I18N.ui("transcript_example_placeholder")}">${esc(
           prevTrDirty !== null
             ? prevTrDirty
             : (tr.segments || []).map((s) => `[${fmt(s.start)}] ${s.text}`).join("\n")
         )}</textarea>
         <div class="row" style="margin-top:8px">
-          <button class="btn ghost sm" id="saveTr">Salvar transcrição</button>
-          <button class="btn ghost sm" id="reTr" ${v.has_real_media && !isProcessing ? "" : "disabled"}>Transcrever novamente</button>
+          <button class="btn sm" id="saveTr">${I18N.ui("save_transcript")}</button>
+          <button class="btn ghost sm" id="reTr" ${v.has_real_media && !isProcessing ? "" : "disabled"}>${I18N.ui("transcribe_again")}</button>
         </div>
       </div>
-    </details>
+    </dialog>
 
-    <div class="section-bar">
-      <h2 class="section-title">Cortes sugeridos (${v.clips.length})</h2>
+    <div class="section-bar${viewMode === "grid" ? " clips-grid-toolbar" : ""}">
+      <h2 class="section-title">${I18N.ui("suggested_clips_count", { count: v.clips.length })}</h2>
       ${
         v.clips.length
           ? `<div class="row" style="gap:8px;flex-wrap:wrap">
-               <div class="seg-tabs" role="tablist" aria-label="Modo de exibição dos cortes">
-                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" id="clipViewGrid">Prévias (Grid)</button>
-                 <button type="button" class="seg-tab ${viewMode === "full" ? "active" : ""}" id="clipViewFull">Editor completo</button>
+               <div class="seg-tabs" role="tablist" aria-label="${I18N.ui("clips_display_mode")}">
+                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" id="clipViewGrid">${I18N.ui("previews_grid")}</button>
+                 <button type="button" class="seg-tab ${viewMode === "full" ? "active" : ""}" id="clipViewFull">${I18N.ui("full_editor")}</button>
                </div>
                ${v.clips.length > 1 ? `<select class="field" id="clipSort" style="width:auto;padding:5px 10px;font-size:12.5px">
-                 <option value="score" ${sortMode === "score" ? "selected" : ""}>Ordem: Melhor nota</option>
-                 <option value="chronological" ${sortMode === "chronological" ? "selected" : ""}>Ordem: Cronológica</option>
+                 <option value="score" ${sortMode === "score" ? "selected" : ""}>${I18N.ui("order_top_score")}</option>
+                 <option value="chronological" ${sortMode === "chronological" ? "selected" : ""}>${I18N.ui("order_chronological")}</option>
                </select>` : ""}
-               <button class="btn ghost sm" id="renderAll">Renderizar todos</button>
+               <button class="btn ghost sm" id="renderAll">${I18N.ui("render_all")}</button>
              </div>`
           : ""
       }
@@ -1802,10 +1823,10 @@ async function viewVideo(id) {
         v.clips.map((c) => clipCard(c, v, viewMode, false, tr)).join("") ||
         `<div class="empty-state">${
           isProcessing
-            ? "Aguardando análise concluir..."
+            ? I18N.ui("waiting_for_analysis_to_finish")
             : isDraft
-              ? "Aguardando geração via MCP ou clique em 'Gerar agora na web'."
-              : "Sem cortes encontrados para estes critérios."
+              ? I18N.ui("waiting_for_generation_via_mcp_or_click_generate_now_on")
+              : I18N.ui("no_clips_found_for_these_criteria")
         }</div>`
       }
     </div>
@@ -1818,27 +1839,38 @@ async function viewVideo(id) {
     };
   }
 
-  if (logsOpen && $("#logBox")) {
-    $("#logBox").scrollTop = $("#logBox").scrollHeight;
-  }
-
-  $("#toggleLogs").onclick = () => {
-    if (OPEN_LOGS.has(id)) OPEN_LOGS.delete(id);
-    else OPEN_LOGS.add(id);
-    viewVideo(id).catch((e) => toast(e.message));
+  const transcriptDialog = $("#trDetails");
+  const logsDialog = $("#resultLogs");
+  const showLogsDialog = () => {
+    OPEN_LOGS.add(id);
+    logsDialog.showModal();
+    const logBox = $("#logBox");
+    logBox.scrollTop = logBox.scrollHeight;
   };
+  logsDialog.onclose = () => {
+    if (logsDialog.isConnected && !logsDialog.open) OPEN_LOGS.delete(id);
+  };
+  $("#toggleLogs").onclick = showLogsDialog;
+  $("#openTranscript").onclick = () => transcriptDialog.showModal();
+  const warningDetails = $("#openWarningLogs");
+  if (warningDetails) warningDetails.onclick = showLogsDialog;
+  app.querySelectorAll("[data-close-result-dialog]").forEach((button) => {
+    button.onclick = () => button.closest("dialog").close();
+  });
+  if (logsOpen) showLogsDialog();
+  else if (prevTrOpen) transcriptDialog.showModal();
 
   if ($("#copyLogsBtn")) {
     $("#copyLogsBtn").onclick = () => {
       const admin = isAdmin();
       const txt = logs
         .map((l) => {
-          const step = admin ? (l.step || "info") : I18N.tr(GENERIC_LOG_STEPS[l.step] || l.step || "info");
-          const msg = admin ? l.text : I18N.tr(l.text);
+          const step = admin ? (l.step || "info") : GENERIC_LOG_STEPS[l.step] || l.step || "info";
+          const msg = admin ? l.text : I18N.message(l.text);
           return `${fmtLogTime(l.ts)} [${step}] ${msg}`;
         })
         .join("\n");
-      copyText(txt || "Sem logs ainda.", "Logs copiados");
+      copyText(I18N.resolve(txt || I18N.ui("no_logs_yet")), I18N.ui("logs_copied"));
     };
   }
 
@@ -1846,15 +1878,15 @@ async function viewVideo(id) {
     $("#skipTrBtn").onclick = async () => {
       const btn = $("#skipTrBtn");
       btn.disabled = true;
-      btn.textContent = "Pulando...";
+      btn.textContent = I18N.ui("skipping");
       try {
         await api(`/videos/${id}/skip-transcription`, { method: "POST", body: {} });
-        toast("Pulando transcrição...");
+        toast(I18N.ui("skipping_transcription"));
         viewVideo(id);
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
-        btn.textContent = "Pular transcrição";
+        btn.textContent = I18N.ui("skip_transcription");
       }
     };
   }
@@ -1862,27 +1894,27 @@ async function viewVideo(id) {
   if ($("#clipViewGrid")) {
     $("#clipViewGrid").onclick = () => {
       CLIP_VIEW_MODE.set(id, "grid");
-      viewVideo(id).catch((err) => toast(err.message));
+      viewVideo(id).catch((err) => toast(I18N.error(err)));
     };
   }
   if ($("#clipViewFull")) {
     $("#clipViewFull").onclick = () => {
       CLIP_VIEW_MODE.set(id, "full");
-      viewVideo(id).catch((err) => toast(err.message));
+      viewVideo(id).catch((err) => toast(I18N.error(err)));
     };
   }
 
   if ($("#clipSort")) {
     $("#clipSort").onchange = (e) => {
       CLIP_SORT.set(id, e.target.value === "chronological" ? "chronological" : "score");
-      viewVideo(id).catch((err) => toast(err.message));
+      viewVideo(id).catch((err) => toast(I18N.error(err)));
     };
   }
 
   if (isProcessing) {
     poll = setTimeout(() => {
       if (location.hash === "#/v/" + id) {
-        viewVideo(id).catch((e) => toast(e.message));
+        viewVideo(id).catch((e) => toast(I18N.error(e)));
       }
     }, 1200);
   }
@@ -1890,20 +1922,20 @@ async function viewVideo(id) {
   $("#re").onclick = async () => {
     const btn = $("#re");
     btn.disabled = true;
-    btn.textContent = "Gerando cortes...";
+    btn.textContent = I18N.ui("generating_clips");
     try {
       const maxClips = Number($("#reMaxClips")?.value || v.options?.max_clips || 8);
       const out = await api(`/videos/${id}/reanalyze`, { method: "POST", body: { max_clips: maxClips } });
       if (out?.ai_error) {
-        toast(`IA falhou: ${out.ai_error} (usando modo automático)`, "err");
+        toast(I18N.ui("ai_automatic_fallback", { error: I18N.message(out.ai_error) }), "err");
       } else {
-        toast("Cortes gerados");
+        toast(I18N.ui("clips_generated"));
       }
       viewVideo(id);
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
       btn.disabled = false;
-      btn.textContent = isDraft ? "Gerar agora na web" : "Reanalisar";
+      btn.textContent = isDraft ? I18N.ui("generate_now_on_web") : I18N.ui("re_analyze");
     }
   };
 
@@ -1912,11 +1944,11 @@ async function viewVideo(id) {
     btn.disabled = true;
     try {
       await api(`/videos/${id}/transcribe`, { method: "POST", body: {} });
-      toast("Transcrição iniciada");
+      toast(I18N.ui("transcription_started"));
       OPEN_LOGS.add(id);
       viewVideo(id);
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
       btn.disabled = false;
     }
   };
@@ -1927,16 +1959,17 @@ async function viewVideo(id) {
         method: "PUT",
         body: { text: $("#trEdit").value },
       });
-      toast("Transcrição atualizada");
+      $("#trEdit").dataset.dirty = "0";
+      toast(I18N.ui("transcript_updated"));
       viewVideo(id);
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   };
 
   $("#del").onclick = async () => {
     await api("/videos/" + id, { method: "DELETE" });
-    toast("Vídeo excluído");
+    toast(I18N.ui("video_deleted"));
     location.hash = "#/";
   };
 
@@ -1975,16 +2008,16 @@ async function viewVideo(id) {
           started++;
         } catch (err) {
           if (err && /manutenção|maintenance|shutting down/i.test(err.message || "")) {
-            toast(err.message);
+            toast(I18N.error(err));
             break;
           }
         }
       }
       if (started) {
         if (!CLIP_VIEW_MODE.has(id)) CLIP_VIEW_MODE.set(id, "grid");
-        toast(`${started} renderizações iniciadas`);
+        toast(I18N.ui("renders_started_count", { count: started }));
       } else {
-        toast("Não foi possível iniciar as renderizações");
+        toast(I18N.ui("could_not_start_renders"));
       }
       viewVideo(id);
     };
@@ -2033,8 +2066,8 @@ function clipRenderRequest(options, video) {
 
 function formatCropLabel(cropVal) {
   const pct = Math.round((Number.isFinite(cropVal) ? cropVal : 0.5) * 100);
-  const side = pct < 35 ? "esquerda" : pct > 65 ? "direita" : "centro";
-  return `${pct}% (${side})`;
+  const side = pct < 35 ? I18N.ui("clip_crop_left") : pct > 65 ? I18N.ui("clip_crop_right") : I18N.ui("clip_crop_center");
+  return I18N.ui("clip_crop_position", { percent: pct, side });
 }
 
 const CAPTION_STYLE_HEX = {
@@ -2058,7 +2091,7 @@ function videoPreviewPoster(v) {
 }
 
 function pickSampleCaption(tr, start, end, atSec = null) {
-  const fallback = I18N.tr("Exemplo de legenda aqui").split(/\s+/).filter(Boolean);
+  const fallback = I18N.t("caption_preview_sample").split(/\s+/).filter(Boolean);
   const segs = Array.isArray(tr?.segments) ? tr.segments : [];
   if (!segs.length) return { words: fallback, activeIdx: 1 };
 
@@ -2106,7 +2139,7 @@ function renderLiveStageHtml(c, v) {
         ${
           poster
             ? `<img class="live-stage-media" data-live-img src="${esc(poster)}" alt="">`
-            : `<div class="live-stage-placeholder"><span>Prévia 9:16</span></div>`
+            : `<div class="live-stage-placeholder"><span>${I18N.ui("vertical_preview")}</span></div>`
         }
       </div>
       <div class="live-overlay-title" data-prev-title data-no-i18n hidden></div>
@@ -2138,7 +2171,7 @@ function renderWarnSlot(slotEl, clipId, renderObj, alignLeft = false) {
     slotEl.innerHTML = "";
     return;
   }
-  const text = warnings.map((w) => I18N.tr(String(w))).join(" · ");
+  const text = warnings.map((w) => I18N.message(w)).join(" · ");
   const seenKey = `${clipId}:${renderObj.id}:${text}`;
   if (slotEl.dataset.warnKey === seenKey && slotEl.firstElementChild) {
     slotEl.hidden = false;
@@ -2152,7 +2185,7 @@ function renderWarnSlot(slotEl, clipId, renderObj, alignLeft = false) {
 
   slotEl.innerHTML = `
     <span class="clip-warn-wrap ${alignLeft ? "align-left" : ""} ${startOpen ? "is-open" : ""}" data-warn-wrap>
-      <button type="button" class="clip-warn-btn" data-warn-btn aria-label="${esc(I18N.tr("Ver aviso"))}" aria-expanded="${startOpen ? "true" : "false"}" title="${esc(text)}">!</button>
+      <button type="button" class="clip-warn-btn" data-warn-btn aria-label="${esc(I18N.ui("view_warning"))}" aria-expanded="${startOpen ? "true" : "false"}" title="${esc(text)}">!</button>
       <div class="clip-warn-pop" role="status">
         <span data-no-i18n>${esc(text)}</span>
       </div>
@@ -2207,7 +2240,7 @@ function buildCutsoPlayerHtml(src, { preload = "metadata", className = "", durat
       <video playsinline preload="${esc(preload)}" src="${esc(src)}"></video>
       <div class="cutso-player-hud" data-player-hud>
         <div class="cutso-player-timeline">
-          <div class="cutso-seek" data-vp="seek" role="slider" tabindex="0" aria-label="Progresso do vídeo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="cutso-seek" data-vp="seek" role="slider" tabindex="0" aria-label="${I18N.ui("video_progress")}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div class="cutso-seek-track">
               <div class="cutso-seek-fill" data-vp="fill"></div>
             </div>
@@ -2215,11 +2248,11 @@ function buildCutsoPlayerHtml(src, { preload = "metadata", className = "", durat
           <span class="cutso-player-time num" data-vp="time">0:00 / ${fmt(knownDur)}</span>
         </div>
         <div class="cutso-player-controls">
-          <button type="button" class="cutso-vp-btn" data-vp="rw" aria-label="Voltar 5 segundos" title="Voltar 5 segundos">${VP_ICONS.rw}</button>
-          <button type="button" class="cutso-vp-btn is-primary" data-vp="play" aria-label="Reproduzir" title="Reproduzir">${VP_ICONS.play}</button>
-          <button type="button" class="cutso-vp-btn" data-vp="fw" aria-label="Avançar 5 segundos" title="Avançar 5 segundos">${VP_ICONS.fw}</button>
-          <button type="button" class="cutso-vp-btn" data-vp="mute" aria-label="Silenciar" title="Silenciar" aria-pressed="false">${VP_ICONS.vol}</button>
-          <button type="button" class="cutso-vp-btn" data-vp="fs" aria-label="Tela cheia" title="Tela cheia" aria-pressed="false">${VP_ICONS.fsEnter}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="rw" aria-label="${I18N.ui("rewind_5_seconds")}" title="${I18N.ui("rewind_5_seconds")}">${VP_ICONS.rw}</button>
+          <button type="button" class="cutso-vp-btn is-primary" data-vp="play" aria-label="${I18N.ui("play")}" title="${I18N.ui("play")}">${VP_ICONS.play}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="fw" aria-label="${I18N.ui("forward_5_seconds")}" title="${I18N.ui("forward_5_seconds")}">${VP_ICONS.fw}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="mute" aria-label="${I18N.ui("mute")}" title="${I18N.ui("mute")}" aria-pressed="false">${VP_ICONS.vol}</button>
+          <button type="button" class="cutso-vp-btn" data-vp="fs" aria-label="${I18N.ui("fullscreen")}" title="${I18N.ui("fullscreen")}" aria-pressed="false">${VP_ICONS.fsEnter}</button>
         </div>
       </div>
     </div>
@@ -2263,7 +2296,7 @@ function wireCutsoPlayers(root = document) {
       wrap.classList.toggle("is-playing", playing);
       if (playBtn) {
         playBtn.innerHTML = playing ? VP_ICONS.pause : VP_ICONS.play;
-        const lbl = I18N.tr(playing ? "Pausar" : "Reproduzir");
+        const lbl = playing ? I18N.ui("pause") : I18N.ui("play");
         playBtn.setAttribute("aria-label", lbl);
         playBtn.title = lbl;
       }
@@ -2271,7 +2304,7 @@ function wireCutsoPlayers(root = document) {
         const isMuted = Boolean(video.muted || video.volume === 0);
         muteBtn.innerHTML = isMuted ? VP_ICONS.muted : VP_ICONS.vol;
         muteBtn.setAttribute("aria-pressed", isMuted ? "true" : "false");
-        const lbl = I18N.tr(isMuted ? "Ativar som" : "Silenciar");
+        const lbl = isMuted ? I18N.ui("unmute") : I18N.ui("mute");
         muteBtn.setAttribute("aria-label", lbl);
         muteBtn.title = lbl;
       }
@@ -2280,7 +2313,7 @@ function wireCutsoPlayers(root = document) {
         const inFs = fsEl === wrap || fsEl === video;
         fsBtn.innerHTML = inFs ? VP_ICONS.fsExit : VP_ICONS.fsEnter;
         fsBtn.setAttribute("aria-pressed", inFs ? "true" : "false");
-        const lbl = I18N.tr(inFs ? "Sair da tela cheia" : "Tela cheia");
+        const lbl = inFs ? I18N.ui("exit_fullscreen") : I18N.ui("fullscreen");
         fsBtn.setAttribute("aria-label", lbl);
         fsBtn.title = lbl;
       }
@@ -2435,33 +2468,29 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
   const d = c.end - c.start;
   if (viewMode === "grid" && !isModal) {
     return `
-      <div class="clip-grid-card" id="c${c.id}">
-        <div class="clip-grid-head">
-          <span class="score-box sm">${c.score ?? "-"}</span>
-          <div class="grow" style="min-width:0">
-            <div class="clip-grid-title" data-grid-title data-no-i18n>${esc(c.title || "Corte")}</div>
-            <div class="meta-line" style="margin-top:2px;font-size:11.5px">
-              <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
+      <article class="clip-grid-card" id="c${c.id}">
+        <div class="clip-grid-media">
+          <div class="render-preview-box" data-r>
+            <div class="clip-grid-stage empty">
+              <strong>${I18N.ui("vertical_preview")}</strong>
             </div>
           </div>
+          <span class="score-box sm clip-grid-score">${c.score ?? "-"}</span>
+          <span class="clip-warn-slot clip-grid-warning" data-grid-warn hidden></span>
+          <span class="clip-grid-duration num" data-grid-duration>${fmt(d)}</span>
         </div>
-        <div class="clip-grid-status" data-grid-status>
-          <span class="mut">Não renderizado</span>
+        <h3 class="clip-grid-title" data-grid-title data-no-i18n title="${esc(c.title || I18N.ui("clip"))}">${esc(c.title || I18N.ui("clip"))}</h3>
+        <div class="clip-grid-meta">
+          <span class="num" data-times>${fmt(c.start)}–${fmt(c.end)}</span>
+          <span data-grid-status> · ${I18N.ui("not_rendered")}</span>
         </div>
-        <div class="render-preview-box" data-r>
-          <div class="clip-grid-stage empty">
-            <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
-            <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
-          </div>
+        <div class="clip-grid-actions">
+          <button type="button" class="btn sm clip-grid-primary" data-grid-schedule hidden>${I18N.ui("schedule_post_action")}</button>
+          <button type="button" class="btn ghost sm" data-edit-clip="${c.id}">${I18N.ui("edit")}</button>
+          <a class="btn ghost sm" data-grid-download aria-label="${I18N.ui("download_mp4")}" title="${I18N.ui("download_mp4")}" hidden><span aria-hidden="true">⤓</span></a>
+          <button type="button" class="btn sm clip-grid-primary" data-a="render-quick">${I18N.ui("render")}</button>
         </div>
-        <div class="clip-grid-foot">
-          <div class="clip-grid-actions" data-grid-publish hidden></div>
-          <div class="clip-grid-actions">
-            <button type="button" class="btn ghost sm" data-edit-clip="${c.id}">Editar</button>
-            <button type="button" class="btn sm" data-a="render-quick">Renderizar</button>
-          </div>
-        </div>
-      </div>
+      </article>
     `;
   }
 
@@ -2494,12 +2523,12 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
           : `<div class="clip-editor-head">
                <div class="clip-editor-head-main">
                  <span class="score-box sm">${c.score ?? "-"}</span>
-                 <div class="clip-editor-title" data-card-title data-no-i18n>${esc(c.title || "Corte")}</div>
+                 <div class="clip-editor-title" data-card-title data-no-i18n>${esc(c.title || I18N.ui("clip"))}</div>
                </div>
                <div class="clip-editor-head-meta">
                  <span class="mut num" data-times>${fmt(c.start)}–${fmt(c.end)} (${Math.round(d)} s)</span>
                  <span class="mut" aria-hidden="true">·</span>
-                 <span class="status-text mut" data-head-status>Não renderizado</span>
+                 <span class="status-text mut" data-head-status>${I18N.ui("not_rendered")}</span>
                  <span class="clip-warn-slot" data-head-warn hidden></span>
                </div>
              </div>`
@@ -2510,64 +2539,63 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
           ${renderLiveStageHtml(c, v)}
           <div class="render-pane" data-render-pane hidden></div>
           <div class="clip-render-meta" data-render-meta>
-            <span class="mut">Não renderizado</span>
+            <span class="mut">${I18N.ui("not_rendered")}</span>
             <span class="num">${fmt(Math.max(0, d))}</span>
           </div>
-          <div class="mut" data-title-dur-note style="font-size:11.5px" hidden>Título aparece só nos primeiros 4s</div>
         </div>
 
         <div class="clip-editor-controls">
           <div class="seg-tabs editor-step-tabs" role="tablist">
-            <button type="button" class="seg-tab ${activeTab === "cut" ? "active" : ""}" data-etab="cut" role="tab" aria-selected="${activeTab === "cut"}">1. Trecho</button>
-            <button type="button" class="seg-tab ${activeTab === "look" ? "active" : ""}" data-etab="look" role="tab" aria-selected="${activeTab === "look"}">2. Visual</button>
-            <button type="button" class="seg-tab ${activeTab === "post" ? "active" : ""}" data-etab="post" role="tab" aria-selected="${activeTab === "post"}">3. Publicação</button>
+            <button type="button" class="seg-tab ${activeTab === "cut" ? "active" : ""}" data-etab="cut" role="tab" aria-selected="${activeTab === "cut"}">${I18N.ui("trim")}</button>
+            <button type="button" class="seg-tab ${activeTab === "look" ? "active" : ""}" data-etab="look" role="tab" aria-selected="${activeTab === "look"}">${I18N.ui("look")}</button>
+            <button type="button" class="seg-tab ${activeTab === "post" ? "active" : ""}" data-etab="post" role="tab" aria-selected="${activeTab === "post"}">${I18N.ui("clip_editor_publish")}</button>
           </div>
 
           <div class="editor-tab-panel" data-epanel="cut" ${activeTab === "cut" ? "" : "hidden"}>
-            <p class="mut" style="margin:0">Escolha onde o corte começa e termina.</p>
+            <p class="mut" style="margin:0">${I18N.ui("choose_where_the_clip_starts_and_ends")}</p>
             <div class="times-grid">
               <div>
-                <label class="field-label" style="margin-top:0">Início (segundos)</label>
+                <label class="field-label" style="margin-top:0">${I18N.ui("start_seconds")}</label>
                 <input class="field num" data-f="start" type="number" step="0.1" value="${c.start}">
-                <div class="mut" style="margin-top:5px;font-size:12px"><span>no vídeo:</span> <span class="num" data-start-clock>${fmt(c.start)}</span></div>
+                <div class="mut" style="margin-top:5px;font-size:12px"><span>${I18N.ui("in_video")}</span> <span class="num" data-start-clock>${fmt(c.start)}</span></div>
               </div>
               <div>
-                <label class="field-label" style="margin-top:0">Fim (segundos)</label>
+                <label class="field-label" style="margin-top:0">${I18N.ui("end_seconds")}</label>
                 <input class="field num" data-f="end" type="number" step="0.1" value="${c.end}">
-                <div class="mut" style="margin-top:5px;font-size:12px"><span>no vídeo:</span> <span class="num" data-end-clock>${fmt(c.end)}</span></div>
+                <div class="mut" style="margin-top:5px;font-size:12px"><span>${I18N.ui("in_video")}</span> <span class="num" data-end-clock>${fmt(c.end)}</span></div>
               </div>
             </div>
             <div class="clip-summary-row">
-              <span>Duração do corte</span>
+              <span>${I18N.ui("clip_duration")}</span>
               <strong style="color:var(--acc)" data-cut-duration>${
                 durSecs > 0
-                  ? `<span class="num">${durSecs}</span> <span>segundos</span>`
-                  : `<span class="status-text bad">o fim precisa ser depois do início</span>`
+                  ? `<span class="num">${durSecs}</span> <span>${I18N.ui("seconds")}</span>`
+                  : `<span class="status-text bad">${I18N.ui("end_must_be_after_start")}</span>`
               }</strong>
             </div>
             ${
               c.reason
-                ? `<div class="clip-reason-note"><strong>Por que este trecho:</strong> <span data-no-i18n>${esc(c.reason)}</span></div>`
+                ? `<div class="clip-reason-note"><strong>${I18N.ui("why_this_clip")}</strong> <span data-no-i18n>${esc(c.reason)}</span></div>`
                 : ""
             }
           </div>
 
           <div class="editor-tab-panel" data-epanel="look" ${activeTab === "look" ? "" : "hidden"}>
             <div class="framing-section">
-              <h3 class="framing-title">Enquadramento</h3>
+              <h3 class="framing-title">${I18N.ui("framing")}</h3>
               <div class="framing-grid">
-                <select class="field" data-o="smart_framing" aria-label="Enquadramento inteligente">
-                  <option value="" ${clipSmartFraming === "" ? "selected" : ""}>Padrão do vídeo (${videoSmartFraming === "auto" ? "inteligente" : "manual"})</option>
-                  <option value="auto" ${clipSmartFraming === "auto" ? "selected" : ""}>Enquadramento inteligente</option>
-                  <option value="off" ${clipSmartFraming === "off" ? "selected" : ""}>Enquadramento manual</option>
+                <select class="field" data-o="smart_framing" aria-label="${I18N.ui("smart_framing")}">
+                  <option value="" ${clipSmartFraming === "" ? "selected" : ""}>${I18N.ui("clip_video_framing_default", { mode: videoSmartFraming === "auto" ? I18N.ui("framing_mode_smart") : I18N.ui("framing_mode_manual") })}</option>
+                  <option value="auto" ${clipSmartFraming === "auto" ? "selected" : ""}>${I18N.ui("smart_framing")}</option>
+                  <option value="off" ${clipSmartFraming === "off" ? "selected" : ""}>${I18N.ui("manual_framing")}</option>
                 </select>
-                <select class="field" data-o="mode" aria-label="Formato do recorte" ${autoFraming ? "disabled" : ""}>
-                  <option value="fill" ${defMode === "fill" ? "selected" : ""}>Recortar ao centro 9:16</option>
-                  <option value="blur" ${defMode === "blur" ? "selected" : ""}>Inteiro com fundo desfocado</option>
+                <select class="field" data-o="mode" aria-label="${I18N.ui("crop_format")}" ${autoFraming ? "disabled" : ""}>
+                  <option value="fill" ${defMode === "fill" ? "selected" : ""}>${I18N.ui("crop_to_center_9_16")}</option>
+                  <option value="blur" ${defMode === "blur" ? "selected" : ""}>${I18N.ui("full_frame_with_blurred_background")}</option>
                 </select>
               </div>
               <div data-crop-wrap>
-                <label class="field-label" style="margin-top:0">Posição horizontal do recorte: <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
+                <label class="field-label" style="margin-top:0">${I18N.ui("horizontal_crop_position")} <span class="num" data-croplbl>${formatCropLabel(defCropX)}</span></label>
                 <input type="range" data-o="crop_x" min="0" max="1" step="0.05" value="${defCropX}">
               </div>
               <div class="mut" data-framing-note style="font-size:12px" hidden></div>
@@ -2578,22 +2606,22 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
                 <input type="checkbox" data-o="captions" hidden ${defCaps ? "checked" : ""}>
                 <button type="button" class="switch-btn" data-switch="captions" aria-pressed="${defCaps ? "true" : "false"}">
                   <span class="switch-track"><span class="switch-knob"></span></span>
-                  <span>Legenda</span>
+                  <span>${I18N.ui("captions")}</span>
                 </button>
                 <div class="option-controls ${defCaps ? "" : "is-off"}" data-group="captions">
-                  <select class="field" data-o="caption_style" aria-label="Estilo da legenda" ${defCaps ? "" : "disabled"}>
-                    <option value="yellow" ${defStyle === "yellow" ? "selected" : ""}>Amarela</option>
-                    <option value="white" ${defStyle === "white" ? "selected" : ""}>Branca</option>
-                    <option value="violet" ${defStyle === "violet" ? "selected" : ""}>Lavanda</option>
+                  <select class="field" data-o="caption_style" aria-label="${I18N.ui("caption_style")}" ${defCaps ? "" : "disabled"}>
+                    <option value="yellow" ${defStyle === "yellow" ? "selected" : ""}>${I18N.ui("yellow")}</option>
+                    <option value="white" ${defStyle === "white" ? "selected" : ""}>${I18N.ui("white")}</option>
+                    <option value="violet" ${defStyle === "violet" ? "selected" : ""}>${I18N.ui("lavender")}</option>
                   </select>
-                  <select class="field" data-o="caption_size" aria-label="Tamanho da legenda" ${defCaps ? "" : "disabled"}>
-                    <option value="sm" ${defSize === "sm" ? "selected" : ""}>Pequena</option>
-                    <option value="md" ${defSize === "md" ? "selected" : ""}>Média</option>
-                    <option value="lg" ${defSize === "lg" ? "selected" : ""}>Grande</option>
-                    <option value="xl" ${defSize === "xl" ? "selected" : ""}>Extra Grande</option>
+                  <select class="field" data-o="caption_size" aria-label="${I18N.ui("caption_size")}" ${defCaps ? "" : "disabled"}>
+                    <option value="sm" ${defSize === "sm" ? "selected" : ""}>${I18N.ui("caption_size_small")}</option>
+                    <option value="md" ${defSize === "md" ? "selected" : ""}>${I18N.ui("caption_size_medium")}</option>
+                    <option value="lg" ${defSize === "lg" ? "selected" : ""}>${I18N.ui("caption_size_large")}</option>
+                    <option value="xl" ${defSize === "xl" ? "selected" : ""}>${I18N.ui("caption_size_extra_large")}</option>
                   </select>
                   <input type="checkbox" data-o="uppercase" hidden ${defUpper ? "checked" : ""}>
-                  <button type="button" class="aa-btn" data-switch="uppercase" aria-pressed="${defUpper ? "true" : "false"}" title="Caixa alta" ${defCaps ? "" : "disabled"}>AA</button>
+                  <button type="button" class="aa-btn" data-switch="uppercase" aria-pressed="${defUpper ? "true" : "false"}" title="${I18N.ui("uppercase")}" ${defCaps ? "" : "disabled"}>AA</button>
                 </div>
               </div>
 
@@ -2601,22 +2629,22 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
                 <input type="checkbox" data-o="show_title" hidden ${defShowTitle ? "checked" : ""}>
                 <button type="button" class="switch-btn" data-switch="show_title" aria-pressed="${defShowTitle ? "true" : "false"}">
                   <span class="switch-track"><span class="switch-knob"></span></span>
-                  <span>Título</span>
+                  <span>${I18N.ui("title")}</span>
                 </button>
                 <div class="option-controls ${defShowTitle ? "" : "is-off"}" data-group="show_title">
-                  <select class="field" data-o="title_position" aria-label="Posição do título" ${defShowTitle ? "" : "disabled"}>
-                    <option value="top" ${defTitlePos === "top" ? "selected" : ""}>Topo</option>
-                    <option value="center" ${defTitlePos === "center" ? "selected" : ""}>Centro</option>
-                    <option value="bottom" ${defTitlePos === "bottom" ? "selected" : ""}>Embaixo</option>
+                  <select class="field" data-o="title_position" aria-label="${I18N.ui("title_position")}" ${defShowTitle ? "" : "disabled"}>
+                    <option value="top" ${defTitlePos === "top" ? "selected" : ""}>${I18N.ui("top")}</option>
+                    <option value="center" ${defTitlePos === "center" ? "selected" : ""}>${I18N.ui("center")}</option>
+                    <option value="bottom" ${defTitlePos === "bottom" ? "selected" : ""}>${I18N.ui("bottom")}</option>
                   </select>
-                  <select class="field" data-o="title_duration" aria-label="Duração do título" ${defShowTitle ? "" : "disabled"}>
-                    <option value="always" ${defTitleDur === "always" ? "selected" : ""}>Vídeo todo</option>
-                    <option value="start" ${defTitleDur === "start" ? "selected" : ""}>Só no começo</option>
+                  <select class="field" data-o="title_duration" aria-label="${I18N.ui("title_duration")}" ${defShowTitle ? "" : "disabled"}>
+                    <option value="always" ${defTitleDur === "always" ? "selected" : ""}>${I18N.ui("full_video")}</option>
+                    <option value="start" ${defTitleDur === "start" ? "selected" : ""}>${I18N.ui("start_only_4s")}</option>
                   </select>
-                  <select class="field" data-o="title_background" aria-label="Fundo do título" ${defShowTitle ? "" : "disabled"}>
-                    <option value="none" ${defTitleBg === "none" ? "selected" : ""}>Sem fundo</option>
-                    <option value="dark" ${defTitleBg === "dark" ? "selected" : ""}>Faixa escura</option>
-                    <option value="accent" ${defTitleBg === "accent" ? "selected" : ""}>Cor da legenda</option>
+                  <select class="field" data-o="title_background" aria-label="${I18N.ui("title_background")}" ${defShowTitle ? "" : "disabled"}>
+                    <option value="none" ${defTitleBg === "none" ? "selected" : ""}>${I18N.ui("no_background")}</option>
+                    <option value="dark" ${defTitleBg === "dark" ? "selected" : ""}>${I18N.ui("dark_bar")}</option>
+                    <option value="accent" ${defTitleBg === "accent" ? "selected" : ""}>${I18N.ui("caption_color")}</option>
                   </select>
                 </div>
               </div>
@@ -2625,27 +2653,27 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
                 <input type="checkbox" data-o="show_credits" hidden ${defShowCredits ? "checked" : ""}>
                 <button type="button" class="switch-btn" data-switch="show_credits" aria-pressed="${defShowCredits ? "true" : "false"}">
                   <span class="switch-track"><span class="switch-knob"></span></span>
-                  <span>Créditos</span>
+                  <span>${I18N.ui("credits")}</span>
                 </button>
                 <div class="option-controls ${defShowCredits ? "" : "is-off"}" data-group="show_credits">
-                  <input class="field" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="Créditos (padrão: autor)" ${defShowCredits ? "" : "disabled"}>
+                  <input class="field" data-o="credits_text" value="${esc(defCreditsText)}" placeholder="${I18N.ui("credits_default_author")}" ${defShowCredits ? "" : "disabled"}>
                 </div>
               </div>
             </div>
           </div>
 
           <div class="editor-tab-panel" data-epanel="post" ${activeTab === "post" ? "" : "hidden"}>
-            <p class="mut" style="margin:0">Textos usados no título sobre o vídeo e na publicação.</p>
+            <p class="mut" style="margin:0">${I18N.ui("text_used_for_the_video_title_overlay_and_publishing")}</p>
             <div>
-              <label class="field-label" style="margin-top:0">Título</label>
+              <label class="field-label" style="margin-top:0">${I18N.ui("title")}</label>
               <input class="field" data-f="title" value="${esc(c.title)}">
             </div>
             <div>
-              <label class="field-label" style="margin-top:0">Descrição</label>
+              <label class="field-label" style="margin-top:0">${I18N.ui("description")}</label>
               <textarea class="field" data-f="description" rows="3">${esc(c.description)}</textarea>
             </div>
             <div>
-              <label class="field-label" style="margin-top:0">Hashtags</label>
+              <label class="field-label" style="margin-top:0">${I18N.ui("hashtags")}</label>
               <input class="field" data-f="hashtags" value="${esc(c.hashtags)}">
             </div>
             <div class="clip-post-actions-box" data-render-actions></div>
@@ -2654,10 +2682,10 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
       </div>
 
       <div class="clip-editor-foot">
-        <button type="button" class="btn danger sm" data-a="delclip">Excluir corte</button>
-        <span class="clip-foot-hint">Mudanças no visual ou no tempo pedem nova renderização</span>
-        <button type="button" class="btn ghost sm" data-a="save">Salvar</button>
-        <button type="button" class="btn sm" data-a="render">Renderizar 9:16</button>
+        <button type="button" class="btn danger sm" data-a="delclip">${I18N.ui("delete_clip")}</button>
+        <span class="clip-foot-hint">${I18N.ui("look_or_timing_changes_require_a_new_render")}</span>
+        <button type="button" class="btn ghost sm" data-a="save">${I18N.ui("save")}</button>
+        <button type="button" class="btn sm" data-a="render">${I18N.ui("render_9_16")}</button>
       </div>
     </div>
   `;
@@ -2672,12 +2700,12 @@ function openClipEditModal(c, v, tr, onSync) {
       <div class="clip-editor-head">
         <div class="clip-editor-head-main">
           <span class="score-box sm">${c.score ?? "-"}</span>
-          <h2 class="clip-editor-title">Editar corte</h2>
+          <h2 class="clip-editor-title">${I18N.ui("edit_clip")}</h2>
           <span class="mut" aria-hidden="true">·</span>
-          <span class="status-text mut" data-head-status>Não renderizado</span>
+          <span class="status-text mut" data-head-status>${I18N.ui("not_rendered")}</span>
           <span class="clip-warn-slot" data-head-warn hidden></span>
         </div>
-        <button type="button" class="btn ghost sm" data-close-modal>Fechar</button>
+        <button type="button" class="btn ghost sm" data-close-modal>${I18N.ui("close")}</button>
       </div>
       <div data-modal-body>
         ${clipCard(c, v, "full", true)}
@@ -2747,7 +2775,6 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
   const prevTitleEl = $("[data-prev-title]", el);
   const prevCapEl = $("[data-prev-caption]", el);
   const prevCreditsEl = $("[data-prev-credits]", el);
-  const titleDurNote = $("[data-title-dur-note]", el);
 
   let latestRenders = [];
 
@@ -2783,10 +2810,10 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
     if (framingNote) {
       if (isAuto) {
         framingNote.hidden = false;
-        framingNote.textContent = I18N.tr("No enquadramento inteligente, o recorte acompanha o rosto automaticamente.");
+        framingNote.textContent = I18N.ui("clip_framing_smart_hint");
       } else if (effMode === "blur") {
         framingNote.hidden = false;
-        framingNote.textContent = I18N.tr("No modo fundo desfocado, o vídeo inteiro aparece centralizado sem recorte lateral.");
+        framingNote.textContent = I18N.ui("clip_framing_blur_hint");
       } else {
         framingNote.hidden = true;
       }
@@ -2848,11 +2875,11 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
     if (durEl) {
       durEl.innerHTML =
         dur > 0
-          ? `<span class="num">${dur}</span> <span>${esc(I18N.tr("segundos"))}</span>`
-          : `<span class="status-text bad">${esc(I18N.tr("o fim precisa ser depois do início"))}</span>`;
+          ? `<span class="num">${dur}</span> <span>${esc(I18N.ui("seconds"))}</span>`
+          : `<span class="status-text bad">${esc(I18N.ui("end_must_be_after_start"))}</span>`;
     }
-    if (timesEl) timesEl.textContent = `${fmt(sVal)}–${fmt(eVal)} (${Math.max(0, dur)} s)`;
-    if (cardTitleEl) cardTitleEl.textContent = (f.title || "").trim() || I18N.tr("Corte");
+    if (timesEl) timesEl.textContent = I18N.ui("clip_duration_range", { start: fmt(sVal), end: fmt(eVal), duration: I18N.ui("clip_duration_seconds", { seconds: Math.max(0, dur) }) });
+    if (cardTitleEl) cardTitleEl.textContent = (f.title || "").trim() || I18N.ui("clip");
 
     if (!liveStage) return;
 
@@ -2873,8 +2900,9 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         prevTitleEl.hidden = true;
       } else {
         prevTitleEl.hidden = false;
-        const rawTitle = String(f.title || "").trim() || I18N.tr("Título do corte");
-        prevTitleEl.textContent = o.uppercase ? rawTitle.toUpperCase() : rawTitle;
+        const rawTitle = String(f.title || "").trim();
+        const title = rawTitle || I18N.t("clip_preview_title");
+        prevTitleEl.textContent = o.uppercase ? title.toLocaleUpperCase(I18N.locale()) : title;
         prevTitleEl.className = `live-overlay-title pos-${o.title_position || "top"} bg-${o.title_background || "none"}`;
         if (o.title_background === "accent") {
           prevTitleEl.style.background = highlightHex;
@@ -2884,9 +2912,6 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
           prevTitleEl.style.color = highlightHex;
         }
       }
-    }
-    if (titleDurNote) {
-      titleDurNote.hidden = !(o.show_title && o.title_duration === "start");
     }
 
     if (prevCapEl) {
@@ -2910,7 +2935,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         prevCreditsEl.hidden = true;
       } else {
         prevCreditsEl.hidden = false;
-        const creditStr = String(o.credits_text || "").trim() || v.author || I18N.tr("Autor do vídeo");
+        const creditStr = String(o.credits_text || "").trim() || v.author || I18N.ui("video_author_placeholder");
         prevCreditsEl.textContent = creditStr;
       }
     }
@@ -2982,7 +3007,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       return `
         <div class="render-slot-frame failed">
           <span class="status-text bad">${esc(statusText(r.status))}</span>
-          ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
+          ${r.error ? `<div class="err" style="margin:0">${esc(I18N.message(r.error))}</div>` : ""}
         </div>`;
     }
     if (r.status === "queued") {
@@ -2990,7 +3015,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         <div class="render-slot-frame queued">
           <span class="status-text queue">${esc(queueStatusText({ ...r, queue_stage: "render" }))}</span>
           <div class="bar queued" style="width:100%;max-width:180px"><i style="width:100%"></i></div>
-          <div class="mut" style="font-size:12px">Aguardando vaga na fila de renderização...</div>
+          <div class="mut" style="font-size:12px">${I18N.ui("waiting_for_a_free_slot_in_the_render_queue")}</div>
         </div>`;
     }
     const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
@@ -2998,7 +3023,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       <div class="render-slot-frame active">
         <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
         <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
-        <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
+        <div class="mut" style="font-size:12px">${I18N.ui("generating_9_16_preview")}</div>
       </div>`;
   }
 
@@ -3006,8 +3031,8 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
     if (!r) {
       return `
         <div class="clip-grid-stage empty">
-          <div style="font-weight:600;color:var(--fg);font-size:13px">Prévia 9:16</div>
-          <div class="mut" style="font-size:12px">O processamento e o vídeo aparecerão aqui.</div>
+          <div style="font-weight:600;color:var(--fg);font-size:13px">${I18N.ui("vertical_preview")}</div>
+          <div class="mut" style="font-size:12px">${I18N.ui("processing_status_and_video_will_appear_here")}</div>
         </div>`;
     }
     if (r.status === "completed") {
@@ -3020,7 +3045,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       return `
         <div class="clip-grid-stage failed">
           <span class="status-text bad">${esc(statusText(r.status))}</span>
-          ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
+          ${r.error ? `<div class="err" style="margin:0">${esc(I18N.message(r.error))}</div>` : ""}
         </div>`;
     }
     if (r.status === "queued") {
@@ -3028,7 +3053,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         <div class="clip-grid-stage queued">
           <span class="status-text queue">${esc(queueStatusText({ ...r, queue_stage: "render" }))}</span>
           <div class="bar queued" style="width:100%;max-width:180px"><i style="width:100%"></i></div>
-          <div class="mut" style="font-size:12px">Aguardando vaga na fila de renderização...</div>
+          <div class="mut" style="font-size:12px">${I18N.ui("waiting_for_a_free_slot_in_the_render_queue")}</div>
         </div>`;
     }
     const rPct = Math.max(8, Math.min(99, Number(r.progress ?? 35)));
@@ -3036,7 +3061,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       <div class="clip-grid-stage active">
         <span class="status-text warn"><span>${esc(statusText(r.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
         <div class="bar" style="width:100%;max-width:180px"><i style="width:${rPct}%"></i></div>
-        <div class="mut" style="font-size:12px">Gerando prévia 9:16...</div>
+        <div class="mut" style="font-size:12px">${I18N.ui("generating_9_16_preview")}</div>
       </div>`;
   }
 
@@ -3052,7 +3077,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
                 <span class="mono mut" style="font-size:11.5px">v${ver} · ${fmtDate(r.created_at)}</span>
                 <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : r.status === "queued" ? "queue" : "warn"}" style="font-size:12px">${esc(r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : statusText(r.status))}</span>
               </div>
-              ${r.error ? `<div class="err" style="margin:0">${esc(r.error)}</div>` : ""}
+              ${r.error ? `<div class="err" style="margin:0">${esc(I18N.message(r.error))}</div>` : ""}
               ${
                 r.status === "completed"
                   ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "none", duration: r.duration })}
@@ -3060,8 +3085,8 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
                        <span class="mut num" style="font-size:11.5px">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</span>
                      </div>
                      <div class="row">
-                       <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar MP4</a>
-                       <button class="btn sm grow" data-p="${r.id}">Agendar</button>
+                       <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download_mp4")}</a>
+                       <button class="btn sm grow" data-p="${r.id}">${I18N.ui("schedule_post_action")}</button>
                      </div>`
                   : ""
               }
@@ -3081,54 +3106,36 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         const box = $("[data-r]", el);
         const qBtn = $('[data-a="render-quick"]', el);
         const statusBar = $("[data-grid-status]", el);
-        const publishBar = $("[data-grid-publish]", el);
+        const scheduleBtn = $("[data-grid-schedule]", el);
+        const downloadBtn = $("[data-grid-download]", el);
         const latest = rs[0] || null;
-        if (qBtn) {
-          if (latest?.status === "queued") {
-            qBtn.disabled = true;
-            qBtn.textContent = I18N.tr("Na fila");
-          } else if (latest?.status === "processing") {
-            qBtn.disabled = true;
-            qBtn.textContent = I18N.tr("Renderizando...");
-          } else if (latest?.status === "completed") {
-            qBtn.disabled = false;
-            qBtn.textContent = I18N.tr("Re-renderizar");
-          } else {
-            qBtn.disabled = false;
-            qBtn.textContent = I18N.tr("Renderizar");
-          }
-        }
-        if (statusBar) {
-          if (!latest) {
-            statusBar.innerHTML = `<span class="mut">Não renderizado</span>`;
-          } else if (latest.status === "completed") {
-            statusBar.innerHTML = `
-              <div class="row" style="gap:6px;min-width:0">
-                <span class="status-text ok">${esc(statusText(latest.status))}</span>
-                <span class="clip-warn-slot" data-grid-warn hidden></span>
-              </div>
-              <span class="mut num">${fmt(latest.duration)} · ${(latest.size / 1e6).toFixed(1)} MB</span>`;
-            renderWarnSlot($("[data-grid-warn]", statusBar), c.id, latest, true);
-          } else if (latest.status === "queued") {
-            statusBar.innerHTML = `<span class="status-text queue">${esc(queueStatusText({ ...latest, queue_stage: "render" }))}</span>`;
-          } else if (latest.status === "failed") {
-            statusBar.innerHTML = `<span class="status-text bad">${esc(statusText(latest.status))}</span>`;
-          } else {
-            const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
-            statusBar.innerHTML = `<span class="status-text warn"><span>${esc(statusText(latest.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>`;
-          }
-        }
-        if (publishBar) {
-          if (latest?.status === "completed") {
-            publishBar.hidden = false;
-            publishBar.innerHTML = `
-              <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">Baixar MP4</a>
-              <button type="button" class="btn sm" data-p="${latest.id}">Agendar</button>`;
-            $("[data-p]", publishBar).onclick = () => openSchedule(latest.id, c);
-          } else {
-            publishBar.hidden = true;
-            publishBar.innerHTML = "";
-          }
+        const completed = latest?.status === "completed";
+        const pending = latest?.status === "queued" || latest?.status === "processing";
+        const renderLabel = I18N.ui(completed ? "re_render" : latest?.status === "queued" ? "queued" : pending ? "rendering" : "render");
+        qBtn.disabled = pending;
+        qBtn.textContent = completed ? "↻" : renderLabel;
+        qBtn.title = renderLabel;
+        qBtn.setAttribute("aria-label", renderLabel);
+        qBtn.classList.toggle("clip-grid-primary", !completed);
+        qBtn.classList.toggle("ghost", completed);
+
+        const size = completed && latest.size > 0
+          ? `${new Intl.NumberFormat(I18N.locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(latest.size / 1e6)} MB`
+          : "";
+        const status = completed
+          ? size
+          : latest?.status === "queued"
+            ? queueStatusText({ ...latest, queue_stage: "render" })
+            : latest ? statusText(latest.status) : I18N.ui("not_rendered");
+        statusBar.textContent = status ? ` · ${status}` : "";
+        $("[data-grid-duration]", el).textContent = fmt(completed ? latest.duration ?? c.end - c.start : c.end - c.start);
+        renderWarnSlot($("[data-grid-warn]", el), c.id, completed ? latest : null);
+
+        scheduleBtn.hidden = !completed;
+        downloadBtn.hidden = !completed;
+        if (completed) {
+          scheduleBtn.onclick = () => openSchedule(latest.id, c);
+          downloadBtn.href = fileUrl(`/api/renders/${latest.id}/file?download=true`);
         }
         box.innerHTML = renderGridStage(latest);
         wireCutsoPlayers(box);
@@ -3152,20 +3159,20 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       if (headStatusEl) {
         if (!latest) {
           headStatusEl.className = "status-text mut";
-          headStatusEl.textContent = I18N.tr("Não renderizado");
+          headStatusEl.textContent = I18N.ui("not_rendered");
         } else if (latest.status === "completed") {
           headStatusEl.className = "status-text ok";
-          headStatusEl.textContent = I18N.tr(statusText(latest.status));
+          headStatusEl.textContent = statusText(latest.status);
         } else if (latest.status === "queued") {
           headStatusEl.className = "status-text queue";
-          headStatusEl.textContent = I18N.tr(queueStatusText({ ...latest, queue_stage: "render" }));
+          headStatusEl.textContent = queueStatusText({ ...latest, queue_stage: "render" });
         } else if (latest.status === "failed") {
           headStatusEl.className = "status-text bad";
-          headStatusEl.textContent = I18N.tr(statusText(latest.status));
+          headStatusEl.textContent = statusText(latest.status);
         } else {
           const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
           headStatusEl.className = "status-text warn";
-          headStatusEl.textContent = `${I18N.tr(statusText(latest.status))} · ${rPct}%`;
+          headStatusEl.textContent = I18N.ui("progress_status", { status: statusText(latest.status), progress: rPct });
         }
       }
       renderWarnSlot(headWarnEl, c.id, latest, Boolean(modalCtx));
@@ -3179,16 +3186,16 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         if (metaEl) {
           const f = fields();
           const clipDur = Math.max(0, (Number(f.end) || 0) - (Number(f.start) || 0));
-          metaEl.innerHTML = `<span>${esc(I18N.tr("Prévia ao vivo"))}</span><span class="num">${fmt(clipDur)}</span>`;
+          metaEl.innerHTML = `<span>${esc(I18N.ui("clip_live_preview"))}</span><span class="num">${fmt(clipDur)}</span>`;
         }
         if (actionsEl) {
           actionsEl.hidden = false;
           actionsEl.innerHTML = `
             <div class="clip-post-actions-row">
-              <button type="button" class="btn sm" disabled>Agendar publicação</button>
-              <button type="button" class="btn ghost sm" disabled>Baixar MP4</button>
+              <button type="button" class="btn sm" disabled>${I18N.ui("schedule_post")}</button>
+              <button type="button" class="btn ghost sm" disabled>${I18N.ui("download_mp4")}</button>
             </div>
-            <div class="mut" style="font-size:12px">Renderize o corte 9:16 para liberar o agendamento e o download.</div>
+            <div class="mut" style="font-size:12px">${I18N.ui("render_the_9_16_clip_to_enable_scheduling_and_download")}</div>
           `;
         }
         syncPreviewPaneVisibility();
@@ -3204,9 +3211,9 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       if (tabsWrap) {
         tabsWrap.hidden = false;
         tabsWrap.innerHTML = `
-          <button type="button" class="seg-tab ${activeTab === "render" ? "active" : ""}" data-rtab="render">Renderizado</button>
-          <button type="button" class="seg-tab ${activeTab === "preview" ? "active" : ""}" data-rtab="preview">Prévia visual</button>
-          ${older.length > 0 ? `<button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">Anteriores (${older.length})</button>` : ""}
+          <button type="button" class="seg-tab ${activeTab === "render" ? "active" : ""}" data-rtab="render">${I18N.ui("rendered")}</button>
+          <button type="button" class="seg-tab ${activeTab === "preview" ? "active" : ""}" data-rtab="preview">${I18N.ui("visual_preview")}</button>
+          ${older.length > 0 ? `<button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">${I18N.ui("earlier_renders_count", { count: older.length })}</button>` : ""}
         `;
         tabsWrap.querySelectorAll("[data-rtab]").forEach((btn) => {
           btn.onclick = () => {
@@ -3244,18 +3251,18 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         if (latest.status === "completed") {
           actionsEl.innerHTML = `
             <div class="clip-post-actions-row">
-              <button type="button" class="btn sm" data-p="${latest.id}">Agendar publicação</button>
-              <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">Baixar MP4</a>
+              <button type="button" class="btn sm" data-p="${latest.id}">${I18N.ui("schedule_post")}</button>
+              <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">${I18N.ui("download_mp4")}</a>
             </div>
           `;
           $("[data-p]", actionsEl).onclick = () => openSchedule(latest.id, { ...c, ...fields() });
         } else {
           actionsEl.innerHTML = `
             <div class="clip-post-actions-row">
-              <button type="button" class="btn sm" disabled>Agendar publicação</button>
-              <button type="button" class="btn ghost sm" disabled>Baixar MP4</button>
+              <button type="button" class="btn sm" disabled>${I18N.ui("schedule_post")}</button>
+              <button type="button" class="btn ghost sm" disabled>${I18N.ui("download_mp4")}</button>
             </div>
-            <div class="mut" style="font-size:12px">Renderize o corte 9:16 para liberar o agendamento e o download.</div>
+            <div class="mut" style="font-size:12px">${I18N.ui("render_the_9_16_clip_to_enable_scheduling_and_download")}</div>
           `;
         }
       }
@@ -3268,7 +3275,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         }, 1800);
       }
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   }
 
@@ -3279,9 +3286,12 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         const cardEl = document.getElementById("c" + c.id) || el;
         if (!document.body.contains(cardEl)) return;
         const titleEl = $("[data-grid-title]", cardEl);
-        if (titleEl) titleEl.textContent = c.title || "Corte";
+        if (titleEl) {
+          titleEl.textContent = c.title || I18N.ui("clip");
+          titleEl.title = titleEl.textContent;
+        }
         const timesEl = $("[data-times]", cardEl);
-        if (timesEl) timesEl.textContent = `${fmt(c.start)}–${fmt(c.end)} (${Math.round(c.end - c.start)} s)`;
+        if (timesEl) timesEl.textContent = `${fmt(c.start)}–${fmt(c.end)}`;
         if (cardEl === el) renders();
       });
     };
@@ -3298,15 +3308,15 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
     Object.assign(c, updated);
     const timesEl = $("[data-times]", el);
     if (timesEl) {
-      timesEl.textContent = `${fmt(c.start)}–${fmt(c.end)} (${Math.round(c.end - c.start)} s)`;
+      timesEl.textContent = I18N.ui("clip_duration_range", { start: fmt(c.start), end: fmt(c.end), duration: I18N.ui("clip_duration_seconds", { seconds: Math.round(c.end - c.start) }) });
     }
     modalCtx?.onSync?.();
     if (showSavedFeedback && saveBtn) {
       clearTimeout(saveBtn._savedTimer);
-      saveBtn.textContent = I18N.tr("Salvo ✓");
+      saveBtn.textContent = I18N.ui("saved");
       saveBtn._savedTimer = setTimeout(() => {
         if (document.body.contains(saveBtn)) {
-          saveBtn.textContent = I18N.tr("Salvar");
+          saveBtn.textContent = I18N.ui("save");
         }
       }, 2000);
     }
@@ -3315,13 +3325,13 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
   if (saveBtn) {
     saveBtn.onclick = async () => {
       saveBtn.disabled = true;
-      saveBtn.textContent = I18N.tr("Salvando...");
+      saveBtn.textContent = I18N.ui("saving");
       try {
         await saveClipState(true);
-        toast("Corte salvo");
+        toast(I18N.ui("clip_saved"));
       } catch (e) {
-        saveBtn.textContent = I18N.tr("Salvar");
-        toast(e.message);
+        saveBtn.textContent = I18N.ui("save");
+        toast(I18N.error(e));
       } finally {
         saveBtn.disabled = false;
       }
@@ -3338,11 +3348,11 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
           body: clipRenderRequest(clipOptions(), v),
         });
         CLIP_PREVIEW_TAB.set(c.id, "render");
-        toast("Renderização iniciada");
+        toast(I18N.ui("rendering_started"));
         renders();
         modalCtx?.onSync?.();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
       } finally {
         renderBtn.disabled = false;
       }
@@ -3374,10 +3384,10 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         }, v);
         await api(`/clips/${c.id}/render`, { method: "POST", body: reqOpts });
         CLIP_PREVIEW_TAB.set(c.id, "render");
-        toast("Renderização iniciada");
+        toast(I18N.ui("rendering_started"));
         renders();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
       } finally {
         if (document.body.contains(quickRenderBtn)) quickRenderBtn.disabled = false;
       }
@@ -3390,35 +3400,36 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       delClipBtn.disabled = true;
       try {
         await api(`/clips/${c.id}`, { method: "DELETE" });
-        toast("Corte excluído");
+        toast(I18N.ui("clip_deleted"));
         if (modalCtx?.onDelete) modalCtx.onDelete();
         else viewVideo(v.id);
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         delClipBtn.disabled = false;
       }
     };
   }
 
+  if (!isGridCard) I18N.onChange(el, () => updateLivePreview());
   renders();
 }
 
 // ---------- exportados ----------
 async function viewExports() {
-  renderShell("exports", "Exportados");
+  renderShell("exports", I18N.ui("exports"));
   const rs = await api("/renders");
   if (!rs.length) {
     app.innerHTML = `<div class="empty-state">
-      <p style="margin:0 0 8px;color:var(--fg);font-weight:600">Nenhum vídeo exportado ainda.</p>
-      <p class="mut" style="margin:0 0 14px">Abra um projeto em Cortar vídeo e clique em Renderizar 9:16.</p>
-      <a class="btn" href="#/">Ir para Cortar vídeo</a>
+      <p style="margin:0 0 8px;color:var(--fg);font-weight:600">${I18N.ui("no_videos_exported_yet")}</p>
+      <p class="mut" style="margin:0 0 14px">${I18N.ui("open_a_project_in_cut_video_and_click_render_9")}</p>
+      <a class="btn" href="#/">${I18N.ui("go_to_cut_video")}</a>
     </div>`;
     return;
   }
 
   app.innerHTML = `
     <div class="section-bar">
-      <h2 class="section-title">Vídeos renderizados (${rs.length})</h2>
+      <h2 class="section-title">${I18N.ui("rendered_videos_count", { count: rs.length })}</h2>
     </div>
     <div class="exports-grid">
       ${rs
@@ -3426,7 +3437,7 @@ async function viewExports() {
           (r) => `
         <div class="card render-preview-box">
           <div>
-            <div class="project-title">${esc(r.clip_title || "Corte")}</div>
+            <div class="project-title">${esc(r.clip_title || I18N.ui("clip"))}</div>
             <div class="meta-line" style="margin-top:4px">
               <span class="status-text ${r.status === "completed" ? "ok" : r.status === "failed" ? "bad" : r.status === "queued" ? "queue" : "warn"}">${
                 esc(r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : r.status === "processing" ? `${statusText(r.status)} (${Math.max(8, Math.min(99, Number(r.progress ?? 35)))}%)` : statusText(r.status))
@@ -3439,21 +3450,21 @@ async function viewExports() {
             r.status === "completed"
               ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "metadata", duration: r.duration })}
                  <div class="row">
-                   <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">Baixar</a>
-                   <a class="btn ghost sm" href="#/v/${r.video_id}">Abrir</a>
-                   <button type="button" class="btn danger sm" data-del-render="${r.id}">Excluir</button>
+                   <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download")}</a>
+                   <a class="btn ghost sm" href="#/v/${r.video_id}">${I18N.ui("open")}</a>
+                   <button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>
                  </div>`
               : `${
                   r.error
-                    ? `<div class="err">${esc(r.error)}</div>`
+                    ? `<div class="err">${esc(I18N.message(r.error))}</div>`
                     : r.status === "queued"
                       ? `<div class="bar queued"><i style="width:100%"></i></div>
-                         <div class="mut" style="font-size:12px">Aguardando vaga na fila de renderização...</div>`
+                         <div class="mut" style="font-size:12px">${I18N.ui("waiting_for_a_free_slot_in_the_render_queue")}</div>`
                       : `<div class="bar"><i style="width:${Math.max(8, Math.min(99, Number(r.progress ?? 35)))}%"></i></div>`
                 }
                  <div class="row">
-                   <a class="btn ghost sm grow" href="#/v/${r.video_id}">Abrir</a>
-                   <button type="button" class="btn danger sm" data-del-render="${r.id}">Excluir</button>
+                   <a class="btn ghost sm grow" href="#/v/${r.video_id}">${I18N.ui("open")}</a>
+                   <button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>
                  </div>`
           }
         </div>`
@@ -3469,10 +3480,10 @@ async function viewExports() {
       b.disabled = true;
       try {
         await api("/renders/" + b.dataset.delRender, { method: "DELETE" });
-        toast("Vídeo renderizado excluído");
+        toast(I18N.ui("rendered_video_deleted"));
         viewExports();
       } catch (err) {
-        toast(err.message);
+        toast(I18N.error(err));
         b.disabled = false;
       }
     };
@@ -3499,10 +3510,10 @@ function renderPostsoChannelPicker(hostEl, acc) {
   hostEl.hidden = false;
   hostEl.innerHTML = `
     <div class="row" style="justify-content:space-between;margin:10px 0 6px">
-      <label class="field-label" style="margin:0">Canais do Postso (${chs.length})</label>
+      <label class="field-label" style="margin:0">${I18N.ui("postso_channels_count", { count: chs.length })}</label>
       <div class="row" style="gap:8px">
-        <button type="button" class="btn ghost sm" data-ch-all style="padding:2px 8px;font-size:11.5px">Todos</button>
-        <button type="button" class="btn ghost sm" data-ch-none style="padding:2px 8px;font-size:11.5px">Limpar</button>
+        <button type="button" class="btn ghost sm" data-ch-all style="padding:2px 8px;font-size:11.5px">${I18N.ui("all")}</button>
+        <button type="button" class="btn ghost sm" data-ch-none style="padding:2px 8px;font-size:11.5px">${I18N.ui("clear")}</button>
       </div>
     </div>
     <div class="postso-ch-list">
@@ -3530,7 +3541,7 @@ function getSelectedChannelIds(hostEl, acc) {
 async function openSchedule(renderId, clip) {
   const accs = await api("/accounts");
   if (!accs.length) {
-    toast("Conecte uma conta primeiro");
+    toast(I18N.ui("connect_an_account_first"));
     location.hash = "#/accounts";
     return;
   }
@@ -3542,20 +3553,20 @@ async function openSchedule(renderId, clip) {
 
   dlg.innerHTML = `
     <div class="modal-card">
-      <h2>Agendar publicação</h2>
-      <label class="field-label">Conta</label>
-      <select class="field" id="ac">${accs.map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider === "postiz" && a.channels?.length ? `${a.channels.length} canais` : a.provider)})</option>`).join("")}</select>
+      <h2>${I18N.ui("schedule_post")}</h2>
+      <label class="field-label">${I18N.ui("account")}</label>
+      <select class="field" id="ac">${accs.map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider === "postiz" && a.channels?.length ? I18N.ui("channel_count", { count: a.channels.length }) : a.provider)})</option>`).join("")}</select>
       <div id="acChannels" hidden></div>
-      <label class="field-label">Título</label>
+      <label class="field-label">${I18N.ui("title")}</label>
       <input class="field" id="ti" value="${esc(clip.title)}">
-      <label class="field-label">Legenda</label>
+      <label class="field-label">${I18N.ui("captions")}</label>
       <textarea class="field" id="de" rows="3">${esc((clip.description || "") + "\n\n" + (clip.hashtags || ""))}</textarea>
-      <label class="field-label">Data e hora</label>
+      <label class="field-label">${I18N.ui("date_and_time")}</label>
       <input class="field" id="wh" type="datetime-local" value="${nowStr}">
       <div class="row" style="margin-top:16px">
-        <button class="btn" id="ok">Agendar</button>
-        <button class="btn ghost" id="now">Publicar agora</button>
-        <button class="btn ghost" id="x">Cancelar</button>
+        <button class="btn" id="ok">${I18N.ui("schedule_post_action")}</button>
+        <button class="btn ghost" id="now">${I18N.ui("publish_now")}</button>
+        <button class="btn ghost" id="x">${I18N.ui("cancel")}</button>
       </div>
     </div>
   `;
@@ -3584,9 +3595,9 @@ async function openSchedule(renderId, clip) {
         },
       });
       dlg.remove();
-      toast("Publicação agendada");
+      toast(I18N.ui("post_scheduled"));
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   };
   $("#ok", dlg).onclick = () => send(new Date($("#wh", dlg).value).getTime() / 1000);
@@ -3612,8 +3623,61 @@ const SHORT_NAMES = {
   threads: "Threads",
 };
 
+const PROVIDER_COPY = {
+  youtube: {
+    name: I18N.ui("provider_name_youtube"),
+    notes: I18N.ui("provider_notes_youtube"),
+    fields: {
+      client_id: { label: I18N.ui("provider_field_youtube_client_id") },
+      client_secret: { label: I18N.ui("provider_field_youtube_client_secret") },
+      refresh_token: { label: I18N.ui("provider_field_youtube_refresh_token"), help: I18N.ui("provider_help_youtube_refresh_token") },
+    },
+  },
+  facebook: {
+    name: I18N.ui("provider_name_facebook"),
+    notes: I18N.ui("provider_notes_facebook"),
+    fields: {
+      page_id: { label: I18N.ui("provider_field_facebook_page_id") },
+      page_token: { label: I18N.ui("provider_field_facebook_page_token"), help: I18N.ui("provider_help_facebook_page_token") },
+    },
+  },
+  instagram: {
+    name: I18N.ui("provider_name_instagram"),
+    notes: I18N.ui("provider_notes_instagram"),
+    fields: {
+      ig_user_id: { label: I18N.ui("provider_field_instagram_ig_user_id") },
+      access_token: { label: I18N.ui("provider_field_instagram_access_token"), help: I18N.ui("provider_help_instagram_access_token") },
+    },
+  },
+  tiktok: {
+    name: I18N.ui("provider_name_tiktok"),
+    notes: I18N.ui("provider_notes_tiktok"),
+    fields: {
+      client_key: { label: I18N.ui("provider_field_tiktok_client_key") },
+      client_secret: { label: I18N.ui("provider_field_tiktok_client_secret") },
+      refresh_token: { label: I18N.ui("provider_field_tiktok_refresh_token"), help: I18N.ui("provider_help_tiktok_refresh_token") },
+    },
+  },
+  postiz: {
+    name: I18N.ui("provider_name_postiz"),
+    notes: I18N.ui("provider_notes_postiz"),
+    fields: {
+      base_url: { label: I18N.ui("provider_field_postiz_base_url"), help: I18N.ui("provider_help_postiz_base_url") },
+      api_key: { label: I18N.ui("provider_field_postiz_api_key") },
+    },
+  },
+  webhook: {
+    name: I18N.ui("provider_name_webhook"),
+    notes: I18N.ui("provider_notes_webhook"),
+    fields: {
+      url: { label: I18N.ui("provider_field_webhook_url") },
+      secret: { label: I18N.ui("provider_field_webhook_secret") },
+    },
+  },
+};
+
 async function viewAccounts() {
-  renderShell("accounts", "Contas conectadas");
+  renderShell("accounts", I18N.ui("connected_accounts"));
   const [provs, accs] = await Promise.all([api("/providers"), api("/accounts")]);
   const mainOrder = ["youtube", "tiktok", "instagram", "facebook"];
   const mainProvs = mainOrder.map((id) => provs.find((p) => p.id === id)).filter(Boolean);
@@ -3630,27 +3694,27 @@ async function viewAccounts() {
       <div class="modal-card">
         <div class="row" style="margin-bottom:6px">
           ${PLATFORM_ICONS[p.id] ? `<span>${PLATFORM_ICONS[p.id]}</span>` : ""}
-          <h2 style="margin:0">${esc(p.name)}</h2>
+          <h2 style="margin:0">${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</h2>
         </div>
-        <div class="mut" style="margin-bottom:10px">${esc(p.notes)}</div>
-        <label class="field-label">Nome da conta</label>
+        <div class="mut" style="margin-bottom:10px">${esc(PROVIDER_COPY[p.id]?.notes ?? p.notes)}</div>
+        <label class="field-label">${I18N.ui("account_name")}</label>
         <input class="field" id="lb" value="${esc(isPostiz ? "Postso" : SHORT_NAMES[p.id] || p.name)}">
         ${p.fields
           .map(
-            (f) => `<label class="field-label">${esc(f.label)}</label>
-          <input class="field ${f.secret ? "secret-input" : ""}" data-k="${f.key}" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" placeholder="${esc(f.help || "")}">`
+            (f) => `<label class="field-label">${esc(PROVIDER_COPY[p.id]?.fields[f.key]?.label ?? f.label)}</label>
+          <input class="field ${f.secret ? "secret-input" : ""}" data-k="${f.key}" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" placeholder="${esc(PROVIDER_COPY[p.id]?.fields[f.key]?.help ?? f.help ?? "")}">`
           )
           .join("")}
         ${
           p.id === "webhook"
-            ? `<label class="field-label">Rede</label>
-             <select class="field" id="nw">${p.networks.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select>`
+            ? `<label class="field-label">${I18N.ui("network")}</label>
+             <select class="field" id="nw">${p.networks.map((n) => `<option value="${esc(n)}">${esc(SHORT_NAMES[n] || (n === "qualquer" ? I18N.ui("provider_network_any") : n))}</option>`).join("")}</select>`
             : ""
         }
         <div class="err" id="er"></div>
         <div class="row" style="margin-top:16px">
-          <button class="btn" id="ok">${isPostiz ? "Conectar e sincronizar" : "Salvar"}</button>
-          <button class="btn ghost" id="x">Cancelar</button>
+          <button class="btn" id="ok">${isPostiz ? I18N.ui("connect_sync") : I18N.ui("save")}</button>
+          <button class="btn ghost" id="x">${I18N.ui("cancel")}</button>
         </div>
       </div>
     `;
@@ -3662,7 +3726,7 @@ async function viewAccounts() {
         [...dlg.querySelectorAll("[data-k]")].map((i) => [i.dataset.k, i.value.trim()])
       );
       btn.disabled = true;
-      if (isPostiz) btn.textContent = "Sincronizando...";
+      if (isPostiz) btn.textContent = I18N.ui("syncing");
       $("#er", dlg).textContent = "";
       try {
         const res = await api("/accounts", {
@@ -3677,14 +3741,14 @@ async function viewAccounts() {
         dlg.remove();
         toast(
           isPostiz && res.channels?.length
-            ? `Postso conectado (${res.channels.length} canais)`
-            : "Conta conectada"
+            ? I18N.ui("postso_connected", { count: res.channels.length })
+            : I18N.ui("account_connected")
         );
         viewAccounts();
       } catch (e) {
-        $("#er", dlg).textContent = e.message;
+        $("#er", dlg).textContent = I18N.error(e);
         btn.disabled = false;
-        btn.textContent = isPostiz ? "Conectar e sincronizar" : "Salvar";
+        btn.textContent = isPostiz ? I18N.ui("connect_sync") : I18N.ui("save");
       }
     };
   }
@@ -3696,15 +3760,15 @@ async function viewAccounts() {
       <div class="modal-card">
         <div class="row" style="margin-bottom:8px">
           ${PLATFORM_ICONS[p.id] ? `<span>${PLATFORM_ICONS[p.id]}</span>` : ""}
-          <h2 style="margin:0">${esc(p.name)}</h2>
+          <h2 style="margin:0">${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</h2>
         </div>
-        <p class="mut" style="margin:0 0 12px">${esc(p.notes)}</p>
+        <p class="mut" style="margin:0 0 12px">${esc(PROVIDER_COPY[p.id]?.notes ?? p.notes)}</p>
         <div class="mut" style="margin-bottom:14px">
-          Campos necessários: ${p.fields.map((f) => `<strong style="color:var(--fg)">${esc(f.label)}</strong>`).join(", ")}
+          ${I18N.ui("provider_required_fields", { fields: p.fields.map(f => PROVIDER_COPY[p.id]?.fields[f.key]?.label ?? f.label).join(", ") })}
         </div>
         <div class="row">
-          <button class="btn" id="connFromInfo">Conectar</button>
-          <button class="btn ghost" id="closeInfo">Fechar</button>
+          <button class="btn" id="connFromInfo">${I18N.ui("connect")}</button>
+          <button class="btn ghost" id="closeInfo">${I18N.ui("close")}</button>
         </div>
       </div>
     `;
@@ -3718,11 +3782,11 @@ async function viewAccounts() {
 
   app.innerHTML = `
     <div class="networks-head">
-      <h2>${accs.length ? `Contas conectadas (${accs.length})` : "Nenhuma conta conectada."}</h2>
+      <h2>${accs.length ? I18N.ui("connected_accounts_count", { count: accs.length }) : I18N.ui("no_accounts_connected")}</h2>
       <div class="mut">${
         accs.length
-          ? "Clique em uma rede abaixo para adicionar outra conta ou gerencie suas conexões."
-          : "Escolha uma rede abaixo para conectar a primeira."
+          ? I18N.ui("click_a_network_below_to_add_another_account_or_manage")
+          : I18N.ui("choose_a_network_below_to_connect_your_first_one")
       }</div>
     </div>
 
@@ -3739,7 +3803,7 @@ async function viewAccounts() {
                     <strong>${esc(a.label)}</strong>
                     <span class="mut">${
                       isPostso
-                        ? `${a.channels.length} canais sincronizados`
+                        ? I18N.ui("synced_channel_count", { count: a.channels.length })
                         : `${esc(SHORT_NAMES[a.provider] || a.provider)}${a.network && a.network !== a.provider ? ` · ${esc(a.network)}` : ""}`
                     }</span>
                   </div>
@@ -3752,8 +3816,8 @@ async function viewAccounts() {
                   }
                 </div>
                 <div class="row" style="gap:8px">
-                  ${a.provider === "postiz" ? `<button class="btn ghost sm" data-sync="${a.id}">↻ Sincronizar</button>` : ""}
-                  <button class="btn danger sm" data-del="${a.id}">Remover</button>
+                  ${a.provider === "postiz" ? `<button class="btn ghost sm" data-sync="${a.id}">${I18N.ui("sync")}</button>` : ""}
+                  <button class="btn danger sm" data-del="${a.id}">${I18N.ui("remove")}</button>
                 </div>
               </div>`;
               })
@@ -3770,17 +3834,17 @@ async function viewAccounts() {
           const totalCount = directCount + postsoCount;
           const subText =
             directCount > 0 && postsoCount > 0
-              ? `${totalCount} contas conectadas`
+              ? I18N.ui("account_count", { count: totalCount })
               : directCount === 1
-                ? "1 conta conectada"
+                ? I18N.ui("connected_account")
                 : directCount > 1
-                  ? `${directCount} contas conectadas`
+                  ? I18N.ui("account_count", { count: directCount })
                   : postsoCount > 0
-                    ? `${postsoCount} via Postso`
-                    : "0 de 1 conta";
+                    ? I18N.ui("account_count_postso", { count: postsoCount })
+                    : I18N.ui("of_1_account");
           return `
           <div class="network-card ${totalCount ? "connected" : ""}" data-add="${p.id}" role="button" tabindex="0">
-            <button type="button" class="net-info-btn" data-info="${p.id}" aria-label="Informações" title="Requisitos da API">i</button>
+            <button type="button" class="net-info-btn" data-info="${p.id}" aria-label="${I18N.ui("information")}" title="${I18N.ui("api_requirements")}">i</button>
             <div class="net-icon">${PLATFORM_ICONS[p.id] || ""}</div>
             <div class="net-name">${esc(SHORT_NAMES[p.id] || p.name)}</div>
             <div class="net-sub ${totalCount ? "ok" : ""}">${esc(subText)}</div>
@@ -3790,17 +3854,17 @@ async function viewAccounts() {
     </div>
 
     <div style="margin-top:24px">
-      <div class="mut" style="font-weight:600;margin-bottom:10px">Publicação externa (opcional)</div>
+      <div class="mut" style="font-weight:600;margin-bottom:10px">${I18N.ui("external_publishing_optional")}</div>
       <div class="ext-grid">
         ${extProvs
           .map(
             (p) => `
           <div class="ext-card">
             <div class="grow">
-              <div style="font-weight:600;margin-bottom:2px">${esc(p.name)}</div>
-              <div class="mut" style="font-size:12px">${esc(p.notes)}</div>
+              <div style="font-weight:600;margin-bottom:2px">${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</div>
+              <div class="mut" style="font-size:12px">${esc(PROVIDER_COPY[p.id]?.notes ?? p.notes)}</div>
             </div>
-            <button class="btn ghost sm" data-add="${p.id}">Conectar</button>
+            <button class="btn ghost sm" data-add="${p.id}">${I18N.ui("connect")}</button>
           </div>`
           )
           .join("")}
@@ -3812,7 +3876,7 @@ async function viewAccounts() {
     b.onclick = async (e) => {
       e.stopPropagation();
       await api("/accounts/" + b.dataset.del, { method: "DELETE" });
-      toast("Conta removida");
+      toast(I18N.ui("account_removed"));
       viewAccounts();
     };
   });
@@ -3823,10 +3887,10 @@ async function viewAccounts() {
       b.disabled = true;
       try {
         const res = await api(`/accounts/${b.dataset.sync}/sync`, { method: "POST" });
-        toast(`Postso sincronizado (${res.channels?.length || 0} canais)`);
+        toast(I18N.ui("postso_synced", { count: res.channels?.length || 0 }));
         viewAccounts();
       } catch (err) {
-        toast(err.message);
+        toast(I18N.error(err));
         b.disabled = false;
       }
     };
@@ -3878,13 +3942,13 @@ const AGENDA_STATE = {
 async function openNewPostFromAgenda(defaultDateKey) {
   const [accs, renders] = await Promise.all([api("/accounts"), api("/renders")]);
   if (!accs.length) {
-    toast("Conecte uma conta primeiro");
+    toast(I18N.ui("connect_an_account_first"));
     location.hash = "#/accounts";
     return;
   }
   const completed = renders.filter((r) => r.status === "completed");
   if (!completed.length) {
-    toast("Renderize um corte 9:16 antes de agendar");
+    toast(I18N.ui("render_a_9_16_clip_before_scheduling"));
     location.hash = "#/exports";
     return;
   }
@@ -3897,28 +3961,28 @@ async function openNewPostFromAgenda(defaultDateKey) {
   dlg.className = "modal-backdrop";
   dlg.innerHTML = `
     <div class="modal-card">
-      <h2 style="margin-top:0">Novo post agendado</h2>
-      <label class="field-label">Vídeo renderizado</label>
+      <h2 style="margin-top:0">${I18N.ui("new_scheduled_post")}</h2>
+      <label class="field-label">${I18N.ui("rendered_video")}</label>
       <select class="field" id="agRend">${completed
         .map(
-          (r) => `<option value="${r.id}">${esc(r.clip_title || "Corte")} (${fmt(r.duration)})</option>`
+          (r) => `<option value="${r.id}">${esc(r.clip_title || I18N.ui("clip"))} (${fmt(r.duration)})</option>`
         )
         .join("")}</select>
-      <label class="field-label">Conta</label>
+      <label class="field-label">${I18N.ui("account")}</label>
       <select class="field" id="agAcc">${accs
-        .map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider === "postiz" && a.channels?.length ? `${a.channels.length} canais` : SHORT_NAMES[a.provider] || a.provider)})</option>`)
+        .map((a) => `<option value="${a.id}">${esc(a.label)} (${esc(a.provider === "postiz" && a.channels?.length ? I18N.ui("channel_count", { count: a.channels.length }) : SHORT_NAMES[a.provider] || a.provider)})</option>`)
         .join("")}</select>
       <div id="agChannels" hidden></div>
-      <label class="field-label">Título</label>
+      <label class="field-label">${I18N.ui("title")}</label>
       <input class="field" id="agTi" value="${esc(completed[0].clip_title || "")}">
-      <label class="field-label">Legenda</label>
+      <label class="field-label">${I18N.ui("captions")}</label>
       <textarea class="field" id="agDe" rows="2"></textarea>
-      <label class="field-label">Data e hora</label>
+      <label class="field-label">${I18N.ui("date_and_time")}</label>
       <input class="field" id="agWh" type="datetime-local" value="${defaultDt}">
       <div class="row" style="margin-top:16px">
-        <button class="btn" id="agOk">Agendar</button>
-        <button class="btn ghost" id="agNow">Publicar agora</button>
-        <button class="btn ghost" id="agX">Cancelar</button>
+        <button class="btn" id="agOk">${I18N.ui("schedule_post_action")}</button>
+        <button class="btn ghost" id="agNow">${I18N.ui("publish_now")}</button>
+        <button class="btn ghost" id="agX">${I18N.ui("cancel")}</button>
       </div>
     </div>
   `;
@@ -3952,10 +4016,10 @@ async function openNewPostFromAgenda(defaultDateKey) {
         },
       });
       dlg.remove();
-      toast("Publicação agendada");
+      toast(I18N.ui("post_scheduled"));
       viewPosts();
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   };
   $("#agOk", dlg).onclick = () => send(new Date($("#agWh", dlg).value).getTime() / 1000);
@@ -3964,7 +4028,7 @@ async function openNewPostFromAgenda(defaultDateKey) {
 }
 
 async function viewPosts() {
-  renderShell("posts", "Agenda de publicações");
+  renderShell("posts", I18N.ui("publishing_schedule"));
   const [ps, renders, videos] = await Promise.all([
     api("/posts"),
     api("/renders").catch(() => []),
@@ -3982,7 +4046,6 @@ async function viewPosts() {
 
   const cursor = new Date(AGENDA_STATE.cursor);
   cursor.setHours(0, 0, 0, 0);
-  const loc = I18N.locale();
 
   let cells = [];
   let rangeTitle = "";
@@ -3992,7 +4055,7 @@ async function viewPosts() {
     const sat = new Date(sun);
     sat.setDate(sun.getDate() + 6);
     const fmtShort = (dt) =>
-      dt.toLocaleDateString(loc, { day: "numeric", month: "short" });
+      I18N.date(dt.getTime(), { day: "numeric", month: "short" });
     rangeTitle = `${fmtShort(sun)} – ${fmtShort(sat)}`;
     for (let i = 0; i < 7; i++) {
       const d = new Date(sun);
@@ -4002,7 +4065,7 @@ async function viewPosts() {
   } else {
     const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
     const last = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0);
-    rangeTitle = first.toLocaleDateString(loc, { month: "long", year: "numeric" });
+    rangeTitle = I18N.date(first.getTime(), { month: "long", year: "numeric" });
     const startOffset = first.getDay();
     const startGrid = new Date(first);
     startGrid.setDate(1 - startOffset);
@@ -4025,19 +4088,19 @@ async function viewPosts() {
     <div class="cal-shell">
       <div class="cal-toolbar">
         <div class="cal-nav">
-          <button type="button" class="cal-icon-btn" id="calPrev" aria-label="Anterior">‹</button>
+          <button type="button" class="cal-icon-btn" id="calPrev" aria-label="${I18N.ui("previous")}">‹</button>
           <span class="cal-range-title" data-no-i18n>${esc(rangeTitle)}</span>
-          <button type="button" class="cal-icon-btn" id="calNext" aria-label="Próximo">›</button>
-          <button type="button" class="btn ghost sm" id="calToday">Hoje</button>
+          <button type="button" class="cal-icon-btn" id="calNext" aria-label="${I18N.ui("next")}">›</button>
+          <button type="button" class="btn ghost sm" id="calToday">${I18N.ui("today")}</button>
         </div>
         <div class="seg-tabs">
-          <button type="button" class="seg-tab ${AGENDA_STATE.gran === "month" ? "active" : ""}" data-gran="month">Mês</button>
-          <button type="button" class="seg-tab ${AGENDA_STATE.gran === "week" ? "active" : ""}" data-gran="week">Semana</button>
+          <button type="button" class="seg-tab ${AGENDA_STATE.gran === "month" ? "active" : ""}" data-gran="month">${I18N.ui("month")}</button>
+          <button type="button" class="seg-tab ${AGENDA_STATE.gran === "week" ? "active" : ""}" data-gran="week">${I18N.ui("week")}</button>
         </div>
       </div>
 
       <div class="cal-weekdays">
-        ${["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SÁB"].map((w) => `<div class="cal-wd">${w}</div>`).join("")}
+        ${[I18N.ui("sun"), I18N.ui("mon"), I18N.ui("tue"), I18N.ui("wed"), I18N.ui("thu"), I18N.ui("fri"), I18N.ui("sat")].map((w) => `<div class="cal-wd">${w}</div>`).join("")}
       </div>
 
       <div class="cal-grid ${AGENDA_STATE.gran}">
@@ -4053,7 +4116,7 @@ async function viewPosts() {
               ${dayPosts
                 .slice(0, 3)
                 .map((p) => {
-                  const tm = new Date(p.scheduled_at * 1000).toLocaleTimeString(loc, {
+                  const tm = I18N.date(p.scheduled_at * 1000, {
                     hour: "2-digit",
                     minute: "2-digit",
                   });
@@ -4078,24 +4141,24 @@ async function viewPosts() {
                     (p) => `
                   <div class="list-item" style="border-bottom:1px solid var(--line);padding:8px 0">
                     <div class="grow">
-                      <strong>${esc(p.title || "Sem título")}</strong>
+                      <strong>${esc(p.title || I18N.ui("untitled"))}</strong>
                       <div class="meta-line" style="margin-top:3px">
                         <span>${esc(SHORT_NAMES[p.provider] || p.provider)}</span>
                         <span aria-hidden="true">·</span>
-                        <span class="num">${new Date(p.scheduled_at * 1000).toLocaleTimeString(loc, {
+                        <span class="num">${I18N.date(p.scheduled_at * 1000, {
                           hour: "2-digit",
                           minute: "2-digit",
                         })}</span>
                         <span aria-hidden="true">·</span>
                         <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(statusText(p.status))}</span>
                       </div>
-                      ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
+                      ${p.error ? `<div class="err">${esc(I18N.message(p.error))}</div>` : ""}
                     </div>
                     ${
                       p.status === "scheduled"
-                        ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>`
+                        ? `<button class="btn danger sm" data-c="${p.id}">${I18N.ui("cancel")}</button>`
                         : p.status === "failed" || p.status === "cancelled"
-                          ? `<button class="btn danger sm" data-rm="${p.id}">Remover</button>`
+                          ? `<button class="btn danger sm" data-rm="${p.id}">${I18N.ui("remove")}</button>`
                           : ""
                     }
                   </div>`
@@ -4104,8 +4167,8 @@ async function viewPosts() {
               </div>`
             : `<div class="cal-empty">
                 <div style="color:var(--mut)">${ICONS.calendar}</div>
-                <div style="font-weight:600;color:var(--fg)">Nada agendado para este dia.</div>
-                <button type="button" class="btn" id="emptyNewPost">+ Novo post</button>
+                <div style="font-weight:600;color:var(--fg)">${I18N.ui("nothing_scheduled_for_this_day")}</div>
+                <button type="button" class="btn" id="emptyNewPost">${I18N.ui("new_post")}</button>
               </div>`
         }
       </div>
@@ -4116,7 +4179,7 @@ async function viewPosts() {
     <div class="settings-compact">
       <div class="compact-card">
         <div class="section-bar" style="margin-bottom:10px">
-          <h2 style="margin:0">Cortes renderizados prontos para agendar (${readyRenders.length})</h2>
+          <h2 style="margin:0">${I18N.ui("ready_to_schedule_count", { count: readyRenders.length })}</h2>
         </div>
         ${
           readyRenders.length
@@ -4124,28 +4187,28 @@ async function viewPosts() {
                 .map(
                   (r) => `<div class="list-item">
                     <div>
-                      <strong>${esc(r.clip_title || "Corte")}</strong>
+                      <strong>${esc(r.clip_title || I18N.ui("clip"))}</strong>
                       <div class="mut num">${fmt(r.duration)} · ${(r.size / 1e6).toFixed(1)} MB</div>
                     </div>
-                    <button class="btn sm" data-sched="${r.id}">+ Novo post</button>
+                    <button class="btn sm" data-sched="${r.id}">${I18N.ui("new_post")}</button>
                   </div>`
                 )
                 .join("")
-            : `<div class="mut">Nenhum render pendente de agendamento. Renderize cortes em Exportados ou Cortar vídeo.</div>`
+            : `<div class="mut">${I18N.ui("no_rendered_clips_waiting_to_be_scheduled_render_clips_in")}</div>`
         }
       </div>
       ${
         mcpDrafts.length
           ? `<div class="compact-card">
-              <h2 style="margin:0 0 10px">Rascunhos MCP (${mcpDrafts.length})</h2>
+              <h2 style="margin:0 0 10px">${I18N.ui("mcp_drafts_count", { count: mcpDrafts.length })}</h2>
               ${mcpDrafts
                 .map(
                   (v) => `<div class="list-item">
                     <div>
-                      <strong>${esc(v.title || "Sem título")}</strong>
+                      <strong>${esc(v.title || I18N.ui("untitled"))}</strong>
                       <div class="mut">${esc(v.author || "")} · <span class="num">${fmt(v.duration)}</span></div>
                     </div>
-                    <a class="btn ghost sm" href="#/v/${v.id}">Abrir</a>
+                    <a class="btn ghost sm" href="#/v/${v.id}">${I18N.ui("open")}</a>
                   </div>`
                 )
                 .join("")}
@@ -4161,7 +4224,7 @@ async function viewPosts() {
       ? `${
           failedPosts.length
             ? `<div class="row" style="justify-content:flex-end;margin-bottom:10px">
-                 <button type="button" class="btn danger sm" id="clearFailedPosts">Remover falhos</button>
+                 <button type="button" class="btn danger sm" id="clearFailedPosts">${I18N.ui("remove_failed")}</button>
                </div>`
             : ""
         }<div class="clips-list">${ps
@@ -4174,18 +4237,18 @@ async function viewPosts() {
               <div class="meta-line" style="margin-top:4px">
                 <span>${esc(SHORT_NAMES[p.provider] || p.provider)}</span>
                 <span aria-hidden="true">·</span>
-                <span class="num">${new Date(p.scheduled_at * 1000).toLocaleString(loc)}</span>
+                <span class="num">${fmtDate(p.scheduled_at)}</span>
                 <span aria-hidden="true">·</span>
                 <span class="status-text ${p.status === "published" ? "ok" : p.status === "failed" ? "bad" : "warn"}">${esc(statusText(p.status))}</span>
               </div>
-              ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
+              ${p.error ? `<div class="err">${esc(I18N.message(p.error))}</div>` : ""}
               ${p.result ? `<div class="mut" style="margin-top:4px">${esc(JSON.parse(p.result).url || JSON.parse(p.result).note || "")}</div>` : ""}
             </div>
             ${
               p.status === "scheduled"
-                ? `<button class="btn danger sm" data-c="${p.id}">Cancelar</button>`
+                ? `<button class="btn danger sm" data-c="${p.id}">${I18N.ui("cancel")}</button>`
                 : p.status === "failed" || p.status === "cancelled"
-                  ? `<button class="btn danger sm" data-rm="${p.id}">Remover</button>`
+                  ? `<button class="btn danger sm" data-rm="${p.id}">${I18N.ui("remove")}</button>`
                   : ""
             }
           </div>
@@ -4193,18 +4256,18 @@ async function viewPosts() {
           )
           .join("")}</div>`
       : `<div class="empty-state">
-           <p style="margin:0 0 8px;color:var(--fg);font-weight:600">Nenhuma publicação agendada.</p>
-           <p class="mut" style="margin:0">Renderize um corte 9:16 e clique em + Novo post para publicar nas suas contas.</p>
+           <p style="margin:0 0 8px;color:var(--fg);font-weight:600">${I18N.ui("no_scheduled_posts")}</p>
+           <p class="mut" style="margin:0">${I18N.ui("render_a_9_16_clip_and_click_new_post_to")}</p>
          </div>`;
 
   app.innerHTML = `
     <div class="agenda-top">
       <div class="seg-tabs">
-        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "calendar" ? "active" : ""}" data-agtab="calendar">Calendário</button>
-        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "drafts" ? "active" : ""}" data-agtab="drafts">Rascunhos</button>
-        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "list" ? "active" : ""}" data-agtab="list">Fila (${ps.filter((x) => x.status === "scheduled").length})</button>
+        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "calendar" ? "active" : ""}" data-agtab="calendar">${I18N.ui("calendar")}</button>
+        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "drafts" ? "active" : ""}" data-agtab="drafts">${I18N.ui("drafts")}</button>
+        <button type="button" class="seg-tab ${AGENDA_STATE.tab === "list" ? "active" : ""}" data-agtab="list">${I18N.ui("post_queue_count", { count: ps.filter((x) => x.status === "scheduled").length })}</button>
       </div>
-      <button type="button" class="btn" id="newPostBtn">+ Novo post</button>
+      <button type="button" class="btn" id="newPostBtn">${I18N.ui("new_post")}</button>
     </div>
     ${
       AGENDA_STATE.tab === "calendar"
@@ -4275,7 +4338,7 @@ async function viewPosts() {
   app.querySelectorAll("[data-c]").forEach((b) => {
     b.onclick = async () => {
       await api("/posts/" + b.dataset.c, { method: "DELETE" });
-      toast("Agendamento cancelado");
+      toast(I18N.ui("schedule_cancelled"));
       viewPosts();
     };
   });
@@ -4285,10 +4348,10 @@ async function viewPosts() {
       b.disabled = true;
       try {
         await api("/posts/" + b.dataset.rm + "?remove=true", { method: "DELETE" });
-        toast("Post removido");
+        toast(I18N.ui("post_removed"));
         viewPosts();
       } catch (err) {
-        toast(err.message);
+        toast(I18N.error(err));
         b.disabled = false;
       }
     };
@@ -4301,10 +4364,10 @@ async function viewPosts() {
         await Promise.all(
           failedPosts.map((p) => api("/posts/" + p.id + "?remove=true", { method: "DELETE" }))
         );
-        toast("Posts falhos removidos");
+        toast(I18N.ui("failed_posts_removed"));
         viewPosts();
       } catch (err) {
-        toast(err.message);
+        toast(I18N.error(err));
         $("#clearFailedPosts").disabled = false;
       }
     };
@@ -4330,36 +4393,36 @@ function renderMaintCardHtml(st) {
   const total = Number(s.active_total || 0);
   const vids = Number(s.active_videos || 0);
   const rends = Number(s.active_renders || 0);
-  const countTxt = total === 1 ? "1 tarefa ativa" : `${total} tarefas ativas`;
-  const breakdownTxt = `${vids} ${vids === 1 ? "vídeo" : "vídeos"} · ${rends} ${rends === 1 ? "render" : "renders"}`;
+  const countTxt = I18N.ui("active_task_count", { count: total });
+  const breakdownTxt = I18N.ui("maintenance_task_breakdown", { videos: I18N.ui("video_count", { count: vids }), renders: I18N.ui("render_count", { count: rends }) });
 
-  let statusHtml = `<span class="status-text ok">Operação normal</span> · <span class="num">${esc(countTxt)}</span>`;
+  let statusHtml = `<span class="status-text ok">${I18N.ui("normal_operation")}</span> · <span class="num">${esc(countTxt)}</span>`;
   if (s.maintenance_mode || s.shutting_down) {
     if (total === 0 && !s.shutting_down) {
-      statusHtml = `<span class="status-text ok">Pronto para atualizar</span> · <span class="num">${esc(countTxt)}</span>`;
+      statusHtml = `<span class="status-text ok">${I18N.ui("ready_to_update")}</span> · <span class="num">${esc(countTxt)}</span>`;
     } else {
-      statusHtml = `<span class="status-text warn">Modo manutenção ativo</span> · <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
+      statusHtml = `<span class="status-text warn">${I18N.ui("maintenance_mode_active")}</span> · <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
     }
   } else if (total > 0) {
-    statusHtml = `<span class="status-text ok">Operação normal</span> · <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
+    statusHtml = `<span class="status-text ok">${I18N.ui("normal_operation")}</span> · <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
   }
 
   const btnHtml = s.env_locked
-    ? `<button class="btn ghost sm" type="button" disabled>Bloqueado por CUTSO_MAINTENANCE=1</button>`
+    ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_cutso_maintenance_1")}</button>`
     : s.maintenance_mode
-      ? `<button class="btn ghost sm" type="button" id="toggleMaintBtn">Desativar modo manutenção</button>`
-      : `<button class="btn sm" type="button" id="toggleMaintBtn">Ativar modo manutenção</button>`;
+      ? `<button class="btn ghost sm" type="button" id="toggleMaintBtn">${I18N.ui("disable_maintenance_mode")}</button>`
+      : `<button class="btn sm" type="button" id="toggleMaintBtn">${I18N.ui("enable_maintenance_mode")}</button>`;
 
   return `
     <div class="cookie-row">
       <div>
-        <div style="font-weight:700;font-size:15px">Atualização e manutenção do servidor</div>
+        <div style="font-weight:700;font-size:15px">${I18N.ui("server_updates_maintenance")}</div>
         <div class="mut" style="margin-top:2px">${statusHtml}</div>
       </div>
       <div class="row" style="gap:8px">${btnHtml}</div>
     </div>
     <div class="mut" style="margin-top:8px;font-size:12px">
-      Bloqueia novos envios e renders enquanto as tarefas em andamento finalizam. Ao reiniciar o servidor, etapas já concluídas (download, transcrição e renders na fila) são retomadas automaticamente.
+      ${I18N.ui("blocks_new_uploads_and_renders_while_active_tasks_finish_on")}
     </div>
   `;
 }
@@ -4377,13 +4440,13 @@ function wireMaintCard() {
       });
       renderMaintBanner();
       updateMaintCardInPlace();
-      toast(next ? "Modo manutenção ativado" : "Modo manutenção desativado");
+      toast(next ? I18N.ui("maintenance_mode_enabled") : I18N.ui("maintenance_mode_disabled"));
       if (next || Number(SYS_STATUS?.active_total || 0) > 0) {
         clearTimeout(maintPoll);
         maintPoll = setTimeout(() => void refreshSystemStatus(), 2500);
       }
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
       btn.disabled = false;
     }
   };
@@ -4397,7 +4460,7 @@ function updateMaintCardInPlace() {
 }
 
 async function viewSettings(freshToken = null) {
-  renderShell("settings", "Configurações (MCP & Cookies)");
+  renderShell("settings", I18N.ui("settings_mcp_cookies"));
   const [mcp, cookies, ai] = await Promise.all([
     api("/settings/mcp"),
     api("/settings/cookies"),
@@ -4411,7 +4474,7 @@ async function viewSettings(freshToken = null) {
         cutso: {
           url: mcpUrl,
           headers: {
-            Authorization: `Bearer ${freshToken?.token || I18N.tr("SEU_TOKEN_MCP_AQUI")}`,
+            Authorization: `Bearer ${freshToken?.token || I18N.ui("mcp_token_example_placeholder")}`,
           },
         },
       },
@@ -4422,16 +4485,16 @@ async function viewSettings(freshToken = null) {
 
   const showCookieBox = !cookies.configured || COOKIE_EDITOR_OPEN;
   const ytSummaryHtml = !cookies.configured
-    ? `<span class="status-text warn">Não configurado</span> — cole abaixo ou envie cookies.txt (fallback se o servidor não tiver PO Token)`
+    ? `<span class="status-text warn">${I18N.ui("not_configured")}</span> ${I18N.ui("paste_below_or_upload_cookies_txt_fallback_if_the_server")}`
     : cookies.source === "pot"
-      ? `<span class="status-text ok">Ativo</span> · <strong>PO Token automático do servidor</strong> <span class="mut">(cookies pessoais opcionais como fallback)</span>`
+      ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("automatic_server_po_token")}</strong> <span class="mut">${I18N.ui("personal_cookies_optional_as_fallback")}</span>`
       : cookies.source === "pot+web"
-        ? `<span class="status-text ok">Ativo</span> · <strong>PO Token automático + fallback pessoal</strong> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`
+        ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("automatic_po_token_personal_fallback")}</strong> · ${I18N.ui("youtube_cookie_summary", { count: cookies.cookie_count, domains: (cookies.domains || []).join(", ") })}${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`
         : cookies.source === "server"
-          ? `<span class="status-text ok">Ativo</span> · <strong>Cookies padrão do servidor</strong> <span class="mut">(cookies pessoais opcionais como fallback)</span>`
+          ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("default_server_cookies")}</strong> <span class="mut">${I18N.ui("personal_cookies_optional_as_fallback")}</span>`
           : cookies.source === "env"
-            ? `<span class="status-text ok">Ativo</span> · <strong>Cookies do servidor</strong> · <span class="mono">.env</span>`
-            : `<span class="status-text ok">Ativo</span> · <span class="num">${cookies.cookie_count}</span> cookies (${esc((cookies.domains || []).join(", "))})${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`;
+            ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("server_cookies")}</strong> · <span class="mono">.env</span>`
+            : `<span class="status-text ok">${I18N.ui("active")}</span> · ${I18N.ui("youtube_cookie_summary", { count: cookies.cookie_count, domains: (cookies.domains || []).join(", ") })}${cookies.updated_at ? ` · ${fmtDate(cookies.updated_at)}` : ""}`;
   const showAiBox = !ai.configured || AI_EDITOR_OPEN;
   const aiProviders = Array.isArray(ai.providers) ? ai.providers : [];
   const activeProv = aiProviders.find((p) => p.id === ai.provider) || aiProviders[0] || {
@@ -4442,28 +4505,28 @@ async function viewSettings(freshToken = null) {
     needs_base_url: false,
   };
   const aiSummaryHtml = !ai.configured
-    ? `<span class="status-text warn">Não configurado</span> — configure Gemini, OpenAI, Claude, OpenRouter ou API compatível`
+    ? `<span class="status-text warn">${I18N.ui("not_configured")}</span> ${I18N.ui("configure_gemini_openai_claude_openrouter_or_compatible_api")}`
     : ai.source === "server"
-      ? `<span class="status-text ok">Ativo</span> · <strong>IA padrão do servidor</strong>${ai.model ? ` <span class="mut">(${esc(ai.provider_name)} · <span class="mono">${esc(ai.model)}</span>)</span>` : ""}`
-      : `<span class="status-text ok">Ativo</span> · <strong>${esc(ai.provider_name)}</strong>${ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""}${ai.api_key_hint ? ` · <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
+      ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("default_server_ai")}</strong>${ai.model ? ` <span class="mut">(${esc(ai.provider_name)} · <span class="mono">${esc(ai.model)}</span>)</span>` : ""}`
+      : `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${esc(ai.provider_name)}</strong>${ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""}${ai.api_key_hint ? ` · <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
 
   app.innerHTML = `
     <div class="settings-compact">
       <div class="compact-card">
         <div class="cookie-row">
           <div>
-            <div style="font-weight:700;font-size:15px">Acesso ao YouTube</div>
+            <div style="font-weight:700;font-size:15px">${I18N.ui("youtube_access")}</div>
             <div class="mut" style="margin-top:2px">${ytSummaryHtml}</div>
           </div>
           <div class="row" style="gap:8px">
             ${
               cookies.configured && !COOKIE_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">${cookies.source === "pot" || cookies.source === "server" || cookies.source === "env" ? "Usar meus cookies (fallback)" : "Alterar"}</button>`
+                ? `<button class="btn ghost sm" type="button" id="editCookiesBtn">${cookies.source === "pot" || cookies.source === "server" || cookies.source === "env" ? I18N.ui("use_my_cookies_fallback") : I18N.ui("change")}</button>`
                 : ""
             }
             ${
               cookies.user_configured
-                ? `<button class="btn danger sm" type="button" id="delCookies">Remover</button>`
+                ? `<button class="btn danger sm" type="button" id="delCookies">${I18N.ui("remove")}</button>`
                 : ""
             }
           </div>
@@ -4473,17 +4536,17 @@ async function viewSettings(freshToken = null) {
             ? `<div style="margin-top:12px">
                  ${
                    cookies.pot_active
-                     ? `<div class="mut" style="font-size:12px;margin-bottom:8px">O servidor já gera PO Tokens automaticamente. Só adicione seus cookies se precisar baixar vídeos restritos para sua conta.</div>`
+                     ? `<div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("the_server_already_generates_po_tokens_automatically_only_add_your")}</div>`
                      : ""
                  }
-                 <textarea class="field mono" id="cookieText" rows="2" placeholder="Cole aqui o cookies.txt ou cabeçalho Cookie: ... (salva automaticamente ao colar)"></textarea>
+                 <textarea class="field mono" id="cookieText" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
                  <div class="row" style="margin-top:8px">
-                   <button class="btn sm" type="button" id="saveCookies">Salvar cookies</button>
+                   <button class="btn sm" type="button" id="saveCookies">${I18N.ui("save_cookies")}</button>
                    <label class="btn ghost sm" style="margin:0;cursor:pointer">
-                     Enviar .txt
+                     ${I18N.ui("upload_txt")}
                      <input type="file" id="cookieFile" accept=".txt" hidden>
                    </label>
-                   ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">Cancelar</button>` : ""}
+                   ${cookies.configured ? `<button class="btn ghost sm" type="button" id="cancelCookies">${I18N.ui("cancel")}</button>` : ""}
                  </div>
                </div>`
             : ""
@@ -4493,19 +4556,19 @@ async function viewSettings(freshToken = null) {
       <div class="compact-card">
         <div class="cookie-row">
           <div>
-            <div style="font-weight:700;font-size:15px">IA para escolha de cortes</div>
+            <div style="font-weight:700;font-size:15px">${I18N.ui("ai_for_clip_selection")}</div>
             <div class="mut" style="margin-top:2px">${aiSummaryHtml}</div>
           </div>
           <div class="row" style="gap:8px">
             ${
               ai.configured && !AI_EDITOR_OPEN
-                ? `${ai.source !== "server" ? `<button class="btn ghost sm" type="button" id="testAiQuick">Testar</button>` : ""}
-                   <button class="btn ghost sm" type="button" id="editAiBtn">${ai.source === "server" ? "Usar minha chave" : "Alterar"}</button>`
+                ? `${ai.source !== "server" ? `<button class="btn ghost sm" type="button" id="testAiQuick">${I18N.ui("test")}</button>` : ""}
+                   <button class="btn ghost sm" type="button" id="editAiBtn">${ai.source === "server" ? I18N.ui("use_my_key") : I18N.ui("change")}</button>`
                 : ""
             }
             ${
               ai.configured && ai.source === "web"
-                ? `<button class="btn danger sm" type="button" id="delAiBtn">Remover</button>`
+                ? `<button class="btn danger sm" type="button" id="delAiBtn">${I18N.ui("remove")}</button>`
                 : ""
             }
           </div>
@@ -4515,17 +4578,17 @@ async function viewSettings(freshToken = null) {
             ? `<div style="margin-top:12px">
                  <div class="settings-split" style="margin-top:0">
                    <div>
-                     <label class="field-label" style="margin-top:0">Provedor</label>
+                     <label class="field-label" style="margin-top:0">${I18N.ui("provider")}</label>
                      <select class="field" id="aiProvider">
                        ${aiProviders
                          .map(
-                           (p) => `<option value="${esc(p.id)}" ${p.id === activeProv.id ? "selected" : ""}>${esc(p.name)}</option>`
+                           (p) => `<option value="${esc(p.id)}" ${p.id === activeProv.id ? "selected" : ""}>${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</option>`
                          )
                          .join("")}
                      </select>
                    </div>
                    <div>
-                     <label class="field-label" style="margin-top:0">Modelo</label>
+                     <label class="field-label" style="margin-top:0">${I18N.ui("model")}</label>
                      <input class="field mono" id="aiModel" list="aiModelList" value="${esc(ai.model || activeProv.default_model)}" placeholder="${esc(activeProv.default_model)}">
                      <datalist id="aiModelList">
                        ${(activeProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
@@ -4533,17 +4596,17 @@ async function viewSettings(freshToken = null) {
                    </div>
                  </div>
                  <div id="aiBaseWrap" style="margin-top:10px;${activeProv.needs_base_url ? "" : "display:none"}">
-                   <label class="field-label" style="margin-top:0">URL base da API (OpenAI-compatível)</label>
+                   <label class="field-label" style="margin-top:0">${I18N.ui("api_base_url_openai_compatible")}</label>
                    <input class="field mono" id="aiBaseUrl" value="${esc(ai.base_url || "")}" placeholder="${esc(activeProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
                  </div>
                  <div style="margin-top:10px">
-                   <label class="field-label" style="margin-top:0">Chave de API</label>
-                   <input class="field mono secret-input" id="aiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${ai.source === "web" ? "Deixe em branco para manter a chave atual" : "Cole sua API key aqui..."}">
+                   <label class="field-label" style="margin-top:0">${I18N.ui("api_key")}</label>
+                   <input class="field mono secret-input" id="aiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${ai.source === "web" ? I18N.ui("leave_blank_to_keep_the_current_key") : I18N.ui("paste_your_api_key_here")}">
                  </div>
                  <div class="row" style="margin-top:10px">
-                   <button class="btn sm" type="button" id="saveAiBtn">Salvar IA</button>
-                   <button class="btn ghost sm" type="button" id="testAiBtn">Testar</button>
-                   ${ai.configured ? `<button class="btn ghost sm" type="button" id="cancelAiBtn">Cancelar</button>` : ""}
+                   <button class="btn sm" type="button" id="saveAiBtn">${I18N.ui("save_ai")}</button>
+                   <button class="btn ghost sm" type="button" id="testAiBtn">${I18N.ui("test")}</button>
+                   ${ai.configured ? `<button class="btn ghost sm" type="button" id="cancelAiBtn">${I18N.ui("cancel")}</button>` : ""}
                  </div>
                </div>`
             : ""
@@ -4553,25 +4616,25 @@ async function viewSettings(freshToken = null) {
       <div class="compact-card">
         <div class="section-bar" style="margin-bottom:10px">
           <div>
-            <h2 style="margin:0;font-size:15px">Servidor MCP (Model Context Protocol)</h2>
-            <div class="mut" style="font-size:12px">Use a URL abaixo com OAuth auto-detect no Claude.ai ou gere um token Bearer.</div>
+            <h2 style="margin:0;font-size:15px">${I18N.ui("mcp_server_model_context_protocol")}</h2>
+            <div class="mut" style="font-size:12px">${I18N.ui("use_the_url_below_with_oauth_auto_detect_in_claude")}</div>
           </div>
-          <button class="btn ghost sm" id="refreshMcp">↻ Atualizar</button>
+          <button class="btn ghost sm" id="refreshMcp">${I18N.ui("refresh")}</button>
         </div>
 
         <div class="settings-split">
           <div>
-            <label class="field-label" style="margin-top:0">Endpoint MCP (OAuth 2.1)</label>
+            <label class="field-label" style="margin-top:0">${I18N.ui("mcp_endpoint_oauth_2_1")}</label>
             <div class="row">
               <input class="field mono" readonly value="${esc(mcpUrl)}">
-              <button class="btn ghost sm" id="copyUrl">Copiar URL</button>
+              <button class="btn ghost sm" id="copyUrl">${I18N.ui("copy_url")}</button>
             </div>
           </div>
           <div>
-            <label class="field-label" style="margin-top:0">Gerar token Bearer</label>
+            <label class="field-label" style="margin-top:0">${I18N.ui("generate_bearer_token")}</label>
             <div class="row">
-              <input class="field" id="tokLabel" placeholder="Ex.: Claude Desktop, Cursor">
-              <button class="btn sm" id="newTok">Gerar</button>
+              <input class="field" id="tokLabel" placeholder="${I18N.ui("e_g_claude_desktop_cursor")}">
+              <button class="btn sm" id="newTok">${I18N.ui("generate")}</button>
             </div>
           </div>
         </div>
@@ -4579,10 +4642,10 @@ async function viewSettings(freshToken = null) {
         ${
           freshToken
             ? `<div style="margin-top:10px;padding:10px 12px;border:1px solid var(--acc);border-radius:10px;background:var(--acc-soft)">
-                 <div style="font-weight:600;margin-bottom:6px;font-size:13px">Token criado (${esc(freshToken.label)}) — copie agora, não será exibido novamente:</div>
+                 <div style="font-weight:600;margin-bottom:6px;font-size:13px">${I18N.ui("mcp_token_created_copy", { label: freshToken.label })}</div>
                  <div class="row">
                    <input class="field mono" readonly value="${esc(freshToken.token)}">
-                   <button class="btn sm" id="copyNewTok">Copiar token</button>
+                   <button class="btn sm" id="copyNewTok">${I18N.ui("copy_token")}</button>
                  </div>
                </div>`
             : ""
@@ -4590,7 +4653,7 @@ async function viewSettings(freshToken = null) {
 
         <div class="settings-split">
           <div>
-            <label class="field-label" style="margin-top:4px">Tokens ativos (${mcp.tokens.length})</label>
+            <label class="field-label" style="margin-top:4px">${I18N.ui("active_tokens_count", { count: mcp.tokens.length })}</label>
             ${
               mcp.tokens.length
                 ? mcp.tokens
@@ -4599,17 +4662,17 @@ async function viewSettings(freshToken = null) {
                   <div class="list-item" style="padding:7px 0">
                     <div>
                       <strong>${esc(t.label)}</strong> <span class="mono mut">${esc(t.prefix)}</span>
-                      <div class="mut" style="font-size:12px">Último uso: ${fmtDate(t.last_used_at)}</div>
+                      <div class="mut" style="font-size:12px">${I18N.ui("mcp_token_last_used", { date: fmtDate(t.last_used_at) })}</div>
                     </div>
-                    <button class="btn danger sm" data-rev="${t.id}">Revogar</button>
+                    <button class="btn danger sm" data-rev="${t.id}">${I18N.ui("revoke")}</button>
                   </div>`
                     )
                     .join("")
-                : `<div class="mut" style="font-size:12.5px">Nenhum token MCP criado ainda.</div>`
+                : `<div class="mut" style="font-size:12.5px">${I18N.ui("no_mcp_token_created_yet")}</div>`
             }
           </div>
           <div>
-            <label class="field-label" style="margin-top:4px">Clientes conectados (${mcp.sessions.length})</label>
+            <label class="field-label" style="margin-top:4px">${I18N.ui("connected_clients_count", { count: mcp.sessions.length })}</label>
             ${
               mcp.sessions.length
                 ? mcp.sessions
@@ -4621,21 +4684,21 @@ async function viewSettings(freshToken = null) {
                       ${s.token_label && s.token_label !== s.client_name ? `<span class="mut" style="font-size:11.5px;margin-left:6px" data-no-i18n>${esc(s.token_label)}</span>` : ""}
                       <div class="mut" style="font-size:12px"><code class="mono">${esc(s.last_tool || "—")}</code> · ${fmtDate(s.last_seen)}</div>
                     </div>
-                    <button class="btn danger sm" data-disc="${s.id}">Desconectar</button>
+                    <button class="btn danger sm" data-disc="${s.id}">${I18N.ui("disconnect")}</button>
                   </div>`
                     )
                     .join("")
-                : `<div class="mut" style="font-size:12.5px">Nenhuma sessão MCP ativa no momento.</div>`
+                : `<div class="mut" style="font-size:12.5px">${I18N.ui("no_active_mcp_session_right_now")}</div>`
             }
           </div>
         </div>
 
         <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-          <summary style="cursor:pointer;font-weight:600;font-size:13px">Configuração JSON e ferramentas MCP (24)</summary>
+          <summary style="cursor:pointer;font-weight:600;font-size:13px">${I18N.ui("json_config_and_mcp_tools_24")}</summary>
           <div style="margin-top:10px">
             <div class="row" style="justify-content:space-between;margin-bottom:6px">
-              <span class="mut">JSON do cliente (MCP Apps + MCP Tasks + long-poll)</span>
-              <button class="btn ghost sm" id="copyJson">Copiar JSON</button>
+              <span class="mut">${I18N.ui("client_json_mcp_apps_mcp_tasks_long_poll")}</span>
+              <button class="btn ghost sm" id="copyJson">${I18N.ui("copy_json")}</button>
             </div>
             <pre class="code-box" id="mcpJson">${esc(sampleConfig)}</pre>
             <div class="mut" style="margin-top:8px;line-height:1.7;font-size:12px">
@@ -4648,11 +4711,11 @@ async function viewSettings(freshToken = null) {
     </div>
   `;
 
-  $("#copyUrl").onclick = () => copyText(mcpUrl, "URL MCP copiada");
-  $("#copyJson").onclick = () => copyText(sampleConfig, "JSON copiado");
+  $("#copyUrl").onclick = () => copyText(mcpUrl, I18N.ui("mcp_url_copied"));
+  $("#copyJson").onclick = () => copyText(I18N.resolve(sampleConfig), I18N.ui("json_copied"));
   $("#refreshMcp").onclick = () => viewSettings(freshToken);
   if ($("#copyNewTok")) {
-    $("#copyNewTok").onclick = () => copyText(freshToken.token, "Token MCP copiado");
+    $("#copyNewTok").onclick = () => copyText(freshToken.token, I18N.ui("mcp_token_copied"));
   }
 
   $("#newTok").onclick = async () => {
@@ -4661,17 +4724,17 @@ async function viewSettings(freshToken = null) {
         method: "POST",
         body: { label: $("#tokLabel").value || "Cliente MCP" },
       });
-      toast("Token MCP criado");
+      toast(I18N.ui("mcp_token_created"));
       viewSettings(created);
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   };
 
   app.querySelectorAll("[data-rev]").forEach((b) => {
     b.onclick = async () => {
       await api("/settings/mcp/tokens/" + b.dataset.rev, { method: "DELETE" });
-      toast("Token revogado");
+      toast(I18N.ui("token_revoked"));
       viewSettings();
     };
   });
@@ -4679,7 +4742,7 @@ async function viewSettings(freshToken = null) {
   app.querySelectorAll("[data-disc]").forEach((b) => {
     b.onclick = async () => {
       await api("/settings/mcp/sessions/" + b.dataset.disc, { method: "DELETE" });
-      toast("Sessão MCP desconectada");
+      toast(I18N.ui("mcp_session_disconnected"));
       viewSettings();
     };
   });
@@ -4702,7 +4765,7 @@ async function viewSettings(freshToken = null) {
       await api("/settings/ai", { method: "DELETE" });
       AI_EDITOR_OPEN = false;
       await refreshConfig();
-      toast("Configuração de IA removida");
+      toast(I18N.ui("ai_configuration_removed"));
       viewSettings();
     };
   }
@@ -4710,15 +4773,15 @@ async function viewSettings(freshToken = null) {
     $("#testAiQuick").onclick = async () => {
       const btn = $("#testAiQuick");
       btn.disabled = true;
-      btn.textContent = "Testando...";
+      btn.textContent = I18N.ui("testing");
       try {
         const res = await api("/settings/ai/test", { method: "POST", body: {} });
-        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+        toast(I18N.ui("api_test_success", { model: res.model, latency: res.latency_ms }));
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
       } finally {
         btn.disabled = false;
-        btn.textContent = "Testar";
+        btn.textContent = I18N.ui("test");
       }
     };
   }
@@ -4749,10 +4812,10 @@ async function viewSettings(freshToken = null) {
         });
         AI_EDITOR_OPEN = false;
         await refreshConfig();
-        toast("IA configurada no servidor");
+        toast(I18N.ui("ai_configured_on_server"));
         viewSettings(freshToken);
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
       }
     };
@@ -4761,7 +4824,7 @@ async function viewSettings(freshToken = null) {
     $("#testAiBtn").onclick = async () => {
       const btn = $("#testAiBtn");
       btn.disabled = true;
-      btn.textContent = "Testando...";
+      btn.textContent = I18N.ui("testing");
       try {
         const res = await api("/settings/ai/test", {
           method: "POST",
@@ -4772,12 +4835,12 @@ async function viewSettings(freshToken = null) {
             api_key: $("#aiKey").value,
           },
         });
-        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+        toast(I18N.ui("api_test_success", { model: res.model, latency: res.latency_ms }));
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
       } finally {
         btn.disabled = false;
-        btn.textContent = "Testar";
+        btn.textContent = I18N.ui("test");
       }
     };
   }
@@ -4785,17 +4848,17 @@ async function viewSettings(freshToken = null) {
   async function saveCookiesRaw(raw) {
     const clean = String(raw || "").trim();
     if (!clean) {
-      toast("Cole ou carregue o conteúdo do cookies.txt");
+      toast(I18N.ui("paste_or_load_cookies_txt_content"));
       return;
     }
     try {
       await api("/settings/cookies", { method: "PUT", body: { cookies: clean } });
       COOKIE_EDITOR_OPEN = false;
       await refreshConfig();
-      toast("Cookies atualizados no servidor");
+      toast(I18N.ui("cookies_updated_on_server"));
       viewSettings();
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   }
 
@@ -4840,7 +4903,7 @@ async function viewSettings(freshToken = null) {
       await api("/settings/cookies", { method: "DELETE" });
       COOKIE_EDITOR_OPEN = false;
       await refreshConfig();
-      toast("Cookies removidos");
+      toast(I18N.ui("cookies_removed"));
       viewSettings();
     };
   }
@@ -4849,9 +4912,9 @@ async function viewSettings(freshToken = null) {
 // ---------- administração (somente admin) ----------
 async function viewAdmin() {
   if (!isAdmin()) {
-    return viewError(403, "Acesso restrito", "Esta área é exclusiva para administradores do site.");
+    return viewError(403, I18N.ui("restricted_access"), I18N.ui("this_area_is_restricted_to_site_administrators"));
   }
-  renderShell("admin", "Administração");
+  renderShell("admin", I18N.ui("administration"));
   const data = await api("/admin/overview");
   if (data.system) SYS_STATUS = data.system;
   renderMaintBanner();
@@ -4893,17 +4956,17 @@ async function viewAdmin() {
   };
   const showAdminAiBox = !defaultAi.configured || ADMIN_AI_EDITOR_OPEN;
   const adminAiSummary = !defaultAi.configured
-    ? `<span class="status-text warn">Não configurado</span> — defina provedor, modelo e chave padrão para todos os usuários`
+    ? `<span class="status-text warn">${I18N.ui("not_configured")}</span> ${I18N.ui("set_default_provider_model_and_key_for_all_users")}`
     : defaultAi.source === "env"
-      ? `<span class="status-text ok">Ativo via .env</span> · <strong>${esc(defaultAi.provider_name)}</strong>${defaultAi.model ? ` · <span class="mono">${esc(defaultAi.model)}</span>` : ""}${defaultAi.api_key_hint ? ` · <span class="mono">${esc(defaultAi.api_key_hint)}</span>` : ""}`
-      : `<span class="status-text ok">Ativo no painel</span> · <strong>${esc(defaultAi.provider_name)}</strong>${defaultAi.model ? ` · <span class="mono">${esc(defaultAi.model)}</span>` : ""}${defaultAi.api_key_hint ? ` · <span class="mono">${esc(defaultAi.api_key_hint)}</span>` : ""}`;
+      ? `<span class="status-text ok">${I18N.ui("active_via_env")}</span> · <strong>${esc(defaultAi.provider_name)}</strong>${defaultAi.model ? ` · <span class="mono">${esc(defaultAi.model)}</span>` : ""}${defaultAi.api_key_hint ? ` · <span class="mono">${esc(defaultAi.api_key_hint)}</span>` : ""}`
+      : `<span class="status-text ok">${I18N.ui("active_in_panel")}</span> · <strong>${esc(defaultAi.provider_name)}</strong>${defaultAi.model ? ` · <span class="mono">${esc(defaultAi.model)}</span>` : ""}${defaultAi.api_key_hint ? ` · <span class="mono">${esc(defaultAi.api_key_hint)}</span>` : ""}`;
 
   const showAdminCookieBox = !serverCookies.configured || ADMIN_COOKIE_EDITOR_OPEN;
   const adminCookieSummary = !serverCookies.configured
-    ? `<span class="status-text warn">Não configurado</span> — defina um cookies.txt geral para todos os usuários`
+    ? `<span class="status-text warn">${I18N.ui("not_configured")}</span> ${I18N.ui("set_a_global_cookies_txt_for_all_users")}`
     : serverCookies.source === "env"
-      ? `<span class="status-text ok">Ativo</span> · <strong>Cookies do servidor</strong> · <span class="mono">.env</span>`
-      : `<span class="status-text ok">Ativo</span> · <span class="num">${serverCookies.cookie_count}</span> cookies (${esc((serverCookies.domains || []).join(", "))})${serverCookies.updated_at ? ` · ${fmtDate(serverCookies.updated_at)}` : ""}`;
+      ? `<span class="status-text ok">${I18N.ui("active")}</span> · <strong>${I18N.ui("server_cookies")}</strong> · <span class="mono">.env</span>`
+      : `<span class="status-text ok">${I18N.ui("active")}</span> · ${I18N.ui("youtube_cookie_summary", { count: serverCookies.cookie_count, domains: (serverCookies.domains || []).join(", ") })}${serverCookies.updated_at ? ` · ${fmtDate(serverCookies.updated_at)}` : ""}`;
 
   app.innerHTML = `
     <div class="settings-compact">
@@ -4914,26 +4977,26 @@ async function viewAdmin() {
       <div class="compact-card">
         <div class="cookie-row" style="margin-bottom:12px">
           <div>
-            <div style="font-weight:700;font-size:15px">Processamento simultâneo (filas)</div>
-            <div class="mut" style="margin-top:2px">Defina quantos downloads, transcrições (Whisper) e renderizações rodam ao mesmo tempo no servidor (1 a 16).</div>
+            <div style="font-weight:700;font-size:15px">${I18N.ui("concurrent_processing_queues")}</div>
+            <div class="mut" style="margin-top:2px">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
           </div>
-          <button class="btn sm" type="button" id="saveConcurrencyBtn">Salvar limites</button>
+          <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save_limits")}</button>
         </div>
         <div class="conc-grid">
           <div class="conc-box">
-            <label class="field-label" style="margin-top:0" for="admDlConc">Downloads simultâneos</label>
+            <label class="field-label" style="margin-top:0" for="admDlConc">${I18N.ui("concurrent_downloads")}</label>
             <input class="field num" id="admDlConc" type="number" min="1" max="16" value="${esc(conc.download_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px"><span>Ativos:</span> <span class="num">${qStats.download?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>Na fila:</span> <span class="num">${qStats.download?.waiting ?? 0}</span></div>
+            <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.download?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.download?.waiting ?? 0}</span></div>
           </div>
           <div class="conc-box">
-            <label class="field-label" style="margin-top:0" for="admTrConc">Transcrições simultâneas (Whisper)</label>
+            <label class="field-label" style="margin-top:0" for="admTrConc">${I18N.ui("concurrent_transcriptions_whisper")}</label>
             <input class="field num" id="admTrConc" type="number" min="1" max="16" value="${esc(conc.transcribe_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px"><span>Ativos:</span> <span class="num">${qStats.transcribe?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>Na fila:</span> <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
+            <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.transcribe?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
           </div>
           <div class="conc-box">
-            <label class="field-label" style="margin-top:0" for="admRnConc">Renderizações simultâneas</label>
+            <label class="field-label" style="margin-top:0" for="admRnConc">${I18N.ui("concurrent_renders")}</label>
             <input class="field num" id="admRnConc" type="number" min="1" max="16" value="${esc(conc.render_concurrency)}">
-            <div class="mut" style="font-size:12px;margin-top:6px"><span>Ativos:</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>Na fila:</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
+            <div class="mut" style="font-size:12px;margin-top:6px"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
           </div>
         </div>
       </div>
@@ -4941,19 +5004,19 @@ async function viewAdmin() {
       <div class="compact-card">
         <div class="cookie-row">
           <div>
-            <div style="font-weight:700;font-size:15px">IA padrão do servidor</div>
+            <div style="font-weight:700;font-size:15px">${I18N.ui("default_server_ai")}</div>
             <div class="mut" style="margin-top:2px">${adminAiSummary}</div>
           </div>
           <div class="row" style="gap:8px">
             ${
               defaultAi.configured && !ADMIN_AI_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="testAdminAiQuick">Testar</button>
-                   <button class="btn ghost sm" type="button" id="editAdminAiBtn">${defaultAi.source === "env" ? "Substituir no painel" : "Alterar"}</button>`
+                ? `<button class="btn ghost sm" type="button" id="testAdminAiQuick">${I18N.ui("test")}</button>
+                   <button class="btn ghost sm" type="button" id="editAdminAiBtn">${defaultAi.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change")}</button>`
                 : ""
             }
             ${
               defaultAi.source === "server"
-                ? `<button class="btn danger sm" type="button" id="delAdminAiBtn">Remover</button>`
+                ? `<button class="btn danger sm" type="button" id="delAdminAiBtn">${I18N.ui("remove")}</button>`
                 : ""
             }
           </div>
@@ -4961,20 +5024,20 @@ async function viewAdmin() {
         ${
           showAdminAiBox
             ? `<div style="margin-top:12px">
-                 <div class="mut" style="font-size:12px;margin-bottom:8px">Usada automaticamente por todos os usuários que não configurarem uma chave pessoal. Usuários comuns veem apenas "IA padrão do servidor", sem acesso ao modelo ou chave.</div>
+                 <div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("used_automatically_for_all_users_who_have_not_configured_a")}</div>
                  <div class="settings-split" style="margin-top:0">
                    <div>
-                     <label class="field-label" style="margin-top:0">Provedor padrão</label>
+                     <label class="field-label" style="margin-top:0">${I18N.ui("default_provider")}</label>
                      <select class="field" id="admAiProvider">
                        ${admProviders
                          .map(
-                           (p) => `<option value="${esc(p.id)}" ${p.id === activeAdmProv.id ? "selected" : ""}>${esc(p.name)}</option>`
+                           (p) => `<option value="${esc(p.id)}" ${p.id === activeAdmProv.id ? "selected" : ""}>${esc(PROVIDER_COPY[p.id]?.name ?? p.name)}</option>`
                          )
                          .join("")}
                      </select>
                    </div>
                    <div>
-                     <label class="field-label" style="margin-top:0">Modelo padrão</label>
+                     <label class="field-label" style="margin-top:0">${I18N.ui("default_model")}</label>
                      <input class="field mono" id="admAiModel" list="admAiModelList" value="${esc(defaultAi.model || activeAdmProv.default_model)}" placeholder="${esc(activeAdmProv.default_model)}">
                      <datalist id="admAiModelList">
                        ${(activeAdmProv.models || []).map((m) => `<option value="${esc(m)}">`).join("")}
@@ -4982,17 +5045,17 @@ async function viewAdmin() {
                    </div>
                  </div>
                  <div id="admAiBaseWrap" style="margin-top:10px;${activeAdmProv.needs_base_url ? "" : "display:none"}">
-                   <label class="field-label" style="margin-top:0">URL base da API (OpenAI-compatível)</label>
+                   <label class="field-label" style="margin-top:0">${I18N.ui("api_base_url_openai_compatible")}</label>
                    <input class="field mono" id="admAiBaseUrl" value="${esc(defaultAi.base_url || "")}" placeholder="${esc(activeAdmProv.base_url_placeholder || "https://api.groq.com/openai/v1")}">
                  </div>
                  <div style="margin-top:10px">
-                   <label class="field-label" style="margin-top:0">Chave de API padrão</label>
-                   <input class="field mono secret-input" id="admAiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${defaultAi.source === "server" ? "Deixe em branco para manter a chave salva no painel" : "Cole a API key padrão do servidor..."}">
+                   <label class="field-label" style="margin-top:0">${I18N.ui("default_api_key")}</label>
+                   <input class="field mono secret-input" id="admAiKey" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${defaultAi.source === "server" ? I18N.ui("leave_blank_to_keep_the_panel_saved_key") : I18N.ui("paste_the_server_default_api_key")}">
                  </div>
                  <div class="row" style="margin-top:10px">
-                   <button class="btn sm" type="button" id="saveAdmAiBtn">Salvar IA padrão</button>
-                   <button class="btn ghost sm" type="button" id="testAdmAiBtn">Testar</button>
-                   ${defaultAi.configured ? `<button class="btn ghost sm" type="button" id="cancelAdmAiBtn">Cancelar</button>` : ""}
+                   <button class="btn sm" type="button" id="saveAdmAiBtn">${I18N.ui("save_default_ai")}</button>
+                   <button class="btn ghost sm" type="button" id="testAdmAiBtn">${I18N.ui("test")}</button>
+                   ${defaultAi.configured ? `<button class="btn ghost sm" type="button" id="cancelAdmAiBtn">${I18N.ui("cancel")}</button>` : ""}
                  </div>
                </div>`
             : ""
@@ -5002,18 +5065,18 @@ async function viewAdmin() {
       <div class="compact-card">
         <div class="cookie-row">
           <div>
-            <div style="font-weight:700;font-size:15px">Cookies globais do YouTube</div>
+            <div style="font-weight:700;font-size:15px">${I18N.ui("global_youtube_cookies")}</div>
             <div class="mut" style="margin-top:2px">${adminCookieSummary}</div>
           </div>
           <div class="row" style="gap:8px">
             ${
               serverCookies.configured && !ADMIN_COOKIE_EDITOR_OPEN
-                ? `<button class="btn ghost sm" type="button" id="editAdminCookiesBtn">${serverCookies.source === "env" ? "Substituir no painel" : "Alterar"}</button>`
+                ? `<button class="btn ghost sm" type="button" id="editAdminCookiesBtn">${serverCookies.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change")}</button>`
                 : ""
             }
             ${
               serverCookies.source === "admin"
-                ? `<button class="btn danger sm" type="button" id="delAdminCookies">Remover</button>`
+                ? `<button class="btn danger sm" type="button" id="delAdminCookies">${I18N.ui("remove")}</button>`
                 : ""
             }
           </div>
@@ -5021,15 +5084,15 @@ async function viewAdmin() {
         ${
           showAdminCookieBox
             ? `<div style="margin-top:12px">
-                 <div class="mut" style="font-size:12px;margin-bottom:8px">Usado automaticamente por todos os usuários como padrão do servidor (cookies pessoais continuam tendo prioridade se o usuário configurar).</div>
-                 <textarea class="field mono" id="adminCookieText" rows="2" placeholder="Cole aqui o cookies.txt ou cabeçalho Cookie: ... (salva automaticamente ao colar)"></textarea>
+                 <div class="mut" style="font-size:12px;margin-bottom:8px">${I18N.ui("used_automatically_by_all_users_as_the_server_default_personal")}</div>
+                 <textarea class="field mono" id="adminCookieText" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
                  <div class="row" style="margin-top:8px">
-                   <button class="btn sm" type="button" id="saveAdminCookies">Salvar cookies globais</button>
+                   <button class="btn sm" type="button" id="saveAdminCookies">${I18N.ui("save_global_cookies")}</button>
                    <label class="btn ghost sm" style="margin:0;cursor:pointer">
-                     Enviar .txt
+                     ${I18N.ui("upload_txt")}
                      <input type="file" id="adminCookieFile" accept=".txt" hidden>
                    </label>
-                   ${serverCookies.configured ? `<button class="btn ghost sm" type="button" id="cancelAdminCookies">Cancelar</button>` : ""}
+                   ${serverCookies.configured ? `<button class="btn ghost sm" type="button" id="cancelAdminCookies">${I18N.ui("cancel")}</button>` : ""}
                  </div>
                </div>`
             : ""
@@ -5039,22 +5102,22 @@ async function viewAdmin() {
       <div class="compact-card">
         <div class="cookie-row" style="margin-bottom:12px">
           <div>
-            <div style="font-weight:700;font-size:15px">Cadastros e usuários (${users.length})</div>
+            <div style="font-weight:700;font-size:15px">${I18N.ui("signups_users_count", { count: users.length })}</div>
             <div class="mut" style="margin-top:2px">
               ${
                 reg.env_locked
-                  ? `<span class="status-text warn">Cadastros fechados por CUTSO_ALLOW_REGISTRATION=0</span>`
+                  ? `<span class="status-text warn">${I18N.ui("signups_locked_by_cutso_allow_registration_0")}</span>`
                   : reg.open
-                    ? `<span class="status-text ok">Cadastros abertos</span> — novos usuários entram com perfil padrão`
-                    : `<span class="status-text warn">Cadastros fechados</span> — apenas usuários já criados podem entrar`
+                    ? `<span class="status-text ok">${I18N.ui("signups_open")}</span> ${I18N.ui("signups_open_default_role")}`
+                    : `<span class="status-text warn">${I18N.ui("signups_closed")}</span> ${I18N.ui("signups_closed_existing_users")}`
               }
             </div>
           </div>
           <div class="row" style="gap:8px">
             ${
               reg.env_locked
-                ? `<button class="btn ghost sm" type="button" disabled>Bloqueado por ambiente</button>`
-                : `<button class="btn ${reg.open ? "ghost" : ""} sm" type="button" id="toggleRegBtn">${reg.open ? "Fechar cadastros" : "Abrir cadastros"}</button>`
+                ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_environment")}</button>`
+                : `<button class="btn ${reg.open ? "ghost" : ""} sm" type="button" id="toggleRegBtn">${reg.open ? I18N.ui("close_signups") : I18N.ui("open_signups")}</button>`
             }
           </div>
         </div>
@@ -5069,19 +5132,19 @@ async function viewAdmin() {
                   <div>
                     <div class="row" style="gap:8px;align-items:center">
                       <strong>${esc(u.email)}</strong>
-                      <span class="status-text ${isUserAdmin ? "ok" : ""}">${isUserAdmin ? "Admin" : "Usuário"}</span>
-                      ${isSelf ? `<span class="mut" style="font-size:12px">(você)</span>` : ""}
+                      <span class="status-text ${isUserAdmin ? "ok" : ""}">${isUserAdmin ? I18N.ui("admin") : I18N.ui("user")}</span>
+                      ${isSelf ? `<span class="mut" style="font-size:12px">${I18N.ui("you")}</span>` : ""}
                     </div>
                     <div class="mut" style="font-size:12px;margin-top:2px">
-                      ID ${u.id} · ${u.videos_count} ${u.videos_count === 1 ? "vídeo" : "vídeos"} · ${u.accounts_count} ${u.accounts_count === 1 ? "conta" : "contas"} · Criado em ${fmtDate(u.created_at)}
+                      ${I18N.ui("admin_user_summary", { id: String(u.id), videos: I18N.ui("video_count", { count: u.videos_count }), accounts: I18N.ui("user_account_count", { count: u.accounts_count }), date: fmtDate(u.created_at) })}
                     </div>
                   </div>
                   <div class="row" style="gap:8px">
                     ${
                       isSelf
                         ? ""
-                        : `<button class="btn ghost sm" type="button" data-role-uid="${u.id}" data-next-role="${isUserAdmin ? "user" : "admin"}">${isUserAdmin ? "Tornar usuário" : "Tornar admin"}</button>
-                           <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">Remover</button>`
+                        : `<button class="btn ghost sm" type="button" data-role-uid="${u.id}" data-next-role="${isUserAdmin ? "user" : "admin"}">${isUserAdmin ? I18N.ui("make_user") : I18N.ui("make_admin")}</button>
+                           <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">${I18N.ui("remove")}</button>`
                     }
                   </div>
                 </div>
@@ -5092,19 +5155,19 @@ async function viewAdmin() {
       </div>
 
       <div class="compact-card engine-strip">
-        <div><span class="mut">Transcrição:</span> <strong>${whisper.available ? `Whisper local (${esc(whisper.model || "small")})` : "faster-whisper indisponível"}</strong></div>
+        <div><span class="mut">${I18N.ui("admin_transcription_label")}</span> <strong>${whisper.available ? I18N.ui("local_whisper_model", { model: whisper.model || "small" }) : I18N.ui("faster_whisper_unavailable")}</strong></div>
         <div class="row" style="gap:8px;align-items:center">
-          <span><span class="mut">PO Token (bgutil):</span> <strong>${
+          <span><span class="mut">${I18N.ui("po_token_bgutil")}</span> <strong>${
             !pot.configured
-              ? "Não definido"
+              ? I18N.ui("not_set")
               : pot.available
-                ? `Ativo${pot.latency_ms !== undefined ? ` (${pot.latency_ms} ms)` : ""}`
-                : `Indisponível${pot.error ? ` (${esc(pot.error)})` : ""}`
+                ? (pot.latency_ms !== undefined ? I18N.ui("po_token_active_latency", { latency: pot.latency_ms }) : I18N.ui("active"))
+                : (pot.error ? I18N.ui("po_token_unavailable_detail", { detail: I18N.message(pot.error) }) : I18N.ui("unavailable"))
           }</strong></span>
-          ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">Testar</button>` : ""}
+          ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">${I18N.ui("test")}</button>` : ""}
         </div>
-        <div><span class="mut">Chave Gemini (.env):</span> <strong>${envDefaults.gemini_configured ? "Configurada" : "Não definida"}</strong></div>
-        <div><span class="mut">Cookies (.env):</span> <strong>${envDefaults.cookies_configured ? "Configurado" : "Não definido"}</strong></div>
+        <div><span class="mut">${I18N.ui("gemini_key_env")}</span> <strong>${envDefaults.gemini_configured ? I18N.ui("configured") : I18N.ui("admin_gemini_key_missing")}</strong></div>
+        <div><span class="mut">${I18N.ui("cookies_env")}</span> <strong>${envDefaults.cookies_configured ? I18N.ui("admin_cookies_configured") : I18N.ui("not_set")}</strong></div>
       </div>
     </div>
   `;
@@ -5124,10 +5187,10 @@ async function viewAdmin() {
             render_concurrency: Number($("#admRnConc").value),
           },
         });
-        toast("Limites de processamento atualizados");
+        toast(I18N.ui("processing_limits_updated"));
         viewAdmin();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
       }
     };
@@ -5150,7 +5213,7 @@ async function viewAdmin() {
       await api("/admin/ai", { method: "DELETE" });
       ADMIN_AI_EDITOR_OPEN = false;
       await refreshConfig();
-      toast("IA padrão removida do painel");
+      toast(I18N.ui("panel_default_ai_removed"));
       viewAdmin();
     };
   }
@@ -5158,15 +5221,15 @@ async function viewAdmin() {
     $("#testAdminAiQuick").onclick = async () => {
       const btn = $("#testAdminAiQuick");
       btn.disabled = true;
-      btn.textContent = "Testando...";
+      btn.textContent = I18N.ui("testing");
       try {
         const res = await api("/admin/ai/test", { method: "POST", body: {} });
-        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+        toast(I18N.ui("api_test_success", { model: res.model, latency: res.latency_ms }));
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
       } finally {
         btn.disabled = false;
-        btn.textContent = "Testar";
+        btn.textContent = I18N.ui("test");
       }
     };
   }
@@ -5197,10 +5260,10 @@ async function viewAdmin() {
         });
         ADMIN_AI_EDITOR_OPEN = false;
         await refreshConfig();
-        toast("IA padrão do servidor salva");
+        toast(I18N.ui("server_default_ai_saved"));
         viewAdmin();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
       }
     };
@@ -5209,7 +5272,7 @@ async function viewAdmin() {
     $("#testAdmAiBtn").onclick = async () => {
       const btn = $("#testAdmAiBtn");
       btn.disabled = true;
-      btn.textContent = "Testando...";
+      btn.textContent = I18N.ui("testing");
       try {
         const res = await api("/admin/ai/test", {
           method: "POST",
@@ -5220,12 +5283,12 @@ async function viewAdmin() {
             api_key: $("#admAiKey").value,
           },
         });
-        toast(`API OK (${res.model} · ${res.latency_ms} ms)`);
+        toast(I18N.ui("api_test_success", { model: res.model, latency: res.latency_ms }));
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
       } finally {
         btn.disabled = false;
-        btn.textContent = "Testar";
+        btn.textContent = I18N.ui("test");
       }
     };
   }
@@ -5233,17 +5296,17 @@ async function viewAdmin() {
   async function saveAdminCookiesRaw(raw) {
     const clean = String(raw || "").trim();
     if (!clean) {
-      toast("Cole ou carregue o conteúdo do cookies.txt");
+      toast(I18N.ui("paste_or_load_cookies_txt_content"));
       return;
     }
     try {
       await api("/admin/cookies", { method: "PUT", body: { cookies: clean } });
       ADMIN_COOKIE_EDITOR_OPEN = false;
       await refreshConfig();
-      toast("Cookies globais atualizados no servidor");
+      toast(I18N.ui("global_cookies_updated_on_server"));
       viewAdmin();
     } catch (e) {
-      toast(e.message);
+      toast(I18N.error(e));
     }
   }
 
@@ -5284,7 +5347,7 @@ async function viewAdmin() {
       await api("/admin/cookies", { method: "DELETE" });
       ADMIN_COOKIE_EDITOR_OPEN = false;
       await refreshConfig();
-      toast("Cookies globais removidos");
+      toast(I18N.ui("global_cookies_removed"));
       viewAdmin();
     };
   }
@@ -5293,15 +5356,15 @@ async function viewAdmin() {
     $("#testPotBtn").onclick = async () => {
       const btn = $("#testPotBtn");
       btn.disabled = true;
-      btn.textContent = "Testando...";
+      btn.textContent = I18N.ui("testing");
       try {
         const res = await api("/admin/pot/test", { method: "POST" });
-        toast(`PO Token OK (${res.latency_ms ?? 0} ms)`);
+        toast(I18N.ui("po_token_test_success", { latency: res.latency_ms ?? 0 }));
         viewAdmin();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
-        btn.textContent = "Testar";
+        btn.textContent = I18N.ui("test");
       }
     };
   }
@@ -5316,10 +5379,10 @@ async function viewAdmin() {
           body: { enabled: !reg.open },
         });
         await refreshConfig();
-        toast(reg.open ? "Cadastros fechados" : "Cadastros abertos");
+        toast(reg.open ? I18N.ui("signups_closed") : I18N.ui("signups_open"));
         viewAdmin();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         toggleRegBtn.disabled = false;
       }
     };
@@ -5333,10 +5396,10 @@ async function viewAdmin() {
           method: "PATCH",
           body: { role: btn.dataset.nextRole },
         });
-        toast("Perfil atualizado");
+        toast(I18N.ui("role_updated"));
         viewAdmin();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
       }
     };
@@ -5347,11 +5410,11 @@ async function viewAdmin() {
       const email = btn.dataset.delEmail || "";
       if (btn.dataset.confirm !== "1") {
         btn.dataset.confirm = "1";
-        btn.textContent = "Confirmar remoção";
+        btn.textContent = I18N.ui("confirm_removal");
         setTimeout(() => {
           if (btn.isConnected && btn.dataset.confirm === "1") {
             btn.dataset.confirm = "";
-            btn.textContent = "Remover";
+            btn.textContent = I18N.ui("remove");
           }
         }, 4000);
         return;
@@ -5359,10 +5422,10 @@ async function viewAdmin() {
       btn.disabled = true;
       try {
         await api(`/admin/users/${btn.dataset.delUid}`, { method: "DELETE" });
-        toast(`Usuário ${email} removido`);
+        toast(I18N.ui("user_removed", { email }));
         viewAdmin();
       } catch (e) {
-        toast(e.message);
+        toast(I18N.error(e));
         btn.disabled = false;
       }
     };
@@ -5383,7 +5446,7 @@ function isSafeRedirectTarget(url) {
 }
 
 async function viewOAuthConsent() {
-  renderShell("settings", "Autorizar conexão MCP");
+  renderShell("settings", I18N.ui("authorize_mcp_connection"));
   const q = getOAuthQueryString() || "";
   let info;
   try {
@@ -5392,9 +5455,9 @@ async function viewOAuthConsent() {
     app.innerHTML = `
       <div class="auth-wrap">
         <div class="auth-card">
-          <h1 style="margin-top:0">Solicitação OAuth inválida</h1>
-          <p class="err" style="margin-bottom:14px">${esc(e.message || "Parâmetros inválidos")}</p>
-          <a class="btn ghost" href="#/">Voltar ao Cutso</a>
+          <h1 style="margin-top:0">${I18N.ui("invalid_oauth_request")}</h1>
+          <p class="err" style="margin-bottom:14px">${esc(I18N.error(e) || I18N.ui("invalid_parameters"))}</p>
+          <a class="btn ghost" href="#/">${I18N.ui("back_to_cutso")}</a>
         </div>
       </div>
     `;
@@ -5409,26 +5472,26 @@ async function viewOAuthConsent() {
           <span class="brand-icon">✂</span>
           <span>Cutso</span>
         </div>
-        <h1 style="margin:0 0 8px">Authorize MCP client</h1>
+        <h1 style="margin:0 0 8px">${I18N.ui("authorize_mcp_client")}</h1>
         <p class="mut" style="margin:0 0 16px">
-          Signed in as <strong>${esc(ME.email)}</strong>
+          ${I18N.ui("signed_in_as")} <strong>${esc(ME.email)}</strong>
         </p>
 
         <div class="card" style="margin-bottom:16px;padding:14px">
-          <div style="margin-bottom:8px"><strong>Client:</strong> ${esc(info.client_name)} <span class="mut mono">(${esc(info.client_id)})</span></div>
-          <div style="margin-bottom:8px"><strong>Callback host:</strong> <span class="mono">${esc(info.redirect_host)}</span></div>
-          <div><strong>Scopes:</strong> <span class="mono">${esc(info.scope)}</span></div>
+          <div style="margin-bottom:8px"><strong>${I18N.ui("client")}</strong> ${esc(info.client_name)} <span class="mut mono">(${esc(info.client_id)})</span></div>
+          <div style="margin-bottom:8px"><strong>${I18N.ui("callback_host")}</strong> <span class="mono">${esc(info.redirect_host)}</span></div>
+          <div><strong>${I18N.ui("scopes")}</strong> <span class="mono">${esc(info.scope)}</span></div>
         </div>
 
         <ul class="mut" style="margin:0 0 18px;padding-left:18px;line-height:1.7;font-size:13px">
-          <li>List drafts, videos, configurations, and transcripts</li>
-          <li>Save AI-selected clips and trigger 9:16 renders</li>
-          <li>Schedule or publish rendered clips to connected accounts</li>
+          <li>${I18N.ui("list_drafts_videos_configurations_and_transcripts")}</li>
+          <li>${I18N.ui("save_ai_selected_clips_and_trigger_9_16_renders")}</li>
+          <li>${I18N.ui("schedule_or_publish_rendered_clips_to_connected_accounts")}</li>
         </ul>
 
         <div class="row">
-          <button class="btn grow" id="oauthApprove" type="button">Authorize &amp; continue</button>
-          <button class="btn ghost grow" id="oauthDeny" type="button">Deny</button>
+          <button class="btn grow" id="oauthApprove" type="button">${I18N.ui("authorize_continue")}</button>
+          <button class="btn ghost grow" id="oauthDeny" type="button">${I18N.ui("deny")}</button>
         </div>
         <div class="err" id="oauthErr" role="alert"></div>
       </div>
@@ -5438,17 +5501,17 @@ async function viewOAuthConsent() {
   $("#oauthApprove").onclick = async () => {
     const btn = $("#oauthApprove");
     btn.disabled = true;
-    btn.textContent = "Authorizing...";
+    btn.textContent = I18N.ui("authorizing");
     try {
       const res = await api("/oauth/approve", { method: "POST", body: rawParams });
       if (!isSafeRedirectTarget(res.redirect_to)) {
-        throw new Error("Invalid OAuth redirect target");
+        throw new Error(I18N.ui("invalid_oauth_redirect_target"));
       }
       window.location.href = res.redirect_to;
     } catch (e) {
-      $("#oauthErr").textContent = e.message || "Failed to authorize";
+      $("#oauthErr").textContent = I18N.error(e) || I18N.ui("failed_to_authorize");
       btn.disabled = false;
-      btn.textContent = "Authorize & continue";
+      btn.textContent = I18N.ui("authorize_continue");
     }
   };
 
@@ -5465,19 +5528,19 @@ async function viewOAuthConsent() {
 }
 
 function viewError(code, title, message) {
-  renderShell("home", "Erro", "#/");
+  renderShell("home", I18N.ui("error"), "#/");
   app.innerHTML = `
     <div class="error-wrap">
       <div class="error-card">
         <div class="error-meta">
-          <span class="error-status">HTTP ${esc(String(code || 404))}</span>
+          <span class="error-status">${I18N.ui("http_status", { status: String(code || 404) })}</span>
           <span aria-hidden="true">·</span>
           <span class="mono">${esc(location.hash || "#/")}</span>
         </div>
-        <h1>${esc(title || "Página não encontrada")}</h1>
-        <p class="mut" style="margin:0 0 22px;line-height:1.6">${esc(message || "O endereço acessado não existe no Cutso.")}</p>
+        <h1>${esc(title || I18N.ui("page_not_found"))}</h1>
+        <p class="mut" style="margin:0 0 22px;line-height:1.6">${esc(message || I18N.ui("the_requested_page_does_not_exist_in_cutso"))}</p>
         <div class="row">
-          <a class="btn" href="#/">← Voltar para Cortar vídeo</a>
+          <a class="btn" href="#/">${I18N.ui("back_to_cut_video")}</a>
         </div>
       </div>
     </div>
@@ -5516,10 +5579,10 @@ async function route() {
     if (h === "" || h === "#" || h === "#/") {
       return await viewHome();
     }
-    return viewError(404, "Página não encontrada", "O endereço acessado não existe no Cutso.");
+    return viewError(404, I18N.ui("page_not_found"), I18N.ui("the_requested_page_does_not_exist_in_cutso"));
   } catch (e) {
-    toast(e.message);
-    return viewError(e.status || 404, "Não foi possível carregar", e.message || "O endereço acessado não existe no Cutso.");
+    toast(I18N.error(e));
+    return viewError(e.status || 404, I18N.ui("could_not_load"), I18N.error(e) || I18N.ui("the_requested_page_does_not_exist_in_cutso"));
   }
 }
 
@@ -5529,7 +5592,7 @@ autofillObserver.observe(document.body, { childList: true, subtree: true });
 
 window.addEventListener("hashchange", route);
 window.addEventListener("cutso:langchange", () => {
-  if (location.hash === "#/posts") route();
+  if (location.hash === "#/configure") translateConfigureCaptionSample();
 });
 fetch("/api/config", { credentials: "same-origin", cache: "no-store" })
   .then((r) => r.json())

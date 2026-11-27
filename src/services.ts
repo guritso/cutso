@@ -2056,7 +2056,7 @@ export function findRenderJob(renderId: string): Job | undefined {
 }
 
 const INTERNAL_TOOL_PATTERN =
-  /(yt-dlp|faster-whisper|whisper|bgutil|ffprobe|ffmpeg|POT provider|ENOENT|EACCES|spawn |\/tmp\/|\/app\/|cookies_u\d+)/i;
+  /(yt-dlp|faster-whisper|whisper|bgutil|ffprobe|ffmpeg|opencv|POT provider|ENOENT|EACCES|spawn |\/tmp\/|\/app\/|cookies_u\d+|Traceback \(most recent call last\)|ModuleNotFoundError|API_KEY_INVALID|API key not valid)/i;
 
 export function sanitizeMessageForUser(msg: string | null | undefined): string | null {
   if (!msg) return null;
@@ -2089,6 +2089,10 @@ export function sanitizeErrorForUser(err: string | null | undefined): string | n
 export function sanitizeWarningForUser(warn: string | null | undefined): string | null {
   if (!warn) return null;
   const parts = String(warn)
+    .replace(
+      /(^| · )(?:(?! · )[\s\S])+? failed \([\s\S]*?\); generated clips using automatic mode\.(?= · |$)/gi,
+      "$1AI could not generate clips. Clips were generated automatically."
+    )
     .split(" · ")
     .map((part) => {
       const p = part.trim();
@@ -2106,6 +2110,20 @@ export function sanitizeWarningForUser(warn: string | null | undefined): string 
     })
     .filter((p): p is string => Boolean(p));
   return parts.length ? parts.join(" · ") : null;
+}
+
+export function getRenderWarnings(render: Render, includeDetails: boolean): string[] {
+  const warnings = render.warnings ?? [];
+  if (includeDetails) return warnings;
+  return [...new Set(warnings.map((warning) =>
+    /^smart_framing indisponível:/i.test(warning.trim())
+      ? "Smart framing was unavailable. The clip was rendered with standard framing."
+      : "Automatic processing warning."
+  ))];
+}
+
+export function getAiGenerationError(error: string | null, includeDetails: boolean): string | null {
+  return error && !includeDetails ? "AI could not generate clips." : error;
 }
 
 export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
@@ -2226,6 +2244,7 @@ export function sanitizeRenderForUser<T extends Render>(
     ...r,
     path: null,
     error: sanitizeErrorForUser(r.error),
+    warnings: getRenderWarnings(r, includeDetails),
     ...queueInfo,
     progress: prog.progress,
     message: prog.message,
@@ -2383,7 +2402,7 @@ export function getJobSnapshot(
         size: r.size,
         ...queueInfo,
         error: includeDetails ? r.error : sanitizeErrorForUser(r.error),
-        warnings: r.warnings ?? [],
+        warnings: getRenderWarnings(r, includeDetails),
         file_url: r.status === "completed" ? `/api/renders/${r.id}/file` : null,
         public_url: r.status === "completed" ? publicRenderUrl(r.id, reqOrigin) : null,
       };

@@ -601,11 +601,12 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
   try {
     services.assertAcceptingNewJobs();
     const out = await services.generateClipsForVideo(v.id, opts);
+    const includeDetails = auth.isAdmin(req.uid!);
     res.json({
       clips: out.clips,
       engine: out.engine,
-      ai_error: out.ai_error,
-      warning: auth.isAdmin(req.uid!) ? out.warning : services.sanitizeWarningForUser(out.warning),
+      ai_error: services.getAiGenerationError(out.ai_error, includeDetails),
+      warning: includeDetails ? out.warning : services.sanitizeWarningForUser(out.warning),
     });
   } catch (err) {
     const status = err instanceof services.MaintenanceModeError ? 503 : 400;
