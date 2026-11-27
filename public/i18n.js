@@ -43,6 +43,7 @@
 
   const CATALOGS = window.CutsoCatalogs;
   const ERROR_CODES = {
+    "invalid_smart_framing_engine": "invalid_smart_framing_engine",
     "invalid_account_role": "invalid_account_role",
     "profile_invalid_name": "profile_invalid_name",
     "profile_invalid_email": "profile_invalid_email",

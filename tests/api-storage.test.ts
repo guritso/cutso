@@ -57,6 +57,15 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
   const user = accounts.find((account) => account.role === "user");
   assert.equal((await server.request("/api/admin/overview", "GET", user.token)).status, 403);
   assert.equal((await server.request("/api/admin/overview", "GET", admin.token)).status, 200);
+  const framingPath = "/api/admin/smart-framing";
+  assert.equal((await server.request(framingPath, "PUT", user.token, { engine: "pyautoflip" })).status, 403);
+  assert.equal((await server.request(framingPath, "PUT", admin.token, { engine: "unknown" })).status, 400);
+  for (const engine of ["autocrop-vertical", "pyautoflip"]) {
+    const response = await server.request(framingPath, "PUT", admin.token, { engine });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { engine });
+  }
+
   const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
   t.after(() => connection.close());
   connection.prepare("INSERT INTO videos (id,user_id,has_real_media,options,status,created_at) VALUES ('v',?,0,'{}','ready',1)").run(admin.id);
@@ -82,6 +91,9 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
   const restored = await server.request("/api/videos/v", "GET", admin.token);
   assert.equal(restored.status, 200);
   assert.equal((await restored.json()).clips[0].title, "MCP edit");
+  const overview = await (await server.request("/api/admin/overview", "GET", admin.token)).json();
+  assert.equal(overview.smart_framing_engine, "pyautoflip");
+
 });
 
 test("profile edits are private, persist, and rotate web sessions when credentials change", async (t) => {
@@ -231,6 +243,7 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       ALTER TABLE users_v4 RENAME TO users;
       UPDATE users SET display_name = 'Saved name' WHERE role = 'user';
       UPDATE sqlite_sequence SET seq = 20 WHERE name = 'users';
+      ALTER TABLE site_settings DROP COLUMN smart_framing_engine;
       PRAGMA user_version = 4;
     `);
   } finally {

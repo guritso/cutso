@@ -1,9 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PYTHON_BIN } from "./config.js";
-import type { LayoutSegment, SmartFramingOptions } from "./models.js";
+import type { LayoutSegment, SmartFramingEngine, SmartFramingOptions } from "./models.js";
 
 const execFileAsync = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL("../scripts/smart_framing.py", import.meta.url));
@@ -102,4 +104,83 @@ export async function analyzeFraming(
     { signal, timeout: Math.max(30_000, Math.ceil(duration * 1000)) }
   );
   return buildLayout(JSON.parse(stdout) as FaceSamples, duration, minSegment);
+}
+
+function runFramingEngine(command: string, args: string[], cwd: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-4096);
+    });
+    let timedOut = false;
+    const kill = () => {
+      if (!child.pid) return;
+      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+    };
+    const timeout = setTimeout(() => { timedOut = true; kill(); }, 30 * 60_000);
+    signal?.addEventListener("abort", kill, { once: true });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", kill);
+      if (signal?.aborted) reject(signal.reason);
+      else if (timedOut) reject(new Error("External smart framing timed out."));
+      else if (code !== 0) reject(new Error(stderr.trim().split("\n").at(-1) || "External smart framing failed."));
+      else resolve();
+    });
+  });
+}
+
+export async function reframeExternally(
+  engine: Exclude<SmartFramingEngine, "builtin">,
+  videoPath: string,
+  start: number,
+  duration: number,
+  signal?: AbortSignal
+): Promise<{ splitRanges: number[][]; file: string; cleanup: () => Promise<void> }> {
+  const script = process.env.CUTSO_AUTOCROP_SCRIPT;
+  if (engine === "autocrop-vertical" && !script) {
+    throw new Error("Set CUTSO_AUTOCROP_SCRIPT to the Autocrop-vertical main.py path.");
+  }
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cutso-framing-"));
+  const cleanup = () => fs.rm(directory, { recursive: true, force: true });
+  const input = path.join(directory, "input.mp4");
+  const output = path.join(directory, "output.mp4");
+  try {
+    await runFramingEngine("ffmpeg", [
+      "-nostdin", "-v", "error", "-ss", start.toFixed(3), "-i", path.resolve(videoPath),
+      "-t", duration.toFixed(3), "-map", "0:v:0", "-map", "0:a:0?", "-vf", "fps=30",
+      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
+      "-c:a", "aac", input,
+    ], directory, signal);
+    if (engine === "autocrop-vertical") {
+      await runFramingEngine(process.env.CUTSO_AUTOCROP_PYTHON || PYTHON_BIN, [
+        path.resolve(script!), "-i", input, "-o", output, "--ratio", "9:16",
+      ], directory, signal);
+    } else {
+      await runFramingEngine(process.env.CUTSO_PYAUTOFLIP_BIN || "pyautoflip", [
+        "reframe", "-i", input, "-o", output, "--aspect-ratio", "9:16", "--method", "saliency",
+      ], directory, signal);
+    }
+    const { stdout } = await execFileAsync("ffprobe", [
+      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration",
+      "-of", "json", output,
+    ], { signal, timeout: 10_000 });
+    const stream = JSON.parse(stdout).streams?.[0];
+    if (!stream || Math.abs(stream.width / stream.height - 9 / 16) > 0.02 ||
+        !Number.isFinite(Number(stream.duration)) || Math.abs(Number(stream.duration) - duration) > 0.25) {
+      throw new Error("The framing engine returned an invalid video shape or duration.");
+    }
+    let splitRanges: number[][] = [];
+    if (engine === "pyautoflip") {
+      const layout = await fs.readFile(path.join(directory, "cutso-layout.json"), "utf8").catch(() => "");
+      if (layout) splitRanges = JSON.parse(layout);
+    }
+    return { file: output, splitRanges, cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }

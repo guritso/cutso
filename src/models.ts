@@ -30,11 +30,14 @@ export interface ServerDefaultAiConfig {
   updated_at: number;
 }
 
+export type SmartFramingEngine = "builtin" | "autocrop-vertical" | "pyautoflip";
+
 export interface SiteSettings {
   allow_registration: boolean;
   server_cookies?: ServerCookieMeta | null;
   concurrency?: ConcurrencySettings | null;
   default_ai?: ServerDefaultAiConfig | null;
+  smart_framing_engine?: SmartFramingEngine | null;
 }
 
 export interface SmartFramingOptions {
@@ -60,6 +63,7 @@ export interface AnalysisOptions extends SmartFramingOptions {
   mode?: "fill" | "blur";
   captions?: boolean;
   caption_style?: "yellow" | "white" | "violet";
+  caption_position?: "auto" | "bottom" | "center";
   caption_size?: "sm" | "md" | "lg" | "xl";
   uppercase?: boolean;
   show_title?: boolean;
@@ -114,6 +118,7 @@ export interface ClipRenderOptions extends SmartFramingOptions {
   crop_x?: number;
   captions?: boolean;
   caption_style?: "yellow" | "white" | "violet";
+  caption_position?: "auto" | "bottom" | "center";
   caption_size?: "sm" | "md" | "lg" | "xl";
   uppercase?: boolean;
   show_title?: boolean;

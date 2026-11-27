@@ -39,8 +39,11 @@ request takes precedence. All three tools accept `face_min_height` (default
 `0.1`, a fraction of the frame height) and `min_segment` (default `2` seconds).
 
 Install `opencv-python-headless>=4.8,<5` in the Python environment used by Cutso
-(`CUTSO_PYTHON` defaults to `python3`). For Docker builds use
-`--build-arg CUTSO_INSTALL_OPENCV=1`. To use YuNet, set `CUTSO_YUNET_MODEL` to a
+(`CUTSO_PYTHON` defaults to `python3`). Docker builds install OpenCV by default
+and verify that it imports in the bundled Python environment. Use
+`--build-arg CUTSO_INSTALL_OPENCV=0` to omit it. If you override
+`CUTSO_PYTHON`, verify that the selected interpreter can import `cv2`.
+To use YuNet, set `CUTSO_YUNET_MODEL` to a
 local path to the [YuNet ONNX file from OpenCV Zoo](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx)
 (mount it inside the container for Docker).
 OpenCV's bundled Haar cascade is the fallback. The render job analyzes only
@@ -53,7 +56,40 @@ by `list_clips`, `update_clip`, and `get_video_config_and_transcript`. A render
 with multiple layout segments uses a 30 fps video grid for the cuts and maps
 the original audio interval as a single stream.
 
+### External framing engines
+
+In **Administration → Smart framing engine**, select the built-in OpenCV
+engine (the default), [Autocrop-vertical](https://github.com/kamilstanuch/Autocrop-vertical),
+or [PyAutoFlip](https://github.com/AhmedHisham1/pyautoflip). The setting applies
+to new automatic renders. Both external engines process only the selected clip.
+Cutso applies the captions, title and credits afterward and uses the original
+audio. The external engines use their own detection parameters and produce video
+directly, so they do not populate Cutso's per-segment layout.
+
+- **Autocrop-vertical**: for a native installation, install its requirements in a dedicated Python
+  environment. Set `CUTSO_AUTOCROP_SCRIPT` to the absolute path to its
+  `main.py` and `CUTSO_AUTOCROP_PYTHON` to that environment's Python executable.
+  Its public repository does not declare a license, and the Ultralytics model
+  has [separate license terms](https://www.ultralytics.com/license).
+- **PyAutoFlip**: for a native installation, install `pyautoflip` in a dedicated Python environment.
+  Set `CUTSO_PYAUTOFLIP_BIN` to its CLI executable if it is outside `PATH`.
+  Cutso uses saliency mode. PyAutoFlip is [MIT licensed](https://github.com/AhmedHisham1/pyautoflip/blob/main/LICENSE).
+  Its dependencies and model weights may have separate terms.
+
+The Docker image installs both CLIs and configures their executable paths.
+Rebuild and recreate the service with `docker compose up -d --build cutso` to
+update an existing deployment. The image includes PyAutoFlip's InsightFace detector and verifies its SHA-256 at build time. Other weights may download on first use. An
+unavailable engine falls back to standard framing with a render warning.
+
 ## Deploy with Docker / Dokploy
+
+Build with Docker BuildKit and the Buildx CLI plugin installed on the build host.
+Compose builds one deployable image. Its `cutso-base` stage contains the media
+tools and the offline Whisper model. The final `cutso-app` stage installs Node
+dependencies and copies the application. On the same builder, source-only edits
+reuse the base and Node dependency layers. Editing static assets also skips the
+TypeScript check. Keep the builder cache between deployments to reuse layers
+and the pip and npm download caches.
 
 1. Point Dokploy Compose (or a Docker app) to this repository (`Dockerfile` / `docker-compose.yml`).
 2. Expose port `3000` in the domain settings.
@@ -67,6 +103,14 @@ the original audio interval as a single stream.
 The image installs `ffmpeg`, `yt-dlp` and `faster-whisper`, and bundles the Whisper model (build arg `WHISPER_MODEL`, default `small`). The build needs internet access to download it. Plan for roughly 2 GB of RAM while transcribing. `yt-dlp` breaks when YouTube changes; rebuild the image regularly to get a fresh version.
 
 Server logs (`docker logs`) show download, transcription, render and scheduler errors with their reason.
+
+For an existing Compose deployment, rebuild and recreate the Cutso service
+with `docker compose up -d --build cutso`. This reuses the `cutso-data` volume.
+Verify OpenCV with:
+
+```bash
+docker compose exec cutso sh -c '"${CUTSO_PYTHON:-python3}" -c "import cv2; print(cv2.__version__)"'
+```
 
 ## Storage and upgrades
 

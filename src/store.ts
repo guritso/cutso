@@ -165,7 +165,7 @@ const tables = {
      created_at REAL NOT NULL,
      expires_at REAL NOT NULL`),
   settings: new Table<number, SiteSettings>("site_settings", "id",
-    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT",
+    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT, smart_framing_engine TEXT",
     { json: "server_cookies concurrency default_ai", boolean: "allow_registration", optional: "server_cookies concurrency default_ai", externalKey: true }),
   revocations: new Table<string, { expires_at: number }>("revoked_tokens", "token_hash",
     "token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL", { externalKey: true }),
@@ -316,7 +316,7 @@ function initializeDatabase(file: string): void {
         createSchema();
         const legacy = path.join(DATA_DIR, "store.json");
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
-        connection.exec("PRAGMA user_version = 5");
+        connection.exec("PRAGMA user_version = 6");
       });
     } finally {
       connection.close();
@@ -353,7 +353,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -361,7 +361,7 @@ export function loadStore(): void {
           ALTER TABLE users ADD COLUMN credentials_updated_at INTEGER;
           PRAGMA user_version = 4;`);
       }
-      if (version !== 5) {
+      if (Number(version) < 5) {
         connection.exec(`
           CREATE TABLE users_v5 (${tables.users.definition}) STRICT;
           INSERT INTO users_v5 (id, email, password_hash, role, created_at, display_name, credentials_updated_at)
@@ -377,6 +377,10 @@ export function loadStore(): void {
           PRAGMA user_version = 5;
         `);
         createUserRoleGuards();
+      }
+      if (Number(version) < 6) {
+        connection.exec(`ALTER TABLE site_settings ADD COLUMN smart_framing_engine TEXT;
+          PRAGMA user_version = 6;`);
       }
       pruneExpiredSessions(now());
       connection.exec(`UPDATE posts SET status = 'failed',

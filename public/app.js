@@ -23,6 +23,26 @@ function queueStageLabel(stage) {
   return I18N.ui("queued");
 }
 
+function cancelQueueButton(kind, id) {
+  const label = I18N.ui(kind === "video" ? "remove_from_queue" : "cancel_render");
+  return `<button type="button" class="btn ghost sm" data-cancel-kind="${kind}" data-cancel-id="${esc(id)}">${label}</button>`;
+}
+
+function wireQueueCancellation(root, refresh) {
+  root.querySelectorAll("[data-cancel-kind]").forEach((button) => {
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await api(`/${button.dataset.cancelKind}s/${button.dataset.cancelId}/cancel`, { method: "POST" });
+        await refresh();
+      } catch (error) {
+        toast(I18N.error(error));
+        button.disabled = false;
+      }
+    };
+  });
+}
+
 function queueStatusText(item) {
   const base = queueStageLabel(item?.queue_stage);
   const pos = Number(item?.queue_position || 0);
@@ -95,6 +115,7 @@ function saveConfigurePrefs(st) {
         framingMode: st.smartFraming === "auto" ? "auto" : st.mode,
         captionLanguage: st.captionLanguage,
         captionStyle: st.captionStyle,
+        captionPosition: st.captionPosition,
         captionSize: st.captionSize,
         captions: st.captions,
         uppercase: st.uppercase,
@@ -868,6 +889,13 @@ async function viewHome() {
 }
 
 // ---------- configure: Gerar clipes / Salvar rascunho MCP ----------
+function captionPositionSelect(attrs, value, enabled) {
+  const labels = { auto: I18N.ui("caption_position_auto"), bottom: I18N.ui("caption_position_bottom"), center: I18N.ui("caption_position_center") };
+  return `<select class="field" aria-label="${I18N.ui("caption_position")}" ${attrs} ${enabled ? "" : "disabled"}>
+    ${["auto", "bottom", "center"].map(pos => `<option value="${pos}" ${pos === value ? "selected" : ""}>${labels[pos]}</option>`).join("")}
+  </select>`;
+}
+
 function translateConfigureCaptionSample() {
   const caption = $("#cfgPreviewCaption");
   if (!caption) return;
@@ -921,6 +949,7 @@ function viewConfigure() {
     captionStyle: ["yellow", "white", "violet"].includes(savedPrefs?.captionStyle)
       ? savedPrefs.captionStyle
       : "yellow",
+    captionPosition: savedPrefs?.captionPosition || "auto",
     captionSize: ["sm", "md", "lg", "xl"].includes(savedPrefs?.captionSize)
       ? savedPrefs.captionSize
       : "md",
@@ -1096,6 +1125,7 @@ function viewConfigure() {
             <label class="config-toggle">
               <input type="checkbox" id="cfgCap" ${state.captions ? "checked" : ""}> ${I18N.ui("captions")}
             </label>
+            ${captionPositionSelect('id="cfgPosition"', state.captionPosition, state.captions)}
             <select class="field" id="cfgCapSize" aria-label="${I18N.ui("caption_size")}" ${state.captions ? "" : "disabled"}>
               <option value="sm" ${state.captionSize === "sm" ? "selected" : ""}>${I18N.ui("small_compact")}</option>
               <option value="md" ${state.captionSize === "md" ? "selected" : ""}>${I18N.ui("caption_size_medium_default")}</option>
@@ -1216,6 +1246,7 @@ function viewConfigure() {
       title.style.textTransform = uppercase;
 
       caption.hidden = !state.captions;
+      caption.classList.toggle("caption-centered", state.captionPosition === "center");
       caption.style.fontSize = `${CAPTION_SIZE_PX[state.captionSize]}px`;
       caption.style.textTransform = uppercase;
       caption.style.setProperty("--cfg-caption-highlight", highlight);
@@ -1330,6 +1361,11 @@ function viewConfigure() {
       state.captionLanguage = e.target.value;
       saveConfigurePrefs(state);
     };
+    $("#cfgPosition").onchange = e => {
+      state.captionPosition = e.target.value;
+      saveConfigurePrefs(state);
+      syncVisualPreview();
+    };
     $("#cfgCapSize").onchange = (e) => {
       state.captionSize = e.target.value;
       saveConfigurePrefs(state);
@@ -1337,6 +1373,7 @@ function viewConfigure() {
     };
     $("#cfgCap").onchange = (e) => {
       state.captions = e.target.checked;
+      $("#cfgPosition").disabled = !state.captions;
       $("#cfgCapSize").disabled = !state.captions;
       $("#cfgUp").disabled = !state.captions;
       app.querySelectorAll("[data-style]").forEach((button) => {
@@ -1426,6 +1463,7 @@ function viewConfigure() {
         captions: state.captions,
         caption_language: state.captionLanguage,
         caption_style: state.captionStyle,
+        caption_position: state.captionPosition,
         caption_size: state.captionSize,
         uppercase: state.uppercase,
         show_title: state.showTitle,
@@ -1647,11 +1685,7 @@ async function viewVideo(id) {
   const logs = Array.isArray(v.logs) ? v.logs : [];
   const logsOpen = OPEN_LOGS.has(id);
   const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
-  const defaultViewMode =
-    v.has_renders || (v.options?.auto_render_on_ai && ["ai", "gemini"].includes(v.analysis_engine))
-      ? "grid"
-      : "full";
-  const viewMode = CLIP_VIEW_MODE.get(id) || defaultViewMode;
+  const viewMode = CLIP_VIEW_MODE.get(id) || "grid";
   const engineLabel =
     v.ai_label
       ? v.ai_label
@@ -1713,6 +1747,7 @@ async function viewVideo(id) {
             ? `<div class="bar queued" style="margin-top:12px"><i style="width:100%"></i></div>
                <div class="row" style="margin-top:6px;justify-content:space-between;align-items:center">
                  <div class="mut"><span class="status-text queue">${esc(queueStatusText(v))}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("waiting_for_a_free_slot_in_the_queue")}</span></div>
+                 ${cancelQueueButton("video", id)}
                  ${v.queue_stage === "transcribe" ? `<button class="btn ghost sm" type="button" id="skipTrBtn">${I18N.ui("skip_transcription")}</button>` : ""}
                </div>`
             : `<div class="bar" style="margin-top:12px"><i style="width:${pct}%"></i></div>
@@ -1797,7 +1832,7 @@ async function viewVideo(id) {
         v.clips.length
           ? `<div class="row suggested-clips-controls">
                <div class="seg-tabs" role="group" aria-label="${I18N.ui("clips_display_mode")}">
-                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" aria-pressed="${viewMode === "grid"}" id="clipViewGrid">${I18N.ui("previews_grid")}</button>
+                 <button type="button" class="seg-tab ${viewMode === "grid" ? "active" : ""}" aria-pressed="${viewMode === "grid"}" id="clipViewGrid">${I18N.ui("clip_grid")}</button>
                  <button type="button" class="seg-tab ${viewMode === "full" ? "active" : ""}" aria-pressed="${viewMode === "full"}" id="clipViewFull">${I18N.ui("full_editor")}</button>
                </div>
                ${v.clips.length > 1 ? `<select class="field" id="clipSort">
@@ -1865,6 +1900,7 @@ async function viewVideo(id) {
     };
   }
 
+  wireQueueCancellation(app, () => viewVideo(id));
   if ($("#skipTrBtn")) {
     $("#skipTrBtn").onclick = async () => {
       const btn = $("#skipTrBtn");
@@ -2005,7 +2041,6 @@ async function viewVideo(id) {
         }
       }
       if (started) {
-        if (!CLIP_VIEW_MODE.has(id)) CLIP_VIEW_MODE.set(id, "grid");
         toast(I18N.ui("renders_started_count", { count: started }));
       } else {
         toast(I18N.ui("could_not_start_renders"));
@@ -2033,6 +2068,7 @@ function readClipOptions(el) {
     mode: $('[data-o="mode"]', el).value,
     crop_x: parseFloat($('[data-o="crop_x"]', el).value || "0.5"),
     caption_style: $('[data-o="caption_style"]', el).value,
+    caption_position: $('[data-o="caption_position"]', el).value,
     caption_size: $('[data-o="caption_size"]', el).value,
     captions: $('[data-o="captions"]', el).checked,
     uppercase: $('[data-o="uppercase"]', el).checked,
@@ -2514,6 +2550,7 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
         <div class="clip-grid-actions">
           <button type="button" class="btn sm clip-grid-primary" data-grid-schedule hidden>${I18N.ui("schedule_post_action")}</button>
           <button type="button" class="btn ghost sm" data-edit-clip="${c.id}">${I18N.ui("edit")}</button>
+          <span data-grid-cancel></span>
           <a class="btn ghost sm" data-grid-download aria-label="${I18N.ui("download_mp4")}" title="${I18N.ui("download_mp4")}" hidden><span aria-hidden="true">⤓</span></a>
           <button type="button" class="btn sm clip-grid-primary" data-a="render-quick">${I18N.ui("render")}</button>
         </div>
@@ -2641,6 +2678,7 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
                     <option value="white" ${defStyle === "white" ? "selected" : ""}>${I18N.ui("white")}</option>
                     <option value="violet" ${defStyle === "violet" ? "selected" : ""}>${I18N.ui("lavender")}</option>
                   </select>
+                  ${captionPositionSelect('data-o="caption_position"', opts.caption_position ?? v.options?.caption_position ?? "bottom", defCaps)}
                   <select class="field" data-o="caption_size" aria-label="${I18N.ui("caption_size")}" ${defCaps ? "" : "disabled"}>
                     <option value="sm" ${defSize === "sm" ? "selected" : ""}>${I18N.ui("caption_size_small")}</option>
                     <option value="md" ${defSize === "md" ? "selected" : ""}>${I18N.ui("caption_size_medium")}</option>
@@ -2941,7 +2979,9 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
       }
     }
 
+    $('[data-o="caption_position"]', el).disabled = !o.captions;
     if (prevCapEl) {
+      prevCapEl.classList.toggle("caption-centered", o.caption_position === "center");
       if (!o.captions) {
         prevCapEl.hidden = true;
       } else {
@@ -3102,6 +3142,7 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
         const completed = latest?.status === "completed";
         const pending = latest?.status === "queued" || latest?.status === "processing";
         const renderLabel = I18N.ui(completed ? "re_render" : latest?.status === "queued" ? "queued" : pending ? "rendering" : "render");
+        qBtn.hidden = pending;
         qBtn.disabled = pending;
         qBtn.textContent = completed ? "↻" : renderLabel;
         qBtn.title = renderLabel;
@@ -3128,6 +3169,9 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
           downloadBtn.href = fileUrl(`/api/renders/${latest.id}/file?download=true`);
         }
         box.innerHTML = renderGridStage(latest);
+        const cancelSlot = $("[data-grid-cancel]", el);
+        cancelSlot.innerHTML = pending ? cancelQueueButton("render", latest.id) : "";
+        wireQueueCancellation(cancelSlot, renders);
         wireCutsoPlayers(box);
         if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
           setTimeout(() => {
@@ -3246,6 +3290,9 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
             </div>
           `;
           $("[data-p]", actionsEl).onclick = () => openSchedule(latest.id, { ...c, ...fields() });
+        } else if (["queued", "processing"].includes(latest.status)) {
+          actionsEl.innerHTML = cancelQueueButton("render", latest.id);
+          wireQueueCancellation(actionsEl, renders);
         } else {
           actionsEl.innerHTML = `
             <div class="clip-post-actions-row">
@@ -3441,7 +3488,7 @@ async function viewExports() {
             <div class="clip-grid-actions">
               ${completed ? `<a class="btn sm clip-grid-primary" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download")}</a>` : ""}
               <a class="btn ghost sm" href="#/v/${r.video_id}">${I18N.ui("open")}</a>
-              <button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>
+              ${["queued", "processing"].includes(r.status) ? cancelQueueButton("render", r.id) : `<button type="button" class="btn danger sm" data-del-render="${r.id}">${I18N.ui("delete")}</button>`}
             </div>
           </article>`;
       }).join("")}
@@ -3450,6 +3497,7 @@ async function viewExports() {
 
   wireCutsoPlayers(app);
 
+  wireQueueCancellation(app, viewExports);
   app.querySelectorAll("[data-del-render]").forEach((b) => {
     b.onclick = async () => {
       b.disabled = true;
@@ -5136,7 +5184,6 @@ async function viewAdmin() {
     api_key_hint: null,
     providers: [],
   };
-  const geminiConfigured = defaultAi.configured && defaultAi.provider === "gemini";
   const admProviders = Array.isArray(defaultAi.providers) ? defaultAi.providers : [];
   const activeAdmProv = admProviders.find((p) => p.id === defaultAi.provider) || admProviders[0] || {
     id: "gemini",
@@ -5172,7 +5219,7 @@ async function viewAdmin() {
           }</strong></span>
           ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">${I18N.ui("test")}</button>` : ""}
         </div>
-        <div class="admin-status-chip ${geminiConfigured ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_gemini_key")}</span> <strong>${geminiConfigured ? I18N.ui("configured") : I18N.ui("admin_gemini_key_missing")}</strong></div>
+        <div class="admin-status-chip ${defaultAi.configured ? "ok" : "warn"}"><span class="mut">${I18N.ui("default_server_ai")}</span> <strong>${defaultAi.configured ? esc(defaultAi.provider_name) : I18N.ui("not_configured")}</strong></div>
         <div class="admin-status-chip ${serverCookies.configured ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_cookies")}</span> <strong>${serverCookies.configured ? I18N.ui("admin_cookies_configured") : I18N.ui("not_set")}</strong></div>
       </div>
       <div class="settings-columns">
@@ -5207,6 +5254,26 @@ async function viewAdmin() {
               </div>
             </div>
           </div>
+
+          ${data.queue_items?.length ? `<div class="compact-card">
+            ${data.queue_items.map(item => `<div class="cookie-row"><strong>${esc(item.title || I18N.ui(item.kind === "video" ? "video" : "clip"))}</strong>${cancelQueueButton(item.kind, item.id)}</div>`).join("")}
+          </div>` : ""}
+          <form class="compact-card" id="smartFramingEngineForm">
+            <div class="cookie-row">
+              <div>
+                <h2 style="margin:0;font-size:15px">${I18N.ui("smart_framing_engine")}</h2>
+                <div class="mut">${I18N.ui("smart_framing_engine_description")}</div>
+              </div>
+              <div class="row">
+                <select class="field" name="engine" aria-label="${I18N.ui("smart_framing_engine")}" style="width:auto">
+                  ${Object.entries({ builtin: I18N.ui("smart_framing_builtin"), "autocrop-vertical": "Autocrop-vertical", pyautoflip: "PyAutoFlip" }).map(([engine, label]) =>
+                    `<option value="${engine}" ${(data.smart_framing_engine || "builtin") === engine ? "selected" : ""}>${label}</option>`
+                  ).join("")}
+                </select>
+                <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+              </div>
+            </div>
+          </form>
 
           <div class="compact-card">
             <div class="cookie-row">
@@ -5365,6 +5432,24 @@ async function viewAdmin() {
   `;
 
   wireMaintCard();
+
+  const framingForm = $("#smartFramingEngineForm");
+  framingForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const button = $('button[type="submit"]', framingForm);
+    button.disabled = true;
+    try {
+      await api("/admin/smart-framing", {
+        method: "PUT",
+        body: { engine: framingForm.elements.engine.value },
+      });
+      toast(I18N.ui("profile_saved"));
+    } catch (error) {
+      toast(I18N.error(error));
+    } finally {
+      button.disabled = false;
+    }
+  };
 
   if ($("#saveConcurrencyBtn")) {
     $("#saveConcurrencyBtn").onclick = async () => {
@@ -5541,6 +5626,7 @@ async function viewAdmin() {
     };
   }
 
+  wireQueueCancellation(app, viewAdmin);
   if ($("#testPotBtn")) {
     $("#testPotBtn").onclick = async () => {
       const btn = $("#testPotBtn");
