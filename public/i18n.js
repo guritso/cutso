@@ -43,6 +43,15 @@
 
   const CATALOGS = window.CutsoCatalogs;
   const ERROR_CODES = {
+    "invalid_account_role": "invalid_account_role",
+    "profile_invalid_name": "profile_invalid_name",
+    "profile_invalid_email": "profile_invalid_email",
+    "profile_incorrect_password": "profile_incorrect_password",
+    "profile_email_taken": "profile_email_taken",
+    "profile_password_length": "profile_password_length",
+    "profile_delete_failed": "profile_delete_failed",
+    "profile_last_admin": "profile_last_admin",
+    "profile_update_failed": "profile_update_failed",
     "not_found": "api_not_found",
     "invalid_redirect_uri": "api_invalid_redirect_uri",
     "method_not_allowed": "api_method_not_allowed",

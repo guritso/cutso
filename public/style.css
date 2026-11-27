@@ -172,27 +172,46 @@ button, input, select, textarea {
 }
 
 .sidebar-account {
+  display: block;
   min-width: 0;
 }
 
-.sidebar-role {
+.account-role {
   display: inline-block;
   padding: 0 8px;
   border-radius: 99px;
-  background: var(--acc-soft);
-  color: var(--acc);
   font-size: 11px;
   font-weight: 700;
 }
 
-.nav-item.sidebar-settings {
-  flex: 0 0 36px;
-  height: 36px;
+.account-role-admin {
+  background: rgb(212 45 61 / 14%);
+  color: #d42d3d;
+}
+
+.account-role-paid {
+  background: rgb(251 191 36 / 15%);
+  color: #fbbf24;
+}
+
+.account-role-user {
+  background: var(--acc-soft);
+  color: var(--acc);
+}
+
+.sidebar-account-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.nav-item.sidebar-account-action {
+  width: 32px;
+  height: 32px;
   justify-content: center;
   padding: 0;
 }
 
-.user-email {
+.sidebar-name {
   font-size: 12.5px;
   color: var(--mut);
   overflow: hidden;
@@ -2971,6 +2990,192 @@ input[type="range"] {
   gap: 14px;
 }
 
+.profile-layout {
+  display: grid;
+  gap: 16px;
+}
+
+.profile-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+}
+
+.profile-panel,
+.profile-form {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.compact-card:is(.profile-summary, .profile-panel, .profile-danger) {
+  padding: 16px;
+  border-radius: 14px;
+}
+
+.profile-panels {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(0, 1.8fr);
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    "personal security"
+    "delete security";
+  align-items: start;
+  gap: 16px;
+}
+
+.profile-personal {
+  grid-area: personal;
+}
+
+.profile-security {
+  grid-area: security;
+}
+
+.profile-panel > :is(.profile-form + .profile-form, .profile-preferences) {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.profile-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 56px;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--acc);
+  border-radius: 14px;
+  background: var(--acc-soft);
+  color: var(--acc);
+  font-size: 21px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.profile-identity {
+  display: flex;
+  flex: 1 1 230px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.profile-identity-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.profile-name-row {
+  gap: 4px 8px;
+}
+
+.profile-identity h2,
+.profile-panel h2,
+.profile-form h3,
+.profile-form p,
+.profile-danger h2,
+.profile-danger p {
+  margin: 0;
+}
+
+.profile-panel h2,
+.profile-danger h2 {
+  font-size: 15px;
+}
+
+.profile-form h3 {
+  font-size: 13px;
+}
+
+.profile-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: 0;
+}
+
+.profile-facts div {
+  display: grid;
+  gap: 3px;
+}
+
+.profile-preferences {
+  min-width: 0;
+}
+
+.profile-summary-actions {
+  flex-shrink: 0;
+}
+
+.profile-facts dt {
+  color: var(--mut);
+}
+
+.profile-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.profile-preferences .field-label,
+.profile-form .field-label {
+  margin-top: 0;
+}
+
+.profile-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 10px;
+}
+
+.profile-feedback {
+  color: var(--ok);
+  font-size: 12.5px;
+}
+
+.profile-feedback.err {
+  margin: 0;
+  color: var(--bad);
+}
+
+.compact-card.profile-danger {
+  grid-area: delete;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  border-color: rgb(239 68 68 / 35%);
+}
+
+.profile-danger p {
+  margin-top: 4px;
+}
+
+.profile-delete-dialog {
+  width: min(460px, 92vw);
+}
+
+.profile-delete-dialog h2 {
+  margin: 0;
+}
+
+.profile-delete-actions {
+  margin-top: 12px;
+  justify-content: end;
+}
+
+@media (max-width: 980px) {
+  .profile-panels {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas:
+      "personal"
+      "security"
+      "delete";
+  }
+}
+
 .compact-card {
   background: var(--card);
   border: 1px solid var(--line);
@@ -3116,6 +3321,12 @@ input[type="range"] {
   flex-wrap: wrap;
   padding: 8px 0;
   overflow-wrap: anywhere;
+}
+
+.admin-user .admin-role-select {
+  width: auto;
+  padding: 6px 9px;
+  font-size: 12.5px;
 }
 
 .ai-config-dialog {

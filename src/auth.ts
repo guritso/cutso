@@ -59,7 +59,7 @@ export function setRegistrationOpen(enabled: boolean): boolean {
 
 export function getUserRole(userId: number | undefined): UserRole {
   if (typeof userId !== "number") return "user";
-  return db.users.get(userId)?.role === "admin" ? "admin" : "user";
+  return db.users.get(userId)?.role ?? "user";
 }
 
 export function isAdmin(userId: number | undefined): boolean {
@@ -68,7 +68,7 @@ export function isAdmin(userId: number | undefined): boolean {
 
 export class AuthError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, readonly code?: string) {
     super(message);
     this.status = status;
   }
@@ -95,6 +95,62 @@ export function login(email: string, password: string): number | null {
   const cleanEmail = email.trim().toLowerCase();
   const user = db.users.where("email", cleanEmail)[0];
   return user && verifyPassword(password, user.password_hash) ? user.id : null;
+}
+
+export function updateProfile(userId: number, input: {
+  display_name?: unknown;
+  email?: unknown;
+  current_password?: unknown;
+  new_password?: unknown;
+}) {
+  return transaction(() => {
+    const user = db.users.get(userId);
+    if (!user) throw new AuthError(404, "account not found");
+
+    if (input.display_name !== undefined) {
+      if (typeof input.display_name !== "string" || input.display_name.trim().length > 80) {
+        throw new AuthError(400, "Display name must be at most 80 characters.", "profile_invalid_name");
+      }
+      user.display_name = input.display_name.trim() || undefined;
+    }
+
+    let email = user.email;
+    if (input.email !== undefined) {
+      if (typeof input.email !== "string") {
+        throw new AuthError(400, "Enter a valid email address.", "profile_invalid_email");
+      }
+      email = input.email.trim().toLowerCase();
+      if (email !== user.email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        throw new AuthError(400, "Enter a valid email address.", "profile_invalid_email");
+      }
+    }
+
+    const changingCredentials = email !== user.email || input.new_password !== undefined;
+    let token: string | undefined;
+    if (changingCredentials) {
+      if (typeof input.current_password !== "string" || !verifyPassword(input.current_password, user.password_hash)) {
+        throw new AuthError(403, "The current password is incorrect.", "profile_incorrect_password");
+      }
+      if (email !== user.email && db.users.where("email", email).length) {
+        throw new AuthError(409, "This email address is already in use.", "profile_email_taken");
+      }
+      if (input.new_password !== undefined) {
+        if (typeof input.new_password !== "string" || input.new_password.length < 8 || input.new_password.length > 256) {
+          throw new AuthError(400, "Use 8 to 256 characters for your new password.", "profile_password_length");
+        }
+        user.password_hash = hashPassword(input.new_password);
+      }
+      user.email = email;
+      user.credentials_updated_at = Math.floor(now());
+      for (const session of db.sessions.where("user_id", userId)) {
+        db.sessions.delete(session.token_hash);
+      }
+      token = makeToken(userId);
+    }
+
+    db.users.update(user);
+    return { user, token };
+  });
 }
 
 function signPayload(payload: object, salt: string): string {
@@ -178,7 +234,8 @@ export function readToken(token: string | undefined): number | null {
     MAX_AGE
   );
   if (!parsed || typeof parsed.u !== "number") return null;
-  return db.users.has(parsed.u) ? parsed.u : null;
+  const user = db.users.get(parsed.u);
+  return user && user.credentials_updated_at == null ? user.id : null;
 }
 
 export function revokeToken(token: string | undefined): void {

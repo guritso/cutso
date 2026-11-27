@@ -114,7 +114,7 @@ function saveConfigurePrefs(st) {
 function suppressNonLoginAutofill(root = document) {
   if (!root || !root.querySelectorAll) return;
   root.querySelectorAll("input, textarea").forEach((el) => {
-    if (el.closest("#loginForm")) return;
+    if (el.closest("#loginForm, .profile-form, #profileDeleteForm")) return;
     if (["file", "checkbox", "radio", "range", "hidden"].includes(el.type)) return;
     if (el.getAttribute("autocomplete") !== "off") el.setAttribute("autocomplete", "off");
     if (!el.hasAttribute("data-lpignore")) el.setAttribute("data-lpignore", "true");
@@ -221,12 +221,19 @@ async function api(path, opts = {}) {
 
 const isAdmin = () => ME?.role === "admin";
 
+function accountRoleBadge(role, showUser = true) {
+  const key = role === "admin" || role === "paid" ? role : "user";
+  if (key === "user" && !showUser) return "";
+  return `<span class="account-role account-role-${key}">${I18N.ui(key)}</span>`;
+}
+
 const ICONS = {
   scissors: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg>`,
   film: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M7 3v18M17 3v18M2 12h20"/></svg>`,
   calendar: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`,
   link: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`,
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+  profile: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>`,
   upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   shield: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
@@ -338,6 +345,7 @@ function renderShell(activeRoute, topTitle, backHref = null) {
   }
   sidebar.hidden = false;
   topbar.hidden = false;
+  const displayName = ME.display_name || ME.email.split("@")[0];
 
   const navLink = (hash, icon, label, key) =>
     `<a class="nav-item ${activeRoute === key ? "active" : ""}" href="${hash}">${icon}<span>${label}</span></a>`;
@@ -369,11 +377,15 @@ function renderShell(activeRoute, topTitle, backHref = null) {
     <div class="sidebar-foot">
       <div class="user-row">
         <div class="sidebar-account">
-          <div class="user-email" data-no-i18n title="${esc(ME.email)}">${esc(ME.email)}</div>
-          ${isAdmin() ? `<span class="sidebar-role">${I18N.ui("admin")}</span>` : ""}
+          <div class="sidebar-name" data-no-i18n title="${esc(displayName)}">${esc(displayName)}</div>
+          ${accountRoleBadge(ME.role, false)}
         </div>
-        <a class="nav-item sidebar-settings${activeRoute === "settings" ? " active" : ""}" href="#/settings"
-          aria-label="${I18N.ui("settings")}" title="${I18N.ui("settings")}"${activeRoute === "settings" ? ' aria-current="page"' : ""}>${ICONS.settings}</a>
+        <div class="sidebar-account-actions">
+          ${["profile", "settings"].map((key) => `
+            <a class="nav-item sidebar-account-action${activeRoute === key ? " active" : ""}" href="#/${key}"
+              aria-label="${I18N.ui(key)}" title="${I18N.ui(key)}"${activeRoute === key ? ' aria-current="page"' : ""}>${ICONS[key]}</a>
+          `).join("")}
+        </div>
       </div>
     </div>
   `;
@@ -4418,6 +4430,232 @@ function updateMaintCardInPlace() {
   wireMaintCard();
 }
 
+async function signOut(event) {
+  event.currentTarget.disabled = true;
+  try {
+    await api("/auth/logout", { method: "POST" });
+  } catch {}
+  finishSignOut();
+}
+
+function finishSignOut() {
+  clearTimeout(poll);
+  clearTimeout(maintPoll);
+  ME = null;
+  SYS_STATUS = null;
+  PENDING_DRAFT = null;
+  setToken("");
+  renderMaintBanner();
+  if (location.hash === "#/login") route();
+  else location.hash = "#/login";
+}
+
+async function viewProfile() {
+  renderShell("profile", I18N.ui("profile"));
+  const profile = await api("/profile");
+  if (location.hash !== "#/profile") return;
+
+  app.innerHTML = `
+    <div class="profile-layout">
+      <header class="compact-card profile-summary">
+        <div class="profile-identity">
+          <div class="profile-avatar" id="profileAvatar" aria-hidden="true" data-no-i18n></div>
+          <div class="profile-identity-text">
+            <div class="row profile-name-row">
+              <h2 id="profileName" data-no-i18n></h2>
+              ${accountRoleBadge(profile.role, false)}
+            </div>
+            <div class="mut" id="profileAddress" data-no-i18n></div>
+          </div>
+        </div>
+        <dl class="profile-facts">
+          <div><dt>${I18N.ui("profile_member_since")}</dt><dd>${I18N.date(profile.created_at * 1000, { dateStyle: "medium" })}</dd></div>
+        </dl>
+        <div class="row profile-summary-actions">
+          <a class="btn ghost sm" href="#/settings">${I18N.ui("settings")}</a>
+          <button type="button" class="btn ghost sm" id="profileSignOut">${I18N.ui("sign_out")}</button>
+        </div>
+      </header>
+
+      <div class="profile-panels">
+        <section class="compact-card profile-panel profile-personal">
+          <h2>${I18N.ui("profile_personal_details")}</h2>
+          <form class="profile-form" id="profileNameForm">
+            <div>
+              <label class="field-label" for="profileDisplayName">${I18N.ui("profile_display_name")}</label>
+              <input class="field" id="profileDisplayName" name="display_name" autocomplete="name" maxlength="80" value="${esc(profile.display_name)}">
+            </div>
+            <div class="row">
+              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+              <span class="profile-feedback" role="status"></span>
+            </div>
+          </form>
+          <div class="profile-preferences">
+            <label class="field-label" for="profileLanguage">${I18N.ui("profile_interface_language")}</label>
+            <select class="field" id="profileLanguage">
+              ${I18N.LIST.map(({ code, name }) => `<option value="${code}" ${code === I18N.lang() ? "selected" : ""}>${esc(name)}</option>`).join("")}
+            </select>
+          </div>
+        </section>
+
+        <section class="compact-card profile-panel profile-security">
+          <h2>${I18N.ui("profile_security")}</h2>
+          <form class="profile-form" id="profileEmailForm">
+            <h3>${I18N.ui("profile_change_email")}</h3>
+            <div class="profile-fields">
+              <div>
+                <label class="field-label" for="profileEmail">${I18N.ui("email")}</label>
+                <input class="field" id="profileEmail" name="email" type="email" autocomplete="email" maxlength="254" value="${esc(profile.email)}" required>
+              </div>
+              <div>
+                <label class="field-label" for="profileEmailPassword">${I18N.ui("profile_current_password")}</label>
+                <input class="field" id="profileEmailPassword" name="current_password" type="password" autocomplete="current-password" required>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn sm" type="submit">${I18N.ui("profile_update_email")}</button>
+              <span class="profile-feedback" role="status"></span>
+            </div>
+          </form>
+
+          <form class="profile-form" id="profilePasswordForm">
+            <h3>${I18N.ui("profile_change_password")}</h3>
+            <p class="mut">${I18N.ui("profile_credential_sessions_note")}</p>
+            <div class="profile-fields">
+              <div>
+                <label class="field-label" for="profileCurrentPassword">${I18N.ui("profile_current_password")}</label>
+                <input class="field" id="profileCurrentPassword" name="current_password" type="password" autocomplete="current-password" required>
+              </div>
+              <div>
+                <label class="field-label" for="profileNewPassword">${I18N.ui("profile_new_password")}</label>
+                <input class="field" id="profileNewPassword" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="256" required>
+              </div>
+              <div>
+                <label class="field-label" for="profileConfirmPassword">${I18N.ui("profile_confirm_password")}</label>
+                <input class="field" id="profileConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" required>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn sm" type="submit">${I18N.ui("profile_update_password")}</button>
+              <span class="profile-feedback" role="status"></span>
+            </div>
+          </form>
+        </section>
+        <section class="compact-card profile-danger">
+          <div>
+            <h2>${I18N.ui("profile_delete_account")}</h2>
+            <p class="mut">${I18N.ui("profile_delete_description")}</p>
+          </div>
+          <button type="button" class="btn danger sm" id="profileOpenDelete">${I18N.ui("profile_delete_account")}</button>
+        </section>
+      </div>
+    </div>
+    <dialog class="result-dialog profile-delete-dialog" id="profileDeleteDialog" aria-labelledby="profileDeleteHeading">
+      <h2 id="profileDeleteHeading">${I18N.ui("profile_delete_account")}</h2>
+      <p class="mut">${I18N.ui("profile_delete_confirmation")}</p>
+      <form id="profileDeleteForm">
+        <label class="field-label" for="profileDeletePassword">${I18N.ui("profile_current_password")}</label>
+        <input class="field" id="profileDeletePassword" name="current_password" type="password" autocomplete="current-password" required>
+        <div class="err" id="profileDeleteError" role="alert" hidden></div>
+        <div class="row profile-delete-actions">
+          <button type="button" class="btn ghost sm" id="profileCancelDelete">${I18N.ui("cancel")}</button>
+          <button type="submit" class="btn danger sm" id="profileConfirmDelete">${I18N.ui("profile_delete_account")}</button>
+        </div>
+      </form>
+    </dialog>
+  `;
+
+  function syncIdentity() {
+    const name = profile.display_name || profile.email.split("@")[0];
+    const initials = name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("");
+    $("#profileAvatar").textContent = initials || "?";
+    $("#profileName").textContent = name;
+    $("#profileAddress").textContent = profile.email;
+  }
+
+  syncIdentity();
+  $("#profileSignOut").onclick = signOut;
+  const deleteDialog = $("#profileDeleteDialog");
+  const deleteForm = $("#profileDeleteForm");
+  const deleteButton = $("#profileConfirmDelete");
+  const cancelDelete = $("#profileCancelDelete");
+  const deleteError = $("#profileDeleteError");
+  $("#profileOpenDelete").onclick = () => deleteDialog.showModal();
+  cancelDelete.onclick = () => deleteDialog.close();
+  deleteDialog.oncancel = (event) => {
+    if (deleteButton.disabled) event.preventDefault();
+  };
+  deleteDialog.onclose = () => {
+    deleteForm.reset();
+    deleteError.hidden = true;
+    deleteError.textContent = "";
+  };
+  deleteForm.onsubmit = async (event) => {
+    event.preventDefault();
+    if (deleteButton.disabled) return;
+    deleteButton.disabled = cancelDelete.disabled = true;
+    deleteError.hidden = true;
+    try {
+      await api("/profile", {
+        method: "DELETE",
+        body: { current_password: deleteForm.elements.current_password.value },
+      });
+      deleteDialog.close();
+      finishSignOut();
+      toast(I18N.ui("profile_deleted"));
+    } catch (error) {
+      deleteError.textContent = I18N.error(error);
+      deleteError.hidden = false;
+    } finally {
+      deleteButton.disabled = cancelDelete.disabled = false;
+    }
+  };
+  const language = $("#profileLanguage");
+  language.onchange = () => I18N.setLang(language.value);
+  I18N.onChange(language, () => { language.value = I18N.lang(); });
+
+  const forms = [...app.querySelectorAll("form.profile-form")];
+  for (const form of forms) {
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const fields = Object.fromEntries(new FormData(form));
+      const { confirm_password, ...body } = fields;
+      const feedback = $(".profile-feedback", form);
+      feedback.classList.remove("err");
+      feedback.textContent = "";
+      if (confirm_password !== undefined && body.new_password !== confirm_password) {
+        feedback.classList.add("err");
+        feedback.textContent = I18N.ui("profile_password_mismatch");
+        form.elements.confirm_password.focus();
+        return;
+      }
+
+      for (const item of forms) $('button[type="submit"]', item).disabled = true;
+      try {
+        const { token, ...updated } = await api("/profile", { method: "PATCH", body });
+        if (ME?.id !== updated.id) return;
+        if (token) setToken(token);
+        ME.email = updated.email;
+        ME.display_name = updated.display_name;
+        if (location.hash !== "#/profile" || !form.isConnected) return;
+        Object.assign(profile, updated);
+        const sidebarName = $(".sidebar-name", sidebar);
+        sidebarName.title = sidebarName.textContent = profile.display_name || profile.email.split("@")[0];
+        syncIdentity();
+        if (form.elements.display_name) form.elements.display_name.defaultValue = profile.display_name;
+        if (form.elements.email) form.elements.email.defaultValue = profile.email;
+        form.reset();
+        feedback.textContent = I18N.ui("profile_saved");
+      } catch (error) {
+        feedback.classList.add("err");
+        feedback.textContent = I18N.error(error);
+      } finally {
+        for (const item of forms) $('button[type="submit"]', item).disabled = false;
+      }
+    };
+  }
+}
+
 async function viewSettings(freshToken = null) {
   renderShell("settings", I18N.ui("settings_mcp_cookies"));
   const [mcp, cookies, ai] = await Promise.all([
@@ -4530,15 +4768,6 @@ async function viewSettings(freshToken = null) {
           </div>
 
         </div>
-        <section class="compact-card">
-          <div class="cookie-row">
-            <div>
-              <h2 style="margin:0;font-size:15px">${I18N.ui("account")}</h2>
-              <div class="mut" data-no-i18n style="overflow-wrap:anywhere">${esc(ME.email)}</div>
-            </div>
-            <button type="button" class="btn ghost sm" id="out">${I18N.ui("sign_out")}</button>
-          </div>
-        </section>
       </div>
       <div class="settings-column">
         <div class="compact-card">
@@ -4675,23 +4904,6 @@ async function viewSettings(freshToken = null) {
       </form>
     </dialog>
   `;
-
-  $("#out").onclick = async () => {
-    const outBtn = $("#out");
-    if (outBtn) outBtn.disabled = true;
-    clearTimeout(poll);
-    clearTimeout(maintPoll);
-    try {
-      await api("/auth/logout", { method: "POST" });
-    } catch {}
-    ME = null;
-    SYS_STATUS = null;
-    PENDING_DRAFT = null;
-    setToken("");
-    renderMaintBanner();
-    if (location.hash === "#/login") route();
-    else location.hash = "#/login";
-  };
 
   $("#copyUrl").onclick = () => copyText(mcpUrl, I18N.ui("mcp_url_copied"));
   $("#copyJson").onclick = () => copyText(I18N.resolve(sampleConfig), I18N.ui("json_copied"));
@@ -5081,13 +5293,12 @@ async function viewAdmin() {
               ${users
                 .map((u) => {
                   const isSelf = u.id === ME.id;
-                  const isUserAdmin = u.role === "admin";
                   return `
                     <div class="list-item admin-user">
                       <div>
                         <div class="row" style="gap:8px;align-items:center">
                           <strong data-no-i18n>${esc(u.email)}</strong>
-                          <span class="status-text ${isUserAdmin ? "ok" : ""}">${isUserAdmin ? I18N.ui("admin") : I18N.ui("user")}</span>
+                          ${accountRoleBadge(u.role)}
                           ${isSelf ? `<span class="mut" style="font-size:12px">${I18N.ui("you")}</span>` : ""}
                         </div>
                         <div class="mut" style="font-size:12px;margin-top:2px">
@@ -5098,7 +5309,9 @@ async function viewAdmin() {
                         ${
                           isSelf
                             ? ""
-                            : `<button class="btn ghost sm" type="button" data-role-uid="${u.id}" data-next-role="${isUserAdmin ? "user" : "admin"}">${isUserAdmin ? I18N.ui("make_user") : I18N.ui("make_admin")}</button>
+                            : `<select class="field admin-role-select" data-role-uid="${u.id}" data-current-role="${u.role}" aria-label="${I18N.ui("account_role")}">
+                                 ${["user", "paid", "admin"].map((role) => `<option value="${role}" ${u.role === role ? "selected" : ""}>${I18N.ui(role)}</option>`).join("")}
+                               </select>
                                <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">${I18N.ui("remove")}</button>`
                         }
                       </div>
@@ -5364,19 +5577,20 @@ async function viewAdmin() {
     };
   }
 
-  app.querySelectorAll("[data-role-uid]").forEach((btn) => {
-    btn.onclick = async () => {
-      btn.disabled = true;
+  app.querySelectorAll("[data-role-uid]").forEach((select) => {
+    select.onchange = async () => {
+      select.disabled = true;
       try {
-        await api(`/admin/users/${btn.dataset.roleUid}/role`, {
+        await api(`/admin/users/${select.dataset.roleUid}/role`, {
           method: "PATCH",
-          body: { role: btn.dataset.nextRole },
+          body: { role: select.value },
         });
         toast(I18N.ui("role_updated"));
         viewAdmin();
       } catch (e) {
         toast(I18N.error(e));
-        btn.disabled = false;
+        select.value = select.dataset.currentRole;
+        select.disabled = false;
       }
     };
   });
@@ -5547,6 +5761,7 @@ async function route() {
     if (h === "#/accounts") return await viewAccounts();
     if (h === "#/posts") return await viewPosts();
     if (h === "#/settings") return await viewSettings();
+    if (h === "#/profile") return await viewProfile();
     if (h === "#/admin") return await viewAdmin();
     if (h === "#/login") {
       location.hash = "#/";
