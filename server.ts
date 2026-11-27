@@ -44,7 +44,7 @@ import {
 import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, loadStore, newId, now, transaction, type Clip, type Render, type Video } from "./src/store.js";
+import { db, loadStore, newId, now, transaction, type Clip, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
@@ -212,6 +212,15 @@ function clearSessionCookieVariants(res: Response, variants: express.CookieOptio
   }
 }
 
+function clearSessionCookies(res: Response): void {
+  clearSessionCookieVariants(res, [
+    { httpOnly: true, sameSite: "lax", secure: false },
+    { httpOnly: true, sameSite: "lax", secure: true },
+    { httpOnly: true, sameSite: "none", secure: true },
+    { httpOnly: true, sameSite: "none", secure: true, partitioned: true } as express.CookieOptions,
+  ]);
+}
+
 function extractCookieValues(cookieHeader: string | undefined, name: string): string[] {
   if (!cookieHeader) return [];
   const out: string[] = [];
@@ -332,6 +341,7 @@ app.post("/api/auth/login", (req, res) => {
   res.json({
     id: uid,
     email: email.trim().toLowerCase(),
+    display_name: db.users.get(uid)?.display_name ?? "",
     role: auth.getUserRole(uid),
     token,
   });
@@ -352,19 +362,66 @@ app.post("/api/auth/logout", (req, res) => {
   for (const t of headerTokens) toRevoke.add(t);
   for (const t of toRevoke) auth.revokeToken(t);
 
-  clearSessionCookieVariants(res, [
-    { httpOnly: true, sameSite: "lax", secure: false },
-    { httpOnly: true, sameSite: "lax", secure: true },
-    { httpOnly: true, sameSite: "none", secure: true },
-    { httpOnly: true, sameSite: "none", secure: true, partitioned: true } as express.CookieOptions,
-  ]);
+  clearSessionCookies(res);
   res.json({ ok: true });
 });
 
 app.get("/api/me", currentUser, (req: AuthedRequest, res) => {
   noStore(res);
   const u = db.users.get(req.uid!);
-  res.json(u ? { id: u.id, email: u.email, role: auth.getUserRole(u.id) } : {});
+  res.json(u ? { id: u.id, email: u.email, display_name: u.display_name ?? "", role: auth.getUserRole(u.id) } : {});
+});
+
+function publicProfile(user: User) {
+  return {
+    id: user.id,
+    display_name: user.display_name ?? "",
+    email: user.email,
+    role: auth.getUserRole(user.id),
+    created_at: user.created_at,
+  };
+}
+
+app.get("/api/profile", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
+  res.json(publicProfile(db.users.get(req.uid!)!));
+});
+
+app.patch("/api/profile", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
+  try {
+    const { user, token } = auth.updateProfile(req.uid!, req.body ?? {});
+    if (token) setSessionCookie(req, res, token);
+    res.json({ ...publicProfile(user), ...(token ? { token } : {}) });
+  } catch (error) {
+    if (error instanceof auth.AuthError) {
+      res.status(error.status).json({ detail: error.message, code: error.code });
+      return;
+    }
+    res.status(500).json({ detail: "Could not update your profile.", code: "profile_update_failed" });
+  }
+});
+
+app.delete("/api/profile", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
+  try {
+    transaction(() => {
+      const user = db.users.get(req.uid!)!;
+      const password = req.body?.current_password;
+      if (typeof password !== "string" || !auth.verifyPassword(password, user.password_hash)) {
+        throw new auth.AuthError(403, "The current password is incorrect.", "profile_incorrect_password");
+      }
+      deleteUserAccount(user.id);
+    });
+    clearSessionCookies(res);
+    res.json({ ok: true });
+  } catch (error) {
+    if (error instanceof auth.AuthError) {
+      res.status(error.status).json({ detail: error.message, code: error.code });
+      return;
+    }
+    res.status(500).json({ detail: "Could not delete your account.", code: "profile_delete_failed" });
+  }
 });
 
 // ---------- videos ----------
@@ -1109,8 +1166,8 @@ app.patch("/api/admin/users/:userId/role", currentUser, requireAdmin, (req: Auth
     res.status(400).json({ detail: "invalid user id" });
     return;
   }
-  if (role !== "admin" && role !== "user") {
-    res.status(400).json({ detail: "role must be 'admin' or 'user'" });
+  if (role !== "admin" && role !== "paid" && role !== "user") {
+    res.status(400).json({ detail: "Invalid account role.", code: "invalid_account_role" });
     return;
   }
   const u = db.users.get(targetUid);
@@ -1145,47 +1202,36 @@ app.delete("/api/admin/users/:userId", currentUser, requireAdmin, (req: AuthedRe
     res.status(400).json({ detail: "cannot delete your own account" });
     return;
   }
-  const u = db.users.get(targetUid);
-  if (!u) {
-    res.status(404).json({ detail: "user not found" });
-    return;
+  try {
+    deleteUserAccount(targetUid);
+    res.json({ ok: true });
+  } catch (error) {
+    if (!(error instanceof auth.AuthError)) throw error;
+    res.status(error.status).json({ detail: error.message, code: error.code });
   }
-  if (auth.getUserRole(targetUid) === "admin") {
-    const adminCount = [...db.users.values()].filter((x) => auth.getUserRole(x.id) === "admin").length;
-    if (adminCount <= 1) {
-      res.status(400).json({ detail: "cannot delete the only admin" });
-      return;
-    }
-  }
-
-  transaction(() => {
-    for (const v of [...db.videos.values()]) {
-      if (v.user_id === targetUid) services.deleteVideoProject(v.id);
-    }
-    for (const [aid, a] of db.accounts.entries()) {
-      if (a.user_id === targetUid) db.accounts.delete(aid);
-    }
-    for (const [pid, p] of db.posts.entries()) {
-      if (p.user_id === targetUid) db.posts.delete(pid);
-    }
-    for (const [tid, t] of db.mcpTokens.entries()) {
-      if (t.user_id === targetUid) db.mcpTokens.delete(tid);
-    }
-    for (const [sid, s] of db.mcpSessions.entries()) {
-      if (s.user_id === targetUid) db.mcpSessions.delete(sid);
-    }
-    for (const [rid, r] of db.oauthRefreshTokens.entries()) {
-      if (r.user_id === targetUid) db.oauthRefreshTokens.delete(rid);
-    }
-    for (const [sh, s] of db.sessions.entries()) {
-      if (s.user_id === targetUid) db.sessions.delete(sh);
-    }
-    deleteUserAiConfig(targetUid);
-    deleteUserCookies(targetUid);
-    db.users.delete(targetUid);
-  });
-  res.json({ ok: true });
 });
+
+function deleteUserAccount(userId: number): void {
+  transaction(() => {
+    const user = db.users.get(userId);
+    if (!user) throw new auth.AuthError(404, "user not found");
+    if (user.role === "admin" && db.users.where("role", "admin").length <= 1) {
+      throw new auth.AuthError(400, "Cannot delete the only administrator.", "profile_last_admin");
+    }
+
+    for (const video of db.videos.where("user_id", userId)) services.deleteVideoProject(video.id);
+    for (const account of db.accounts.where("user_id", userId)) db.accounts.delete(account.id);
+    for (const post of db.posts.where("user_id", userId)) db.posts.delete(post.id);
+    for (const job of db.jobs.where("user_id", userId)) db.jobs.delete(job.id);
+    for (const token of db.mcpTokens.where("user_id", userId)) db.mcpTokens.delete(token.id);
+    for (const session of db.mcpSessions.where("user_id", userId)) db.mcpSessions.delete(session.id);
+    for (const token of db.oauthRefreshTokens.where("user_id", userId)) db.oauthRefreshTokens.delete(token.id);
+    for (const session of db.sessions.where("user_id", userId)) db.sessions.delete(session.token_hash);
+    deleteUserAiConfig(userId);
+    deleteUserCookies(userId);
+    db.users.delete(userId);
+  });
+}
 
 // ---------- OAuth 2.1 consent (MCP clients) ----------
 

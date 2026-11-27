@@ -83,3 +83,172 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
   assert.equal(restored.status, 200);
   assert.equal((await restored.json()).clips[0].title, "MCP edit");
 });
+
+test("profile edits are private, persist, and rotate web sessions when credentials change", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-profile-"));
+  const server = await startServer(directory);
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const password = "test-password";
+  const email = "profile@example.test";
+  const otherEmail = "other@example.test";
+  const register = async (email: string) => {
+    const response = await server.request("/api/auth/register", "POST", "", { email, password });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  await register(otherEmail);
+  const owner = await register(email);
+  const login = (email: string, password: string) =>
+    server.request("/api/auth/login", "POST", "", { email, password });
+  const otherSession = await (await login(email, password)).json();
+  const profile = "/api/profile";
+  const update = (body: object, token = owner.token) => server.request(profile, "PATCH", token, body);
+
+  assert.equal((await server.request(profile)).status, 401);
+  assert.equal((await server.request(profile, "PATCH", "", { display_name: "Denied" })).status, 401);
+  const response = await server.request(profile, "GET", owner.token);
+  assert.match(response.headers.get("cache-control") || "", /no-store/);
+  const initial = await response.json();
+  assert.deepEqual(Object.keys(initial).sort(), ["created_at", "display_name", "email", "id", "role"]);
+  assert.equal(initial.display_name, "");
+
+  const rename = await update({ display_name: "  Pine Studio  ", role: "admin", id: owner.id - 1 });
+  assert.equal(rename.status, 200);
+  assert.deepEqual(await rename.json(), { ...initial, display_name: "Pine Studio" });
+  const me = await server.request("/api/me", "GET", owner.token);
+  assert.equal((await me.json()).display_name, "Pine Studio");
+  const freshLogin = await login(email, password);
+  assert.equal((await freshLogin.json()).display_name, "Pine Studio");
+  assert.equal((await server.request(profile, "GET", otherSession.token)).status, 200);
+  assert.equal((await update({ display_name: "x".repeat(81) })).status, 400);
+  assert.equal((await update({ email: "invalid", current_password: password })).status, 400);
+  assert.equal((await update({ email: otherEmail, current_password: password })).status, 409);
+  const denied = await update({ email: "new@example.test", current_password: "wrong" });
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, "profile_incorrect_password");
+
+  const updatedResponse = await update({ email: " New@example.test ", current_password: password });
+  assert.equal(updatedResponse.status, 200);
+  assert.match(updatedResponse.headers.get("set-cookie") || "", /cutso_session=cs_/);
+  const updated = await updatedResponse.json();
+  assert.equal(updated.email, "new@example.test");
+  assert.equal(updated.display_name, "Pine Studio");
+  for (const token of [owner.token, otherSession.token]) {
+    assert.equal((await server.request(profile, "GET", token)).status, 401);
+  }
+  assert.equal((await login(email, password)).status, 401);
+  assert.equal((await update({ new_password: "short", current_password: password }, updated.token)).status, 400);
+
+  const passwordResponse = await update({ new_password: "new-test-password", current_password: password }, updated.token);
+  assert.equal(passwordResponse.status, 200);
+  const changed = await passwordResponse.json();
+  assert.equal((await server.request(profile, "GET", updated.token)).status, 401);
+  assert.equal((await login(updated.email, password)).status, 401);
+  assert.equal((await login(updated.email, "new-test-password")).status, 200);
+  const saved = await (await server.request(profile, "GET", changed.token)).json();
+  assert.deepEqual(saved, { ...initial, email: updated.email, display_name: "Pine Studio" });
+});
+
+test("self-deletion verifies the password, removes owned data, and protects the last administrator", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-delete-account-"));
+  const server = await startServer(directory);
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const password = "test-password";
+  const register = async (email: string) => {
+    const response = await server.request("/api/auth/register", "POST", "", { email, password });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const admin = await register("admin@example.test");
+  const owner = await register("delete@example.test");
+  const login = await server.request("/api/auth/login", "POST", "", { email: owner.email, password });
+  const otherSession = await login.json();
+  const remove = (token: string, current_password: string) =>
+    server.request("/api/profile", "DELETE", token, { current_password });
+
+  assert.equal((await remove("", password)).status, 401);
+  const adminDelete = await remove(admin.token, password);
+  assert.equal(adminDelete.status, 400);
+  assert.equal((await adminDelete.json()).code, "profile_last_admin");
+  const denied = await remove(owner.token, "wrong");
+  assert.equal(denied.status, 403);
+  assert.equal((await denied.json()).code, "profile_incorrect_password");
+
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  try {
+    connection.prepare("INSERT INTO videos (id,user_id,has_real_media,options,status,created_at) VALUES ('owned',?,0,'{}','ready',1)").run(owner.id);
+    const tokenResponse = await server.request("/api/settings/mcp/tokens", "POST", owner.token, { label: "Test" });
+    assert.equal(tokenResponse.status, 200);
+    const deleted = await remove(owner.token, password);
+    assert.equal(deleted.status, 200);
+    assert.match(deleted.headers.get("set-cookie") || "", /cutso_session=;/);
+    assert.deepEqual(await deleted.json(), { ok: true });
+    assert.equal(connection.prepare("SELECT id FROM users WHERE id = ?").get(owner.id), undefined);
+    for (const table of ["videos", "sessions", "mcp_tokens"]) {
+      assert.equal(connection.prepare(`SELECT user_id FROM ${table} WHERE user_id = ?`).get(owner.id), undefined);
+    }
+    for (const token of [owner.token, otherSession.token]) {
+      assert.equal((await server.request("/api/profile", "GET", token)).status, 401);
+    }
+    assert.equal((await server.request("/api/profile", "GET", admin.token)).status, 200);
+  } finally {
+    connection.close();
+  }
+});
+
+test("upgrading a version 4 database supports paid roles without granting admin access", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-paid-role-"));
+  let server = await startServer(directory);
+  t.after(async () => {
+    if (server) await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const register = async (email: string) => {
+    const response = await server.request("/api/auth/register", "POST", "", { email, password: "test-password" });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const admin = await register("admin@example.test");
+  const user = await register("user@example.test");
+  await server.stop();
+
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  try {
+    connection.exec(`
+      CREATE TABLE users_v4 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+        created_at REAL NOT NULL, display_name TEXT, credentials_updated_at INTEGER
+      ) STRICT;
+      INSERT INTO users_v4 SELECT * FROM users;
+      DROP TABLE users;
+      ALTER TABLE users_v4 RENAME TO users;
+      UPDATE users SET display_name = 'Saved name' WHERE role = 'user';
+      UPDATE sqlite_sequence SET seq = 20 WHERE name = 'users';
+      PRAGMA user_version = 4;
+    `);
+  } finally {
+    connection.close();
+  }
+
+  server = await startServer(directory);
+  const rolePath = `/api/admin/users/${user.id}/role`;
+  assert.equal((await server.request(rolePath, "PATCH", user.token, { role: "paid" })).status, 403);
+  const update = await server.request(rolePath, "PATCH", admin.token, { role: "paid" });
+  assert.equal(update.status, 200);
+  assert.equal((await update.json()).role, "paid");
+  const profile = await (await server.request("/api/profile", "GET", user.token)).json();
+  assert.equal(profile.role, "paid");
+  assert.equal(profile.display_name, "Saved name");
+  assert.equal((await server.request("/api/admin/overview", "GET", user.token)).status, 403);
+  assert.equal((await server.request(`/api/admin/users/${admin.id}/role`, "PATCH", admin.token, { role: "paid" })).status, 400);
+  const next = await register("next@example.test");
+  assert.equal(next.id, 21);
+  assert.equal(next.role, "user");
+});

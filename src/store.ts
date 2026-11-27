@@ -12,8 +12,10 @@ const tables = {
     `id INTEGER PRIMARY KEY AUTOINCREMENT,
      email TEXT NOT NULL UNIQUE,
      password_hash TEXT NOT NULL,
-     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin','user')),
-     created_at REAL NOT NULL`, { optional: "role" }),
+     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin','paid','user')),
+     created_at REAL NOT NULL,
+     display_name TEXT,
+     credentials_updated_at INTEGER`, { optional: "role display_name credentials_updated_at" }),
   videos: new Table<string, Video>("videos", "id",
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
@@ -211,6 +213,18 @@ export function findEntityJob(kind: "analyze" | "render", id: string, activeOnly
   return match ? db.jobs.get(String(match.id)) : undefined;
 }
 
+function createUserRoleGuards(): void {
+  sql().exec(`
+    CREATE TRIGGER protect_admin_role BEFORE UPDATE OF role ON users
+      WHEN OLD.role = 'admin' AND NEW.role <> 'admin'
+        AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id <> OLD.id)
+      BEGIN SELECT RAISE(ABORT, 'At least one administrator is required'); END;
+    CREATE TRIGGER protect_admin_account BEFORE DELETE ON users
+      WHEN OLD.role = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id <> OLD.id)
+      BEGIN SELECT RAISE(ABORT, 'At least one administrator is required'); END;
+  `);
+}
+
 function createSchema(): void {
   for (const table of Object.values(tables)) table.create();
   sql().exec(`
@@ -227,14 +241,8 @@ function createSchema(): void {
     CREATE INDEX revoked_tokens_expiration ON revoked_tokens(expires_at);
     CREATE INDEX mcp_tokens_hash ON mcp_tokens(token_hash);
     CREATE INDEX refresh_tokens_hash ON oauth_refresh_tokens(token_hash);
-    CREATE TRIGGER protect_admin_role BEFORE UPDATE OF role ON users
-      WHEN OLD.role = 'admin' AND NEW.role <> 'admin'
-        AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id <> OLD.id)
-      BEGIN SELECT RAISE(ABORT, 'At least one administrator is required'); END;
-    CREATE TRIGGER protect_admin_account BEFORE DELETE ON users
-      WHEN OLD.role = 'admin' AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND id <> OLD.id)
-      BEGIN SELECT RAISE(ABORT, 'At least one administrator is required'); END;
   `);
+  createUserRoleGuards();
   tables.settings.set(1, { allow_registration: true });
 }
 
@@ -261,7 +269,7 @@ function importLegacy(file: string): void {
         if (numeric ? !(Number.isSafeInteger(key) && key > 0) : !(typeof key === "string" && key.length)) throw new Error();
         const record = name === "revocations" ? { expires_at: raw } : raw;
         if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error();
-        if (name === "users" && record.role !== "admin") record.role = "user";
+        if (name === "users" && record.role !== "admin" && record.role !== "paid") record.role = "user";
         if (name === "transcripts") {
           if (!Array.isArray(record.segments)) throw new Error();
           if (record.source === "audio" && record.segments.length &&
@@ -308,7 +316,7 @@ function initializeDatabase(file: string): void {
         createSchema();
         const legacy = path.join(DATA_DIR, "store.json");
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
-        connection.exec("PRAGMA user_version = 3");
+        connection.exec("PRAGMA user_version = 5");
       });
     } finally {
       connection.close();
@@ -345,8 +353,30 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3) {
+      } else if (version !== 3 && version !== 4 && version !== 5) {
         throw new Error("Unsupported or damaged database schema");
+      }
+      if (Number(version) < 4) {
+        connection.exec(`ALTER TABLE users ADD COLUMN display_name TEXT;
+          ALTER TABLE users ADD COLUMN credentials_updated_at INTEGER;
+          PRAGMA user_version = 4;`);
+      }
+      if (version !== 5) {
+        connection.exec(`
+          CREATE TABLE users_v5 (${tables.users.definition}) STRICT;
+          INSERT INTO users_v5 (id, email, password_hash, role, created_at, display_name, credentials_updated_at)
+            SELECT id, email, password_hash, role, created_at, display_name, credentials_updated_at FROM users;
+          INSERT INTO sqlite_sequence (name, seq)
+            SELECT 'users_v5', seq FROM sqlite_sequence WHERE name = 'users'
+              AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'users_v5');
+          UPDATE sqlite_sequence
+            SET seq = max(seq, coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'users'), 0))
+            WHERE name = 'users_v5';
+          DROP TABLE users;
+          ALTER TABLE users_v5 RENAME TO users;
+          PRAGMA user_version = 5;
+        `);
+        createUserRoleGuards();
       }
       pruneExpiredSessions(now());
       connection.exec(`UPDATE posts SET status = 'failed',

@@ -452,7 +452,7 @@ export function mountOAuthRoutes(app: Express): void {
       const rec = code ? oauthCodes.get(code) : undefined;
       if (rec) oauthCodes.delete(code); // single-use
 
-      if (!rec || rec.expires_at < now()) {
+      if (!rec || rec.expires_at < now() || !db.users.has(rec.user_id)) {
         res.status(400).json({
           error: "invalid_grant",
           error_description: "Authorization code is invalid or expired.",

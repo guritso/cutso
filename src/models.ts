@@ -1,10 +1,12 @@
-export type UserRole = "admin" | "user";
+export type UserRole = "admin" | "paid" | "user";
 
 export interface User {
   id: number;
   email: string;
   password_hash: string;
   role?: UserRole;
+  display_name?: string;
+  credentials_updated_at?: number;
   created_at: number;
 }
 
