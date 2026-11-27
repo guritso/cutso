@@ -3399,45 +3399,49 @@ input[type="range"] {
   background: #000a;
 }
 
-.admin-users-dialog {
+.admin-list-dialog {
   width: min(760px, 92vw);
 }
 
-.admin-users-dialog[open] {
+.admin-list-dialog[open] {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.admin-users-dialog h2 {
+.admin-queue-message {
   margin: 0;
 }
 
-.admin-users-filters {
+.admin-list-dialog h2 {
+  margin: 0;
+}
+
+.admin-list-filters {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.admin-users-filters input {
+.admin-list-filters input {
   flex: 1 1 200px;
   min-width: 0;
 }
 
-.admin-users-filters select {
+.admin-list-filters select {
   width: auto;
 }
 
-#adminUsersPagination {
+:is(#adminUsersPagination, #adminQueuePagination) {
   gap: 8px;
   flex-wrap: wrap;
 }
 
-#adminUsersPagination[hidden] {
+:is(#adminUsersPagination, #adminQueuePagination)[hidden] {
   display: none;
 }
 
-#adminUsersResults {
+:is(#adminUsersResults, #adminQueueResults) {
   overflow-y: auto;
   min-height: 0;
   padding-inline-end: 12px;

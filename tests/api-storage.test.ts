@@ -332,3 +332,65 @@ test("admin overview paginates 1,172 users and clamps a page after removals", as
   assert.deepEqual(afterRemoval.users_pagination, { page: 23, page_size: 50, total: 1150, total_pages: 23 });
   assert.equal(afterRemoval.users.length, 50);
 });
+
+test("admin queue filters and paginates across users and rejects stale cancellations", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-admin-queue-"));
+  let server = await startServer(directory);
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  t.after(async () => {
+    connection.close();
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const register = async (email: string) => (await server.request("/api/auth/register", "POST", "", {
+    email, password: "test-password",
+  })).json();
+  const admin = await register("admin@example.test");
+  const owner = await register("owner@example.test");
+  connection.prepare(`INSERT INTO videos
+    (id,user_id,title,has_real_media,options,status,created_at,active_job_id,previous_status)
+    VALUES ('v',?,'Source',1,'{}','transcribing',1,'j','ready')`).run(owner.id);
+  connection.prepare(`INSERT INTO jobs
+    (id,kind,payload,user_id,status,progress,created_at,updated_at)
+    VALUES ('j','analyze','{"video_id":"v"}',?,'running',50,1,1)`).run(owner.id);
+  connection.exec(`
+    INSERT INTO transcripts (video_id,language,duration,source,segments)
+    VALUES ('v','pt',2,'manual','[]');
+    INSERT INTO clips (id,video_id,title,description,hashtags,start,end,score,reason,created_at)
+    VALUES ('c','v','Highlights','','',0,2,8,'',1);
+    WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM sequence WHERE n < 51)
+    INSERT INTO renders (id,clip_id,options,status,created_at)
+    SELECT 'r' || n, 'c', '{}', 'queued', n FROM sequence;
+  `);
+  const url = "/api/admin/queue";
+  assert.equal((await server.request(url, "GET", owner.token)).status, 403);
+  const query = async (params = "") => {
+    const response = await server.request(url + params, "GET", admin.token);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const last = await query("?search=OWNER&stage=render&status=queued&page=2");
+  assert.equal(last.total, 51);
+  assert.equal(last.total_pages, 2);
+  assert.equal(last.items.length, 1);
+  assert.equal(last.items[0].email, "owner@example.test");
+  assert.equal(last.items[0].title, "Highlights");
+  assert.equal((await query("?search=Missing")).total, 0);
+  assert.equal((await query("?search=source&stage=transcribe")).items[0].job_id, "j");
+
+  const cancel = "/api/videos/v/cancel";
+  assert.equal((await server.request(cancel, "POST", owner.token)).status, 409);
+  assert.equal((await server.request(cancel, "POST", admin.token, { job_id: "stale" })).status, 409);
+  assert.equal((await server.request(cancel, "POST", admin.token, { job_id: "j" })).status, 200);
+  assert.equal(connection.prepare("SELECT status FROM videos WHERE id = 'v'").get()?.status, "ready");
+  assert.equal(connection.prepare("SELECT status FROM jobs WHERE id = 'j'").get()?.status, "cancelled");
+  assert.equal(connection.prepare("SELECT language FROM transcripts WHERE video_id = 'v'").get()?.language, "pt");
+  assert.equal((await query("?stage=transcribe")).total, 0);
+  assert.equal((await server.request("/api/renders/r51/cancel", "POST", admin.token, { job_id: null })).status, 200);
+  assert.equal((await query("?stage=render")).total, 50);
+  connection.exec("DELETE FROM renders");
+  await server.stop();
+  server = await startServer(directory);
+  assert.equal((await query("?stage=transcribe")).total, 0);
+});

@@ -5256,7 +5256,10 @@ async function viewAdmin() {
                 <div style="font-weight:700;font-size:15px">${I18N.ui("concurrent_processing_queues")}</div>
                 <div class="mut" style="margin-top:2px">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
               </div>
-              <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save_limits")}</button>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <button class="btn ghost sm" id="openAdminQueue" type="button">${I18N.ui("admin_queue_manage")}</button>
+                <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save_limits")}</button>
+              </div>
             </div>
             <div class="conc-grid">
               <div class="conc-box">
@@ -5277,9 +5280,6 @@ async function viewAdmin() {
             </div>
           </div>
 
-          ${data.queue_items?.length ? `<div class="compact-card">
-            ${data.queue_items.map(item => `<div class="cookie-row"><strong>${esc(item.title || I18N.ui(item.kind === "video" ? "video" : "clip"))}</strong>${cancelQueueButton(item.kind, item.id)}</div>`).join("")}
-          </div>` : ""}
           <form class="compact-card" id="smartFramingEngineForm">
             <div class="cookie-row">
               <div>
@@ -5383,12 +5383,37 @@ async function viewAdmin() {
         </div>
       </div>
     </div>
-    <dialog class="ai-config-dialog admin-users-dialog" id="adminUsersDialog" aria-labelledby="adminUsersDialogTitle">
+    <dialog class="ai-config-dialog admin-list-dialog" id="adminQueueDialog" aria-labelledby="adminQueueTitle">
+      <div class="cookie-row">
+        <h2 id="adminQueueTitle">${I18N.ui("admin_queue_manage")}</h2>
+        <form method="dialog"><button class="btn ghost sm" type="submit">${I18N.ui("close")}</button></form>
+      </div>
+      <form class="admin-list-filters" id="adminQueueFilters">
+        <input class="field" type="search" name="search" maxlength="254" placeholder="${I18N.ui("admin_queue_search_hint")}" aria-label="${I18N.ui("admin_queue_search_hint")}" autofocus>
+        <select class="field" name="stage" aria-label="${I18N.ui("admin_queue_stage")}">
+          <option value="">${I18N.ui("admin_queue_all_stages")}</option>
+          <option value="download">${I18N.ui("admin_queue_download")}</option>
+          <option value="transcribe">${I18N.ui("transcription")}</option>
+          <option value="render">${I18N.ui("admin_queue_render")}</option>
+        </select>
+        <select class="field" name="status" aria-label="${I18N.ui("admin_queue_status")}">
+          <option value="">${I18N.ui("admin_queue_all_statuses")}</option>
+          <option value="queued">${I18N.ui("queued")}</option>
+          <option value="processing">${I18N.ui("processing")}</option>
+        </select>
+        <button class="btn sm" type="submit">${I18N.ui("admin_users_search")}</button>
+        <button class="btn ghost sm" type="button" id="refreshAdminQueue">${I18N.ui("refresh")}</button>
+      </form>
+      <p class="mut admin-queue-message" id="adminQueueMessage" role="status" hidden></p>
+      <div id="adminQueueResults"></div>
+      <div id="adminQueuePagination" class="row" hidden></div>
+    </dialog>
+    <dialog class="ai-config-dialog admin-list-dialog" id="adminUsersDialog" aria-labelledby="adminUsersDialogTitle">
       <div class="cookie-row">
         <h2 id="adminUsersDialogTitle">${I18N.ui("admin_manage_users")}</h2>
         <form method="dialog"><button class="btn ghost sm" type="submit">${I18N.ui("close")}</button></form>
       </div>
-      <form id="adminUsersFilters" class="admin-users-filters">
+      <form id="adminUsersFilters" class="admin-list-filters">
         <input class="field" name="search" type="search" maxlength="254" placeholder="${I18N.ui("admin_users_search_email")}" aria-label="${I18N.ui("admin_users_search_email")}" autofocus>
         <select class="field" name="role" aria-label="${I18N.ui("account_role")}">
           <option value="">${I18N.ui("all")}</option>
@@ -5634,7 +5659,7 @@ async function viewAdmin() {
     };
   }
 
-  wireQueueCancellation(app, refreshAdmin);
+  wireAdminQueue();
   if ($("#testPotBtn")) {
     $("#testPotBtn").onclick = async () => {
       const btn = $("#testPotBtn");
@@ -5672,6 +5697,116 @@ async function viewAdmin() {
   }
 
   wireAdminUsers(data);
+}
+
+function wireAdminQueue() {
+  const dialog = $("#adminQueueDialog");
+  const form = $("#adminQueueFilters");
+  const results = $("#adminQueueResults");
+  const pagination = $("#adminQueuePagination");
+  const message = $("#adminQueueMessage");
+  const stages = { download: "admin_queue_download", transcribe: "transcription", render: "admin_queue_render" };
+  let filters = new URLSearchParams();
+  let page = 1;
+  let latestRequest = 0;
+
+  function setMessage(text) {
+    message.hidden = !text;
+    message.textContent = text;
+  }
+
+  async function load(requestedPage, requestedFilters = filters) {
+    const request = ++latestRequest;
+    filters = requestedFilters;
+    page = requestedPage;
+    const query = new URLSearchParams(filters);
+    query.set("page", page);
+    results.setAttribute("aria-busy", "true");
+    setMessage(I18N.ui("admin_queue_loading"));
+    try {
+      const data = await api(`/admin/queue?${query}`);
+      if (request !== latestRequest || !dialog.open || !dialog.isConnected) return;
+      page = data.page;
+      render(data);
+      setMessage(data.items.length ? "" : I18N.ui("admin_queue_empty"));
+    } catch (error) {
+      if (request === latestRequest && dialog.open) setMessage(I18N.error(error));
+    } finally {
+      if (request === latestRequest) results.removeAttribute("aria-busy");
+    }
+  }
+
+  function render(data) {
+    results.innerHTML = data.items.map((item, index) => {
+      const title = item.title || I18N.ui(item.kind === "render" ? "clip" : "video");
+      const stage = I18N.ui(stages[item.stage]);
+      const queued = item.status === "queued";
+      const status = I18N.ui(queued ? "queued" : "processing");
+      const detail = queued && item.queue_position > 0
+        ? queueStatusText({ ...item, queue_stage: item.stage })
+        : !queued && Number.isFinite(item.progress)
+          ? `${Math.round(item.progress)}%`
+          : "";
+      const eta = !queued && item.estimated_remaining_seconds > 0
+        ? I18N.ui("admin_queue_eta", { minutes: Math.ceil(item.estimated_remaining_seconds / 60) })
+        : "";
+      return `<div class="list-item admin-user">
+        <div>
+          <strong>${esc(title)}</strong>
+          <div class="mut" data-no-i18n>${esc(item.email ?? "—")}</div>
+          <div class="mut">${[stage, status, detail, eta].filter(Boolean).join(" · ")}</div>
+        </div>
+        <button class="btn danger sm" type="button" data-queue-cancel="${index}">${I18N.ui("cancel")}</button>
+      </div>`;
+    }).join("");
+    results.scrollTop = 0;
+    pagination.hidden = data.total_pages <= 1;
+    pagination.innerHTML = pagination.hidden ? "" : `
+      <button class="btn ghost sm" type="button" data-queue-page="${page - 1}" ${page === 1 ? "disabled" : ""}>${I18N.ui("previous")}</button>
+      <span class="mut">${I18N.ui("admin_users_page", { page, total: data.total_pages })}</span>
+      <button class="btn ghost sm" type="button" data-queue-page="${page + 1}" ${page === data.total_pages ? "disabled" : ""}>${I18N.ui("next")}</button>
+    `;
+    pagination.querySelectorAll("[data-queue-page]").forEach((button) => {
+      button.onclick = () => {
+        if (!results.hasAttribute("aria-busy")) void load(Number(button.dataset.queuePage));
+      };
+    });
+    results.querySelectorAll("[data-queue-cancel]").forEach((button) => {
+      button.onclick = async () => {
+        if (results.hasAttribute("aria-busy")) return;
+        const item = data.items[Number(button.dataset.queueCancel)];
+        const title = item.title || I18N.resolve(I18N.ui(item.kind === "render" ? "clip" : "video"));
+        if (!confirm(I18N.resolve(I18N.ui("admin_queue_confirm", { title, email: item.email ?? "—" })))) return;
+        button.disabled = true;
+        try {
+          await api(`/${item.kind}s/${encodeURIComponent(item.id)}/cancel`, {
+            method: "POST", body: { job_id: item.job_id },
+          });
+          if (dialog.open && dialog.isConnected) await load(page);
+        } catch (error) {
+          if (error.status === 409) {
+            toast(I18N.ui("admin_queue_changed"));
+            if (dialog.open && dialog.isConnected) await load(page);
+          } else {
+            toast(I18N.error(error));
+          }
+        } finally {
+          button.disabled = false;
+        }
+      };
+    });
+  }
+
+  $("#openAdminQueue").onclick = () => {
+    dialog.showModal();
+    void load(page);
+  };
+  $("#refreshAdminQueue").onclick = () => void load(page);
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void load(1, new URLSearchParams(new FormData(form)));
+  };
+  form.elements.stage.onchange = form.elements.status.onchange = () => form.requestSubmit();
 }
 
 function adminUsersCount(total) {

@@ -42,7 +42,7 @@ if (args.includes("--version")) {
 }
 `, { mode: 0o755 });
 
-  const { addVideoUrl } = await import("../src/services.js");
+  const { addVideoUrl, cancelQueueItem, getAdminQueue } = await import("../src/services.js");
   const { register } = await import("../src/auth.js");
   const { db, loadStore } = await import("../src/store.js");
   const { VIDEOS_DIR } = await import("../src/config.js");
@@ -68,6 +68,18 @@ if (args.includes("--version")) {
   assert.match(youtube.job.error ?? "", /HTTP 404/);
   assert.equal(youtube.job.error_detail, "ERROR: unable to download video data: HTTP Error 404: Not Found");
   assert.ok(youtube.job.logs?.some((entry) => /timeout=600s, pot=yes/.test(entry.text)));
+
+  const active = addVideoUrl("https://www.twitch.tv/videos/456", userId);
+  const partial = path.join(VIDEOS_DIR, active.video_id, "source.mp4.part");
+  for (let i = 0; i < 200 && !fs.existsSync(partial); i++) await delay(25);
+  assert.ok(fs.existsSync(partial));
+  assert.equal(getAdminQueue("download@example.test", "download", "processing", 1).items[0].job_id, active.job_id);
+  assert.equal(cancelQueueItem("video", active.video_id, true, active.job_id), true);
+  for (let i = 0; i < 200 && fs.existsSync(partial); i++) await delay(25);
+  assert.equal(fs.existsSync(partial), false);
+  assert.equal(db.jobs.get(active.job_id)?.status, "cancelled");
+  assert.equal(db.videos.get(active.video_id)?.status, "draft");
+  assert.equal(db.videos.get(active.video_id)?.active_job_id, null);
 
   process.env.CUTSO_DOWNLOAD_TIMEOUT = "1";
   const twitch = await download("https://www.twitch.tv/videos/123");

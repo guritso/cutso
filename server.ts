@@ -674,7 +674,9 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
 app.post("/api/videos/:videoId/cancel", currentUser, (req: AuthedRequest, res) => {
   const id = String(req.params.videoId);
   if (!auth.isAdmin(req.uid!)) ownVideo(id, req.uid!);
-  if (!services.cancelQueueItem("video", id)) {
+  const expected = req.body?.job_id;
+  if (!services.cancelQueueItem("video", id, auth.isAdmin(req.uid!),
+    typeof expected === "string" || expected === null ? expected : undefined)) {
     res.status(409).json({ detail: "queue item is no longer cancellable" });
     return;
   }
@@ -764,7 +766,9 @@ app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) =>
 app.post("/api/renders/:renderId/cancel", currentUser, (req: AuthedRequest, res) => {
   const id = String(req.params.renderId);
   if (!auth.isAdmin(req.uid!)) ownRender(id, req.uid!);
-  if (!services.cancelQueueItem("render", id)) {
+  const expected = req.body?.job_id;
+  if (!services.cancelQueueItem("render", id, auth.isAdmin(req.uid!),
+    typeof expected === "string" || expected === null ? expected : undefined)) {
     res.status(409).json({ detail: "queue item is no longer cancellable" });
     return;
   }
@@ -1079,10 +1083,6 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequ
     pot: await checkPotProvider(),
     server_cookies: getServerCookiesInfo(),
     smart_framing_engine: db.siteSettings.smart_framing_engine ?? "builtin",
-    queue_items: [
-      ...[...db.videos.values()].filter(v => v.status === "queued").map(v => ({ kind: "video", id: v.id, title: v.title })),
-      ...[...db.renders.values()].filter(r => ["queued", "processing"].includes(r.status)).map(r => ({ kind: "render", id: r.id, title: db.clips.get(r.clip_id)?.title })),
-    ],
     concurrency: services.getConcurrencySettings(),
     default_ai: getAdminDefaultAiPublicInfo(),
     env_defaults: {
@@ -1090,6 +1090,16 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequ
       cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
     },
   });
+});
+
+app.get("/api/admin/queue", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const query = (name: string) => typeof req.query[name] === "string" ? req.query[name] as string : "";
+  const page = Number(query("page"));
+  res.json(services.getAdminQueue(
+    query("search").trim().slice(0, 254).toLowerCase(), query("stage"), query("status"),
+    Number.isSafeInteger(page) && page > 0 ? page : 1
+  ));
 });
 
 app.put("/api/admin/smart-framing", currentUser, requireAdmin, (req: AuthedRequest, res) => {
