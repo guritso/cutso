@@ -5163,17 +5163,25 @@ async function viewSettings(freshToken = null) {
 }
 
 // ---------- administração (somente admin) ----------
+let adminViewRequest = 0;
+let renderedAdminView = 0;
+
 async function viewAdmin() {
   if (!isAdmin()) {
     return viewError(403, I18N.ui("restricted_access"), I18N.ui("this_area_is_restricted_to_site_administrators"));
   }
   renderShell("admin", I18N.ui("administration"));
+  const request = ++adminViewRequest;
   const data = await api("/admin/overview");
+  if (request !== adminViewRequest || location.hash !== "#/admin") return;
+  renderedAdminView = request;
+  const refreshAdmin = () => {
+    if (request === renderedAdminView && location.hash === "#/admin") return viewAdmin();
+  };
   if (data.system) SYS_STATUS = data.system;
   renderMaintBanner();
 
   const reg = data.registration || { open: true, env_locked: false };
-  const users = Array.isArray(data.users) ? data.users : [];
   const whisper = data.whisper || {};
   const pot = data.pot || {};
   const serverCookies = data.server_cookies || { configured: false, source: "none", cookie_count: 0, domains: [], updated_at: null };
@@ -5350,7 +5358,7 @@ async function viewAdmin() {
           <div class="compact-card">
             <div class="cookie-row" style="margin-bottom:12px">
               <div>
-                <div style="font-weight:700;font-size:15px">${I18N.ui("signups_users_count", { count: users.length })}</div>
+                <div id="adminUsersHeading" style="font-weight:700;font-size:15px">${adminUsersCount(data.users_pagination.total)}</div>
                 <div class="mut" style="margin-top:2px">
                   ${
                     reg.env_locked
@@ -5370,41 +5378,27 @@ async function viewAdmin() {
               </div>
             </div>
 
-            <div>
-              ${users
-                .map((u) => {
-                  const isSelf = u.id === ME.id;
-                  return `
-                    <div class="list-item admin-user">
-                      <div>
-                        <div class="row" style="gap:8px;align-items:center">
-                          <strong data-no-i18n>${esc(u.email)}</strong>
-                          ${accountRoleBadge(u.role)}
-                          ${isSelf ? `<span class="mut" style="font-size:12px">${I18N.ui("you")}</span>` : ""}
-                        </div>
-                        <div class="mut" style="font-size:12px;margin-top:2px">
-                          ${I18N.ui("admin_user_summary", { id: String(u.id), videos: I18N.ui("video_count", { count: u.videos_count }), accounts: I18N.ui("user_account_count", { count: u.accounts_count }), date: fmtDate(u.created_at) })}
-                        </div>
-                      </div>
-                      <div class="row" style="gap:8px">
-                        ${
-                          isSelf
-                            ? ""
-                            : `<select class="field admin-role-select" data-role-uid="${u.id}" data-current-role="${u.role}" aria-label="${I18N.ui("account_role")}">
-                                 ${["user", "paid", "admin"].map((role) => `<option value="${role}" ${u.role === role ? "selected" : ""}>${I18N.ui(role)}</option>`).join("")}
-                               </select>
-                               <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">${I18N.ui("remove")}</button>`
-                        }
-                      </div>
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>
+            <button class="btn ghost sm" type="button" id="openAdminUsers">${I18N.ui("admin_manage_users")}</button>
           </div>
         </div>
       </div>
     </div>
+    <dialog class="ai-config-dialog admin-users-dialog" id="adminUsersDialog" aria-labelledby="adminUsersDialogTitle">
+      <div class="cookie-row">
+        <h2 id="adminUsersDialogTitle">${I18N.ui("admin_manage_users")}</h2>
+        <form method="dialog"><button class="btn ghost sm" type="submit">${I18N.ui("close")}</button></form>
+      </div>
+      <form id="adminUsersFilters" class="admin-users-filters">
+        <input class="field" name="search" type="search" maxlength="254" placeholder="${I18N.ui("admin_users_search_email")}" aria-label="${I18N.ui("admin_users_search_email")}" autofocus>
+        <select class="field" name="role" aria-label="${I18N.ui("account_role")}">
+          <option value="">${I18N.ui("all")}</option>
+          ${["user", "paid", "admin"].map((role) => `<option value="${role}">${I18N.ui(role)}</option>`).join("")}
+        </select>
+        <button class="btn sm" type="submit">${I18N.ui("admin_users_search")}</button>
+      </form>
+      <div id="adminUsersResults"></div>
+      <div id="adminUsersPagination" class="row" hidden></div>
+    </dialog>
     <dialog class="ai-config-dialog" id="adminAiDialog" aria-labelledby="adminAiHeading">
       <h2 id="adminAiHeading">${I18N.ui("default_server_ai")}</h2>
       <form id="adminAiForm">
@@ -5479,7 +5473,7 @@ async function viewAdmin() {
           },
         });
         toast(I18N.ui("processing_limits_updated"));
-        viewAdmin();
+        refreshAdmin();
       } catch (e) {
         toast(I18N.error(e));
         btn.disabled = false;
@@ -5503,7 +5497,7 @@ async function viewAdmin() {
       await api("/admin/ai", { method: "DELETE" });
       await refreshConfig();
       toast(I18N.ui("panel_default_ai_removed"));
-      viewAdmin();
+      refreshAdmin();
     };
   }
   if ($("#testAdminAiQuick")) {
@@ -5549,7 +5543,7 @@ async function viewAdmin() {
         });
         await refreshConfig();
         toast(I18N.ui("server_default_ai_saved"));
-        viewAdmin();
+        refreshAdmin();
       } catch (e) {
         toast(I18N.error(e));
         btn.disabled = false;
@@ -5592,7 +5586,7 @@ async function viewAdmin() {
       ADMIN_COOKIE_EDITOR_OPEN = false;
       await refreshConfig();
       toast(I18N.ui("global_cookies_updated_on_server"));
-      viewAdmin();
+      refreshAdmin();
     } catch (e) {
       toast(I18N.error(e));
     }
@@ -5601,13 +5595,13 @@ async function viewAdmin() {
   if ($("#editAdminCookiesBtn")) {
     $("#editAdminCookiesBtn").onclick = () => {
       ADMIN_COOKIE_EDITOR_OPEN = true;
-      viewAdmin();
+      refreshAdmin();
     };
   }
   if ($("#cancelAdminCookies")) {
     $("#cancelAdminCookies").onclick = () => {
       ADMIN_COOKIE_EDITOR_OPEN = false;
-      viewAdmin();
+      refreshAdmin();
     };
   }
   if ($("#adminCookieFile")) {
@@ -5636,11 +5630,11 @@ async function viewAdmin() {
       ADMIN_COOKIE_EDITOR_OPEN = false;
       await refreshConfig();
       toast(I18N.ui("global_cookies_removed"));
-      viewAdmin();
+      refreshAdmin();
     };
   }
 
-  wireQueueCancellation(app, viewAdmin);
+  wireQueueCancellation(app, refreshAdmin);
   if ($("#testPotBtn")) {
     $("#testPotBtn").onclick = async () => {
       const btn = $("#testPotBtn");
@@ -5649,7 +5643,7 @@ async function viewAdmin() {
       try {
         const res = await api("/admin/pot/test", { method: "POST" });
         toast(I18N.ui("po_token_test_success", { latency: res.latency_ms ?? 0 }));
-        viewAdmin();
+        refreshAdmin();
       } catch (e) {
         toast(I18N.error(e));
         btn.disabled = false;
@@ -5669,7 +5663,7 @@ async function viewAdmin() {
         });
         await refreshConfig();
         toast(reg.open ? I18N.ui("signups_closed") : I18N.ui("signups_open"));
-        viewAdmin();
+        refreshAdmin();
       } catch (e) {
         toast(I18N.error(e));
         toggleRegBtn.disabled = false;
@@ -5677,49 +5671,140 @@ async function viewAdmin() {
     };
   }
 
-  app.querySelectorAll("[data-role-uid]").forEach((select) => {
-    select.onchange = async () => {
-      select.disabled = true;
-      try {
-        await api(`/admin/users/${select.dataset.roleUid}/role`, {
-          method: "PATCH",
-          body: { role: select.value },
-        });
-        toast(I18N.ui("role_updated"));
-        viewAdmin();
-      } catch (e) {
-        toast(I18N.error(e));
-        select.value = select.dataset.currentRole;
-        select.disabled = false;
-      }
-    };
-  });
+  wireAdminUsers(data);
+}
 
-  app.querySelectorAll("[data-del-uid]").forEach((btn) => {
-    btn.onclick = async () => {
-      const email = btn.dataset.delEmail || "";
-      if (btn.dataset.confirm !== "1") {
-        btn.dataset.confirm = "1";
-        btn.textContent = I18N.ui("confirm_removal");
-        setTimeout(() => {
-          if (btn.isConnected && btn.dataset.confirm === "1") {
-            btn.dataset.confirm = "";
-            btn.textContent = I18N.ui("remove");
-          }
-        }, 4000);
-        return;
-      }
-      btn.disabled = true;
-      try {
-        await api(`/admin/users/${btn.dataset.delUid}`, { method: "DELETE" });
-        toast(I18N.ui("user_removed", { email }));
-        viewAdmin();
-      } catch (e) {
-        toast(I18N.error(e));
-        btn.disabled = false;
-      }
-    };
-  });
+function adminUsersCount(total) {
+  return I18N.ui("signups_users_count", { count: total.toLocaleString(I18N.locale()) });
+}
+
+function wireAdminUsers(initialPage) {
+  const dialog = $("#adminUsersDialog");
+  const form = $("#adminUsersFilters");
+  const results = $("#adminUsersResults");
+  const pagination = $("#adminUsersPagination");
+  const heading = $("#adminUsersHeading");
+  let filters = new URLSearchParams();
+  let latestRequest = 0;
+
+  async function loadUsers(page, nextFilters = filters) {
+    const request = ++latestRequest;
+    const query = new URLSearchParams(nextFilters);
+    query.set("page", page);
+    results.setAttribute("aria-busy", "true");
+    try {
+      const data = await api(`/admin/users?${query}`);
+      if (request !== latestRequest || !dialog.isConnected) return;
+      filters = nextFilters;
+      renderUsers(data);
+    } catch (error) {
+      if (request === latestRequest) toast(I18N.error(error));
+    } finally {
+      if (request === latestRequest) results.removeAttribute("aria-busy");
+    }
+  }
+
+  $("#openAdminUsers").onclick = () => dialog.showModal();
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    void loadUsers(1, new URLSearchParams(new FormData(form)));
+  };
+  form.elements.role.onchange = () => form.requestSubmit();
+
+  function renderUsers({ users, users_pagination: usersPagination, total_users: totalUsers }) {
+    heading.textContent = adminUsersCount(totalUsers ?? usersPagination.total);
+    results.innerHTML = `
+      ${users.length ? "" : `<p class="mut" role="status">${I18N.ui("admin_users_no_results")}</p>`}
+      <div>
+        ${users
+          .map((u) => {
+            const isSelf = u.id === ME.id;
+            return `
+              <div class="list-item admin-user">
+                <div>
+                  <div class="row" style="gap:8px;align-items:center">
+                    <strong data-no-i18n>${esc(u.email)}</strong>
+                    ${accountRoleBadge(u.role)}
+                    ${isSelf ? `<span class="mut" style="font-size:12px">${I18N.ui("you")}</span>` : ""}
+                  </div>
+                  <div class="mut" style="font-size:12px;margin-top:2px">
+                    ${I18N.ui("admin_user_summary", { id: String(u.id), videos: I18N.ui("video_count", { count: u.videos_count }), accounts: I18N.ui("user_account_count", { count: u.accounts_count }), date: fmtDate(u.created_at) })}
+                  </div>
+                </div>
+                <div class="row" style="gap:8px">
+                  ${
+                    isSelf
+                      ? ""
+                      : `<select class="field admin-role-select" data-role-uid="${u.id}" data-current-role="${u.role}" aria-label="${I18N.ui("account_role")}">
+                           ${["user", "paid", "admin"].map((role) => `<option value="${role}" ${u.role === role ? "selected" : ""}>${I18N.ui(role)}</option>`).join("")}
+                         </select>
+                         <button class="btn danger sm" type="button" data-del-uid="${u.id}" data-del-email="${esc(u.email)}">${I18N.ui("remove")}</button>`
+                  }
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+    results.scrollTop = 0;
+    pagination.hidden = usersPagination.total_pages <= 1;
+    pagination.innerHTML = pagination.hidden ? "" : `
+      <button class="btn ghost sm" type="button" data-admin-users-page="${usersPagination.page - 1}" ${usersPagination.page === 1 ? "disabled" : ""}>${I18N.ui("previous")}</button>
+      <span class="mut">${I18N.ui("admin_users_page", { page: usersPagination.page, total: usersPagination.total_pages })}</span>
+      <button class="btn ghost sm" type="button" data-admin-users-page="${usersPagination.page + 1}" ${usersPagination.page === usersPagination.total_pages ? "disabled" : ""}>${I18N.ui("next")}</button>
+    `;
+    pagination.querySelectorAll("[data-admin-users-page]").forEach((button) => {
+      button.onclick = () => {
+        if (results.getAttribute("aria-busy") !== "true") void loadUsers(Number(button.dataset.adminUsersPage));
+      };
+    });
+    results.querySelectorAll("[data-role-uid]").forEach((select) => {
+      select.onchange = async () => {
+        select.disabled = true;
+        try {
+          await api(`/admin/users/${select.dataset.roleUid}/role`, {
+            method: "PATCH",
+            body: { role: select.value },
+          });
+          toast(I18N.ui("role_updated"));
+          await loadUsers(usersPagination.page);
+        } catch (e) {
+          toast(I18N.error(e));
+          select.value = select.dataset.currentRole;
+          select.disabled = false;
+        }
+      };
+    });
+
+    results.querySelectorAll("[data-del-uid]").forEach((btn) => {
+      btn.onclick = async () => {
+        const email = btn.dataset.delEmail || "";
+        if (btn.dataset.confirm !== "1") {
+          btn.dataset.confirm = "1";
+          btn.textContent = I18N.ui("confirm_removal");
+          setTimeout(() => {
+            if (btn.isConnected && btn.dataset.confirm === "1") {
+              btn.dataset.confirm = "";
+              btn.textContent = I18N.ui("remove");
+            }
+          }, 4000);
+          return;
+        }
+        btn.disabled = true;
+        try {
+          await api(`/admin/users/${btn.dataset.delUid}`, { method: "DELETE" });
+          toast(I18N.ui("user_removed", { email }));
+          await loadUsers(usersPagination.page);
+        } catch (e) {
+          toast(I18N.error(e));
+          btn.disabled = false;
+        }
+      };
+    });
+  }
+
+  renderUsers(initialPage);
 }
 
 // ---------- OAuth consent ----------

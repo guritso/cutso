@@ -193,6 +193,37 @@ export function pruneExpiredSessions(timestamp: number): void {
   sql().prepare("DELETE FROM revoked_tokens WHERE expires_at <= ?").run(timestamp);
 }
 
+export function getAdminUsersPage(requestedPage: number, search = "", role = "") {
+  const pageSize = 50;
+  const filters = [];
+  const params = [];
+  if (search) {
+    filters.push("instr(lower(email), lower(?)) > 0");
+    params.push(search);
+  }
+  if (role) {
+    filters.push("role = ?");
+    params.push(role);
+  }
+  const where = filters.length ? "WHERE " + filters.join(" AND ") : "";
+  const { total } = sql().prepare(`SELECT COUNT(*) AS total FROM users ${where}`).get(...params) as { total: number };
+  const totalUsers = where
+    ? (sql().prepare("SELECT COUNT(*) AS total FROM users").get() as { total: number }).total
+    : total;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const users = sql().prepare(`
+    SELECT u.id, u.email, u.role, u.created_at,
+      (SELECT COUNT(*) FROM videos WHERE user_id = u.id) AS videos_count,
+      (SELECT COUNT(*) FROM accounts WHERE user_id = u.id) AS accounts_count
+    FROM users AS u
+    ${where}
+    ORDER BY u.id
+    LIMIT ? OFFSET ?
+  `).all(...params, pageSize, (page - 1) * pageSize);
+  return { users, total_users: totalUsers, users_pagination: { page, page_size: pageSize, total, total_pages: totalPages } };
+}
+
 export function insertUser(email: string, passwordHash: string): number {
   const result = sql().prepare(`INSERT INTO users (email, password_hash, role, created_at)
     SELECT ?, ?, CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'user' ELSE 'admin' END, ?`)

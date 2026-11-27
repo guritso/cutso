@@ -44,7 +44,7 @@ import {
 import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, loadStore, newId, now, transaction, type Clip, type Render, type User, type Video } from "./src/store.js";
+import { db, getAdminUsersPage, loadStore, newId, now, transaction, type Clip, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
@@ -1059,24 +1059,14 @@ app.delete("/api/settings/mcp/sessions/:sessionId", currentUser, (req: AuthedReq
 
 // ---------- admin (site owner only) ----------
 
-app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedRequest, res) => {
+app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequest, res) => {
   noStore(res);
-  const users = [...db.users.values()]
-    .sort((a, b) => a.id - b.id)
-    .map((u) => {
-      const videos_count = db.videos.where("user_id", u.id).length;
-      const accounts_count = db.accounts.where("user_id", u.id).length;
-      return {
-        id: u.id,
-        email: u.email,
-        role: auth.getUserRole(u.id),
-        created_at: u.created_at,
-        videos_count,
-        accounts_count,
-      };
-    });
+  const requestedPage = typeof req.query.users_page === "string" && /^\d+$/.test(req.query.users_page)
+    ? Number(req.query.users_page)
+    : 1;
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   res.json({
-    users,
+    ...getAdminUsersPage(page),
     registration: {
       open: auth.registrationOpen(),
       env_locked: auth.isRegistrationEnvLocked(),
@@ -1192,6 +1182,16 @@ app.post("/api/admin/registration", currentUser, requireAdmin, (req: AuthedReque
     const e = err as Error & { status?: number };
     res.status(e.status || 400).json({ detail: e.message });
   }
+});
+
+app.get("/api/admin/users", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const page = Number(typeof req.query.page === "string" ? req.query.page : 1);
+  const search = typeof req.query.search === "string" ? req.query.search.trim().slice(0, 254) : "";
+  const role = typeof req.query.role === "string" && ["user", "paid", "admin"].includes(req.query.role)
+    ? req.query.role
+    : "";
+  res.json(getAdminUsersPage(Number.isSafeInteger(page) && page > 0 ? page : 1, search, role));
 });
 
 app.patch("/api/admin/users/:userId/role", currentUser, requireAdmin, (req: AuthedRequest, res) => {

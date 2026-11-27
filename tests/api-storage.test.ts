@@ -265,3 +265,70 @@ test("upgrading a version 4 database supports paid roles without granting admin 
   assert.equal(next.id, 21);
   assert.equal(next.role, "user");
 });
+
+test("admin overview paginates 1,172 users and clamps a page after removals", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-admin-users-"));
+  const server = await startServer(directory);
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  t.after(async () => {
+    connection.close();
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const registration = await server.request("/api/auth/register", "POST", "", {
+    email: "admin@example.test", password: "test-password",
+  });
+  assert.equal(registration.status, 200);
+  const { id, token } = await registration.json();
+  connection.exec(`
+    WITH RECURSIVE sequence(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM sequence WHERE n < 1171)
+    INSERT INTO users (email, password_hash, created_at)
+    SELECT 'user-' || n || '@example.test', 'unused', n FROM sequence;
+  `);
+  connection.prepare("INSERT INTO videos (id,user_id,has_real_media,options,status,created_at) VALUES ('v',?,0,'{}','ready',1)").run(id);
+
+  const overview = async (query = "") => {
+    const response = await server.request("/api/admin/overview" + query, "GET", token);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  const first = await overview();
+  assert.deepEqual(first.users_pagination, { page: 1, page_size: 50, total: 1172, total_pages: 24 });
+  assert.equal(first.users.length, 50);
+  assert.equal(first.users[0].id, id);
+  assert.equal(first.users[0].videos_count, 1);
+  assert.equal(first.users[0].accounts_count, 0);
+
+  const second = await overview("?users_page=2");
+  assert.equal(second.users_pagination.page, 2);
+  assert.equal(second.users.length, 50);
+  assert.equal(second.users[0].id, first.users.at(-1).id + 1);
+  assert.equal((await overview("?users_page=-1")).users_pagination.page, 1);
+
+  const usersPage = async (query: string) => {
+    const response = await server.request("/api/admin/users?" + query, "GET", token);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.equal((await server.request("/api/admin/users", "GET")).status, 401);
+  const matches = await usersPage("search=USER-11&role=user&page=2");
+  assert.equal(matches.total_users, 1172);
+  assert.deepEqual(matches.users_pagination, { page: 2, page_size: 50, total: 83, total_pages: 2 });
+  assert.equal(matches.users.length, 33);
+  assert.ok(matches.users.every((user: { email: string; role: string }) =>
+    user.email.startsWith("user-11") && user.role === "user"
+  ));
+  assert.equal((await usersPage("role=admin")).users[0].id, id);
+  assert.deepEqual((await usersPage("search=USER-11&role=admin")).users, []);
+  assert.deepEqual((await usersPage("search=%25")).users, []);
+
+  const last = await overview("?users_page=99");
+  assert.equal(last.users_pagination.page, 24);
+  assert.equal(last.users.length, 22);
+  connection.prepare("DELETE FROM users WHERE id >= ?").run(last.users[0].id);
+  const afterRemoval = await overview("?users_page=24");
+  assert.deepEqual(afterRemoval.users_pagination, { page: 23, page_size: 50, total: 1150, total_pages: 23 });
+  assert.equal(afterRemoval.users.length, 50);
+});

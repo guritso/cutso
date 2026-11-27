@@ -14,12 +14,56 @@
   --ok: #22c55e;
   --bad: #ef4444;
   --warn: #f59e0b;
+  --scrollbar-track: var(--bg-elev);
+  --scrollbar-thumb: #64647a;
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
 
 * {
   box-sizing: border-box;
+}
+
+@supports (scrollbar-color: auto) {
+  html {
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: var(--scrollbar-track);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border: 2px solid var(--scrollbar-track);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--mut);
+  }
+}
+
+@media (forced-colors: active) {
+  html {
+    scrollbar-color: auto;
+  }
+
+  * {
+    scrollbar-width: auto;
+  }
 }
 
 html, body {
@@ -3353,6 +3397,50 @@ input[type="range"] {
 
 .ai-config-dialog::backdrop {
   background: #000a;
+}
+
+.admin-users-dialog {
+  width: min(760px, 92vw);
+}
+
+.admin-users-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-users-dialog h2 {
+  margin: 0;
+}
+
+.admin-users-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-users-filters input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.admin-users-filters select {
+  width: auto;
+}
+
+#adminUsersPagination {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+#adminUsersPagination[hidden] {
+  display: none;
+}
+
+#adminUsersResults {
+  overflow-y: auto;
+  min-height: 0;
+  padding-inline-end: 12px;
 }
 
 .ai-config-dialog .settings-split {
