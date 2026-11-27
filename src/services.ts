@@ -15,7 +15,7 @@ import { lastLine, log } from "./log.js";
 import { assertSafeExternalUrl } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
-import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
+import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, reframeExternally, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
 import { selectClips, type SelectedClip } from "./select.js";
 import {
   getDefaultTranscribeConcurrency,
@@ -514,7 +514,7 @@ function enqueueRenderTask(renderId: string, jobId: string): void {
   setTimeout(() => pumpQueues(), 25);
 }
 
-function cancelQueuedOrActiveEntity(kind: "video" | "render", entityId: string): void {
+function cancelQueuedOrActiveEntity(kind: "video" | "render", entityId: string, reason?: string): void {
   const key = `${kind}:${entityId}`;
   const list = kind === "video" ? queuedVideoTasks : queuedRenderTasks;
   for (let i = list.length - 1; i >= 0; i--) {
@@ -531,7 +531,7 @@ function cancelQueuedOrActiveEntity(kind: "video" | "render", entityId: string):
     notifyDownloadWaiters();
   }
   const active = activeWorkers.get(key);
-  if (active) active.controller.abort();
+  if (active) active.controller.abort(reason);
 }
 
 export function resetQueuesForTest(): void {
@@ -3704,7 +3704,7 @@ export function addVideoUrl(
     thumbnail_path: null,
     path: null,
     has_real_media: false,
-    options: validatedOptions,
+    options: { caption_position: "auto", ...validatedOptions },
     status: "queued",
     analysis_engine: "pending",
     error: null,
@@ -3780,7 +3780,7 @@ export async function addVideoFile(
     thumbnail_path: hasThumb ? thumbPath : null,
     path: dest,
     has_real_media: true,
-    options: validatedOptions,
+    options: { caption_position: "auto", ...validatedOptions },
     status: "queued",
     analysis_engine: "pending",
     error: null,
@@ -4210,6 +4210,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
     // Stage 3: Clip selection or MCP draft completion
     await finishAnalysis(video, job, workerSignal);
   } catch (err) {
+    if (workerSignal?.reason === "user-cancelled") return;
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       pauseVideoForShutdown(video, job);
       return;
@@ -4260,6 +4261,7 @@ async function processAnalyzeFileJob(videoId: string, jobId: string, workerSigna
 
     await finishAnalysis(video, job, workerSignal);
   } catch (err) {
+    if (workerSignal?.reason === "user-cancelled") return;
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       pauseVideoForShutdown(video, job);
       return;
@@ -4409,6 +4411,7 @@ async function processTranscribeJob(
       );
     });
   } catch (err) {
+    if (workerSignal?.reason === "user-cancelled") return;
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       pausedForShutdown = true;
       video.status = "transcribing";
@@ -4428,6 +4431,7 @@ async function processTranscribeJob(
     job.updated_at = now();
     appendLog(video, job, "error", video.warning, "error");
   } finally {
+    if (workerSignal?.reason === "user-cancelled") return;
     if (!pausedForShutdown && video.status === "transcribing") {
       video.status = previousStatus;
       clearVideoCheckpoint(video);
@@ -4739,6 +4743,11 @@ export function sanitizeClipOptions(
     }
     out.caption_style = cs as "yellow" | "white" | "violet";
   }
+  if (raw.caption_position != null) {
+    const position = raw.caption_position;
+    if (position !== "auto" && position !== "bottom" && position !== "center") throw new Error("invalid caption_position");
+    out.caption_position = position;
+  }
   if (raw.caption_size !== undefined && raw.caption_size !== null) {
     const csz = String(raw.caption_size);
     if (!["sm", "md", "lg", "xl"].includes(csz)) {
@@ -4835,6 +4844,7 @@ export function updateClip(c: Clip, body: Record<string, unknown>): Clip {
     "min_segment",
     "captions",
     "caption_style",
+    "caption_position",
     "caption_size",
     "uppercase",
     "show_title",
@@ -4940,6 +4950,37 @@ export function startRender(
 
   enqueueRenderTask(rid, jid);
   return { render_id: rid, job_id: jid };
+}
+
+export function cancelQueueItem(kind: "video" | "render", id: string): boolean {
+  return transaction(() => {
+    let job: Job | undefined;
+    if (kind === "video") {
+      const video = db.videos.get(id);
+      if (!video || video.status !== "queued") return false;
+      job = (video.active_job_id && db.jobs.get(video.active_job_id)) || findLatestVideoJob(id);
+      video.status = video.previous_status || "draft";
+      clearVideoCheckpoint(video);
+      db.videos.update(video);
+    } else {
+      const render = db.renders.get(id);
+      if (!render || !["queued", "processing"].includes(render.status)) return false;
+      job = (render.job_id && db.jobs.get(render.job_id)) || findRenderJob(id);
+      db.renders.delete(id);
+    }
+    if (job) {
+      job.status = "cancelled";
+      job.message = "cancelled";
+      job.updated_at = now();
+      db.jobs.update(job);
+    }
+    onCommit(() => {
+      cancelQueuedOrActiveEntity(kind, id, "user-cancelled");
+      if (kind === "render") cleanupPartialRenderFiles(id);
+      emitStateChange(`${kind}:${id}`, ...(job ? [`job:${job.id}`] : []));
+    });
+    return true;
+  });
 }
 
 export function deleteRender(renderId: string): boolean {
@@ -5064,6 +5105,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
   const out = path.join(RENDERS_DIR, `${renderId}.mp4`);
   ensureDirs();
 
+  let reframed: Awaited<ReturnType<typeof reframeExternally>> | undefined;
   try {
     const opts = JSON.parse(r.options || "{}") as ClipRenderOptions & { max_seconds?: number | null };
     const transcript = db.transcripts.get(clip.video_id) || {
@@ -5087,11 +5129,16 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       const faceMinHeight = opts.face_min_height ?? clip.options?.face_min_height ?? video.options.face_min_height ?? DEFAULT_FACE_MIN_HEIGHT;
       const minSegment = opts.min_segment ?? clip.options?.min_segment ?? video.options.min_segment ?? DEFAULT_MIN_SEGMENT;
       try {
-        layout = await getOrAnalyzeLayout(clip, video.path, faceMinHeight, minSegment, job, workerSignal);
+        const engine = db.siteSettings.smart_framing_engine ?? "builtin";
+        if (engine === "builtin") {
+          layout = await getOrAnalyzeLayout(clip, video.path, faceMinHeight, minSegment, job, workerSignal);
+        } else {
+          reframed = await reframeExternally(engine, video.path, clip.start, clip.end - clip.start, workerSignal);
+        }
       } catch (error) {
         if (workerSignal?.aborted) throw error;
         const detail = error as Error & { stderr?: string; code?: string };
-        const reason = detail.code === "ENOENT" ? "Python indisponível" : lastLine(detail.stderr || "") || detail.message.split("\n")[0];
+        const reason = detail.code === "ENOENT" ? detail.message.split("\n")[0] : lastLine(detail.stderr || "") || detail.message.split("\n")[0];
         warnings.push(`smart_framing indisponível: ${reason}`);
       }
       if (job.message !== "rendering") setJob(job, 15, "rendering");
@@ -5099,6 +5146,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
     r.warnings = warnings;
     const info = await renderClip({
       videoPath: video.path,
+      reframedVideoPath: reframed?.file,
       transcript,
       start: clip.start,
       end: clip.end,
@@ -5108,6 +5156,8 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       cropX: Number(opts.crop_x ?? clip.options?.crop_x ?? 0.5),
       captions: opts.captions ?? clip.options?.captions ?? video.options.captions ?? true,
       captionStyle: opts.caption_style ?? clip.options?.caption_style ?? video.options.caption_style ?? "yellow",
+      captionPosition: opts.caption_position ?? clip.options?.caption_position ?? video.options.caption_position ?? "bottom",
+      splitRanges: reframed?.splitRanges,
       captionSize: opts.caption_size ?? clip.options?.caption_size ?? video.options.caption_size ?? "md",
       upper: opts.uppercase ?? clip.options?.uppercase ?? video.options.uppercase ?? true,
       title: clip.title,
@@ -5121,12 +5171,13 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       signal: workerSignal,
       onProgress: (pct) => {
         const mapped = 15 + Math.round(pct * 0.8);
-        if (mapped > job.progress) {
+        if (!workerSignal?.aborted && mapped > job.progress) {
           setJob(job, mapped, "rendering");
         }
       },
     });
 
+    workerSignal?.throwIfAborted();
     r.status = "completed";
     r.path = out;
     r.size = info.size;
@@ -5143,6 +5194,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
     emitStateChange(`render:${renderId}`, `job:${jobId}`);
   } catch (err) {
     cleanupPartialRenderFiles(renderId);
+    if (workerSignal?.reason === "user-cancelled") return;
     if (
       isShutdownError(err) ||
       workerSignal?.aborted ||
@@ -5174,6 +5226,8 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       db.jobs.update(job);
     });
     emitStateChange(`render:${renderId}`, `job:${jobId}`);
+  } finally {
+    await reframed?.cleanup().catch((error) => log.error("render", "Could not remove temporary reframing files", error));
   }
 }
 

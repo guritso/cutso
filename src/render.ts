@@ -209,6 +209,8 @@ export function buildAss(
     upper?: boolean;
     captions?: boolean;
     captionStyle?: "yellow" | "white" | "violet";
+    captionPosition?: "auto" | "center" | "bottom";
+    splitRanges?: number[][];
     captionSize?: "sm" | "md" | "lg" | "xl";
     font?: string;
     size?: number;
@@ -228,6 +230,7 @@ export function buildAss(
   const captionsEnabled = options.captions ?? true;
   const font = options.font ?? "DejaVu Sans";
   const size = options.size ?? resolveCaptionFontSize(options.captionSize, CAPTION_SIZES.md);
+  const centeredRanges = (options.splitRanges ?? []).map(range => range.map(frame => Math.round(frame * 100 / 30)));
   const marginV = options.marginV ?? 460;
   const highlight = STYLE_COLORS[options.captionStyle ?? "yellow"] ?? STYLE_COLORS.yellow;
 
@@ -349,7 +352,13 @@ export function buildAss(
         ev.endCs = desiredEnd;
       }
       if (ev.endCs <= ev.startCs) continue;
-      lines.push(`Dialogue: 0,${tsCs(ev.startCs)},${tsCs(ev.endCs)},Cap,,0,0,0,,${ev.text}`);
+      const ranges = options.captionPosition === "auto" ? centeredRanges : [];
+      const cuts = [ev.startCs, ...ranges.flat().filter(t => t > ev.startCs && t < ev.endCs), ev.endCs];
+      for (let n = 1; n < cuts.length; n++) {
+        const start = cuts[n - 1];
+        const center = options.captionPosition === "center" || ranges.some(([a, b]) => a <= start && start < b);
+        lines.push(`Dialogue: 0,${tsCs(start)},${tsCs(cuts[n])},Cap,,0,0,0,,${center ? "{\\an5\\pos(540,960)}" : ""}${ev.text}`);
+      }
     }
   }
 
@@ -481,6 +490,7 @@ function layoutFilter(layout: LayoutSegment[], subFilter: string): string {
 
 export async function renderClip(params: {
   videoPath: string;
+  reframedVideoPath?: string;
   transcript: Transcript;
   start: number;
   end: number;
@@ -490,6 +500,8 @@ export async function renderClip(params: {
   layout?: LayoutSegment[];
   captions?: boolean;
   captionStyle?: "yellow" | "white" | "violet";
+  captionPosition?: "auto" | "center" | "bottom";
+  splitRanges?: number[][];
   captionSize?: "sm" | "md" | "lg" | "xl";
   upper?: boolean;
   title?: string;
@@ -531,6 +543,8 @@ export async function renderClip(params: {
       upper: params.upper ?? true,
       captions: wantCaptions,
       captionStyle: params.captionStyle ?? "yellow",
+      captionPosition: params.captionPosition,
+      splitRanges: params.splitRanges,
       captionSize: params.captionSize ?? "md",
       titleText: params.title,
       showTitle: wantTitle,
@@ -557,8 +571,10 @@ export async function renderClip(params: {
 
   const layout = params.layout;
   const single = layout?.[0];
-  const vf = layout && layout.length > 1
-    ? layoutFilter(layout, subFilter)
+  const vf = params.reframedVideoPath
+    ? `[1:v]scale=${W}:${H}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1,tpad=stop_mode=clone:stop_duration=0.25${subFilter},format=yuv420p[v]`
+    : layout && layout.length > 1
+      ? layoutFilter(layout, subFilter)
     : framingFilter("[0:v]", "v", single?.mode ?? mode,
         single?.mode === "fill" ? single.crop_x : cx,
         `${single ? ",setsar=1" : ""}${subFilter},format=yuv420p`, Boolean(single));
@@ -586,6 +602,7 @@ export async function renderClip(params: {
           dur.toFixed(3),
           "-i",
           params.videoPath,
+          ...(params.reframedVideoPath ? ["-i", params.reframedVideoPath, "-t", dur.toFixed(3)] : []),
           ...(layout && layout.length > 1 ? ["-filter_complex_threads", "2"] : []),
           "-filter_complex",
           vf,

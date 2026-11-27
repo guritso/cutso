@@ -1,12 +1,15 @@
-.git
-node_modules
-data
-dist
-.env
-.env.*
-!.env.example
-npm-debug.log*
-.DS_Store
-README.md
-*.zip
-scripts/__pycache__
+# Send only the application inputs used by the Dockerfile.
+**
+!package.json
+!tsconfig.json
+!server.ts
+!LICENSE
+!metadata.json
+!src/
+!src/**/*.ts
+!scripts/
+!scripts/*.py
+!public/
+!public/*.html
+!public/*.js
+!public/*.css

@@ -671,6 +671,16 @@ app.post("/api/videos/:videoId/reanalyze", currentUser, async (req: AuthedReques
   }
 });
 
+app.post("/api/videos/:videoId/cancel", currentUser, (req: AuthedRequest, res) => {
+  const id = String(req.params.videoId);
+  if (!auth.isAdmin(req.uid!)) ownVideo(id, req.uid!);
+  if (!services.cancelQueueItem("video", id)) {
+    res.status(409).json({ detail: "queue item is no longer cancellable" });
+    return;
+  }
+  res.json({ ok: true });
+});
+
 app.delete("/api/videos/:videoId", currentUser, (req: AuthedRequest, res) => {
   const v = ownVideo(String(req.params.videoId), req.uid!);
   services.deleteVideoProject(v.id);
@@ -749,6 +759,16 @@ app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) =>
     return;
   }
   res.type("video/mp4").sendFile(path.resolve(r.path));
+});
+
+app.post("/api/renders/:renderId/cancel", currentUser, (req: AuthedRequest, res) => {
+  const id = String(req.params.renderId);
+  if (!auth.isAdmin(req.uid!)) ownRender(id, req.uid!);
+  if (!services.cancelQueueItem("render", id)) {
+    res.status(409).json({ detail: "queue item is no longer cancellable" });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 app.delete("/api/renders/:renderId", currentUser, (req: AuthedRequest, res) => {
@@ -1068,6 +1088,11 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedReq
     },
     pot: await checkPotProvider(),
     server_cookies: getServerCookiesInfo(),
+    smart_framing_engine: db.siteSettings.smart_framing_engine ?? "builtin",
+    queue_items: [
+      ...[...db.videos.values()].filter(v => v.status === "queued").map(v => ({ kind: "video", id: v.id, title: v.title })),
+      ...[...db.renders.values()].filter(r => ["queued", "processing"].includes(r.status)).map(r => ({ kind: "render", id: r.id, title: db.clips.get(r.clip_id)?.title })),
+    ],
     concurrency: services.getConcurrencySettings(),
     default_ai: getAdminDefaultAiPublicInfo(),
     env_defaults: {
@@ -1075,6 +1100,17 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (_req: AuthedReq
       cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
     },
   });
+});
+
+app.put("/api/admin/smart-framing", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const engine = req.body?.engine;
+  if (engine !== "builtin" && engine !== "autocrop-vertical" && engine !== "pyautoflip") {
+    res.status(400).json({ code: "invalid_smart_framing_engine", detail: "Invalid smart framing engine." });
+    return;
+  }
+  transaction(() => db.settings.set(1, { ...db.siteSettings, smart_framing_engine: engine }));
+  res.json({ engine });
 });
 
 app.put("/api/admin/concurrency", currentUser, requireAdmin, (req: AuthedRequest, res) => {

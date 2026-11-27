@@ -10,7 +10,9 @@ services:
       - "4416"
 
   cutso:
-    build: .
+    build:
+      context: .
+      target: cutso-app
     restart: unless-stopped
     depends_on:
       - pot-provider
@@ -24,8 +26,8 @@ services:
     volumes:
       - cutso-data:/data
     # Web UI, REST API, and Streamable HTTP MCP endpoint (/mcp) all listen on port 3000
-    expose:
-      - "3000"
+    ports:
+      - "3001:3000"
 
 volumes:
   cutso-data:
