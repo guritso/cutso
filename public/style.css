@@ -1757,16 +1757,15 @@ input[type="range"] {
   gap: 6px;
   padding: 20px 8px 8px;
   background: linear-gradient(to top, rgba(5, 5, 8, 0.88) 0%, rgba(5, 5, 8, 0.45) 60%, transparent 100%);
+  opacity: 0;
+  pointer-events: none;
   transition: opacity 0.16s ease;
 }
 
-.cutso-player.is-playing .cutso-player-hud {
-  opacity: 0.48;
-}
-
-.cutso-player:hover .cutso-player-hud,
-.cutso-player:focus-within .cutso-player-hud,
+.cutso-player.controls-visible .cutso-player-hud,
+.cutso-player:has(:focus-visible) .cutso-player-hud,
 .cutso-player.is-scrubbing .cutso-player-hud {
+  pointer-events: auto;
   opacity: 1;
 }
 
@@ -1818,6 +1817,7 @@ input[type="range"] {
 
 .cutso-player-controls {
   display: inline-flex;
+  align-self: center;
   align-items: center;
   gap: 4px;
   padding: 3px;

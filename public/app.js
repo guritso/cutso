@@ -2275,10 +2275,10 @@ function buildCutsoPlayerHtml(src, { preload = "metadata", className = "", durat
           <span class="cutso-player-time num" data-vp="time">0:00 / ${fmt(knownDur)}</span>
         </div>
         <div class="cutso-player-controls">
+          <button type="button" class="cutso-vp-btn" data-vp="mute" aria-label="${I18N.ui("mute")}" title="${I18N.ui("mute")}" aria-pressed="false">${VP_ICONS.vol}</button>
           <button type="button" class="cutso-vp-btn" data-vp="rw" aria-label="${I18N.ui("rewind_5_seconds")}" title="${I18N.ui("rewind_5_seconds")}">${VP_ICONS.rw}</button>
           <button type="button" class="cutso-vp-btn is-primary" data-vp="play" aria-label="${I18N.ui("play")}" title="${I18N.ui("play")}">${VP_ICONS.play}</button>
           <button type="button" class="cutso-vp-btn" data-vp="fw" aria-label="${I18N.ui("forward_5_seconds")}" title="${I18N.ui("forward_5_seconds")}">${VP_ICONS.fw}</button>
-          <button type="button" class="cutso-vp-btn" data-vp="mute" aria-label="${I18N.ui("mute")}" title="${I18N.ui("mute")}" aria-pressed="false">${VP_ICONS.vol}</button>
           <button type="button" class="cutso-vp-btn" data-vp="fs" aria-label="${I18N.ui("fullscreen")}" title="${I18N.ui("fullscreen")}" aria-pressed="false">${VP_ICONS.fsEnter}</button>
         </div>
       </div>
@@ -2302,6 +2302,20 @@ function wireCutsoPlayers(root = document) {
     const muteBtn = $('[data-vp="mute"]', wrap);
     const fsBtn = $('[data-vp="fs"]', wrap);
     if (!video) return;
+
+    let hideTimer;
+    const showControls = () => {
+      clearTimeout(hideTimer);
+      wrap.classList.add("controls-visible");
+      hideTimer = setTimeout(() => wrap.classList.remove("controls-visible"), 2000);
+    };
+    for (const event of ["pointerenter", "pointermove", "pointerdown"]) {
+      wrap.addEventListener(event, showControls);
+    }
+    wrap.addEventListener("pointerleave", () => {
+      clearTimeout(hideTimer);
+      wrap.classList.remove("controls-visible");
+    });
 
     const knownDur = Number(wrap.dataset.knownDuration || 0);
     const getDuration = () => {
