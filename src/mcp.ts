@@ -1073,7 +1073,17 @@ async function executeMcpTool(
       });
       opts.caption_translation_mcp = true;
       const selectionMode = opts.save_as_draft ? "manual" : "ai";
-      const meta = await services.probeUrlMetadata(url, uid);
+      let existing = services.findDownloadedVideo(url, uid);
+      const meta = existing ? undefined : await services.probeUrlMetadata(url, uid);
+      existing ??= services.findDownloadedVideo(url, uid);
+      if (existing) {
+        return {
+          video_id: existing.id,
+          job_id: services.findLatestVideoJob(existing.id)?.id ?? null,
+          reused: true,
+          status: existing.status,
+        };
+      }
       const added = services.addVideoUrl(url, uid, opts, meta);
       const waitSeconds =
         typeof args.wait_seconds === "number" && args.wait_seconds > 0

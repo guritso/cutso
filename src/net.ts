@@ -58,3 +58,21 @@ export function assertSafeExternalUrl(rawUrl: string): URL {
   }
   return parsed;
 }
+
+export function extractYouTubeId(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    const host = url.hostname.replace(/\.$/, "");
+    const [section, videoId] = url.pathname.split("/").filter(Boolean);
+    let id: string | null | undefined;
+    if (host === "youtu.be") id = section;
+    else if (/(?:^|\.)youtube(?:-nocookie)?\.com$/.test(host)) {
+      if (section === "watch") id = url.searchParams.get("v");
+      else if (["shorts", "live", "embed", "v"].includes(section)) id = videoId;
+    }
+    return id && /^[\w-]{11}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}

@@ -75,6 +75,17 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
   assert.equal((await server.request("/api/clips/c", "PATCH", user.token, { title: "Denied" })).status, 404);
   assert.equal((await server.request("/api/clips/c", "PATCH", admin.token, { title: "REST edit" })).status, 200);
   assert.equal(connection.prepare("SELECT title FROM clips").get()?.title, "REST edit");
+  const sourceUrl = "https://www.youtube.com/watch?v=cachetest01";
+  const sourcePath = path.join(directory, "source.mp4");
+  fs.writeFileSync(sourcePath, Buffer.alloc(4096));
+  connection.prepare("UPDATE videos SET source_url = ?, path = ?, has_real_media = 1, youtube_id = 'cachetest01' WHERE id = 'v'")
+    .run(sourceUrl, sourcePath);
+  const probe = await server.request("/api/videos/probe", "POST", admin.token, { url: "https://youtu.be/cachetest01?si=tracking" });
+  assert.deepEqual(await probe.json(), { video_id: "v", reused: true });
+  const repeated = await server.request("/api/videos", "POST", admin.token, { url: sourceUrl });
+  assert.deepEqual(await repeated.json(), { video_id: "v", job_id: null, reused: true });
+  assert.equal(connection.prepare("SELECT count(*) AS count FROM videos").get()?.count, 1);
+
   const tokenResponse = await server.request("/api/settings/mcp/tokens", "POST", admin.token, { label: "Test" });
   const { token } = await tokenResponse.json();
   const mcpEdit = async (title: string) => (await server.request("/mcp", "POST", token, {
@@ -244,6 +255,10 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       UPDATE users SET display_name = 'Saved name' WHERE role = 'user';
       UPDATE sqlite_sequence SET seq = 20 WHERE name = 'users';
       ALTER TABLE site_settings DROP COLUMN smart_framing_engine;
+      ALTER TABLE videos DROP COLUMN shareable_source;
+      DROP INDEX videos_youtube_id;
+      ALTER TABLE videos DROP COLUMN youtube_id;
+      ALTER TABLE transcripts DROP COLUMN shareable;
       PRAGMA user_version = 4;
     `);
   } finally {

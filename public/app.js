@@ -686,6 +686,11 @@ async function viewHome() {
     try {
       const meta = await api("/videos/probe", { method: "POST", body: { url: u } });
       lastFailedUrl = "";
+      if (meta.reused) {
+        PENDING_DRAFT = null;
+        location.hash = "#/v/" + meta.video_id;
+        return;
+      }
       PENDING_DRAFT = {
         kind: "url",
         url: u,
@@ -1500,7 +1505,7 @@ function viewConfigure() {
           });
         }
         PENDING_DRAFT = null;
-        if (saveAsDraft) {
+        if (saveAsDraft && !res.reused) {
           toast(I18N.ui("draft_saved_for_mcp"));
           location.hash = "#/";
         } else {
@@ -1724,6 +1729,7 @@ async function viewVideo(id) {
         ${!isProcessing && v.status !== "failed" ? renderPipelineSteps(v, tr, engineLabel, true) : ""}
       </div>
       <div class="row result-actions">
+        ${/^https?:\/\//i.test(v.source_url || "") ? `<a class="btn ghost sm" href="${esc(v.source_url)}" target="_blank" rel="noopener noreferrer">${I18N.ui("open_original_video")}</a>` : ""}
         <button class="btn ghost sm" type="button" id="openTranscript">${I18N.ui("result_transcript_count", { count: tr.segments?.length || 0 })}</button>
         <button class="btn ghost sm" type="button" id="toggleLogs">${I18N.ui("result_logs_count", { count: logs.length })}</button>
         <select class="field" id="reMaxClips" aria-label="${I18N.ui("maximum_number_of_clips")}">

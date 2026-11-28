@@ -10,9 +10,9 @@ import { promisify } from "node:util";
 import { isAiConfigured, resolveAiConfig, selectClipsWithAI, truncateClean } from "./ai.js";
 import { getSecret, isAdmin, publicRenderUrl } from "./auth.js";
 import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
-import { checkPotProvider, getUserCookiesFilePath, getYouTubeCookieHeader } from "./cookies.js";
+import { checkPotProvider, getUserCookiesFilePath, getYouTubeCookieHeader, youtubeConsentCookies } from "./cookies.js";
 import { lastLine, log } from "./log.js";
-import { assertSafeExternalUrl } from "./net.js";
+import { assertSafeExternalUrl, extractYouTubeId } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
 import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, reframeExternally, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
@@ -651,25 +651,6 @@ function decodeXmlEntities(str: string): string {
     .trim();
 }
 
-function extractYouTubeId(rawUrl: string): string | null {
-  try {
-    const u = new URL(rawUrl);
-    if (u.hostname.includes("youtu.be")) {
-      return u.pathname.split("/").filter(Boolean)[0] || null;
-    }
-    if (u.hostname.includes("youtube.com")) {
-      if (u.searchParams.get("v")) return u.searchParams.get("v");
-      const parts = u.pathname.split("/").filter(Boolean);
-      if (parts[0] === "shorts" || parts[0] === "live" || parts[0] === "embed") {
-        return parts[1] || null;
-      }
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 function parseIsoDuration(iso: string): number {
   const m = iso.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i);
   if (!m) return 0;
@@ -701,10 +682,10 @@ function extractDurationFromWatchHtml(html: string): number {
 async function fetchYouTubeWatchHtml(
   ytId: string,
   userId?: number,
-  workerSignal?: AbortSignal
+  workerSignal?: AbortSignal,
+  cookieHeader = getYouTubeCookieHeader(userId)
 ): Promise<string | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-  const cookieHeader = getYouTubeCookieHeader(userId);
   const combo = combineAbortSignals(AbortSignal.timeout(9000), workerSignal);
   try {
     const pageRes = await fetch(`https://www.youtube.com/watch?v=${ytId}`, {
@@ -729,7 +710,8 @@ async function fetchYouTubeWatchHtml(
 async function fetchYouTubePlayerJson(
   ytId: string,
   userId?: number,
-  workerSignal?: AbortSignal
+  workerSignal?: AbortSignal,
+  cookieHeader = getYouTubeCookieHeader(userId)
 ): Promise<{
   duration: number;
   title?: string;
@@ -737,7 +719,6 @@ async function fetchYouTubePlayerJson(
   captionTracks?: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
 } | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-  const cookieHeader = getYouTubeCookieHeader(userId);
   const clients: Array<{
     clientName: string;
     clientVersion: string;
@@ -1532,7 +1513,8 @@ async function fetchYouTubeTranscript(
   if (!ytId) return null;
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   try {
-    const html = await fetchYouTubeWatchHtml(ytId, userId, workerSignal);
+    const cookieHeader = getYouTubeCookieHeader(userId);
+    const html = await fetchYouTubeWatchHtml(ytId, userId, workerSignal, cookieHeader);
     let duration = html ? extractDurationFromWatchHtml(html) : 0;
     let tracks: Array<{ baseUrl?: string; languageCode?: string; kind?: string }> = [];
 
@@ -1544,7 +1526,7 @@ async function fetchYouTubeTranscript(
     }
 
     if (!tracks.length) {
-      const player = await fetchYouTubePlayerJson(ytId, userId, workerSignal);
+      const player = await fetchYouTubePlayerJson(ytId, userId, workerSignal, cookieHeader);
       if (player) {
         if (!duration && player.duration > 0) duration = player.duration;
         if (player.captionTracks?.length) tracks = player.captionTracks;
@@ -1567,7 +1549,7 @@ async function fetchYouTubeTranscript(
     const capCombo = combineAbortSignals(AbortSignal.timeout(8000), workerSignal);
     const capRes = await fetch(track.baseUrl, {
       headers: {
-        Cookie: getYouTubeCookieHeader(userId),
+        Cookie: cookieHeader,
         "User-Agent":
           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
       },
@@ -1647,6 +1629,7 @@ async function fetchYouTubeTranscript(
       language: track.languageCode || "und",
       duration: duration || segments[segments.length - 1].end,
       source: "youtube",
+      shareable: cookieHeader === youtubeConsentCookies,
       segments,
     };
   } catch (err) {
@@ -1658,7 +1641,7 @@ async function fetchYouTubeTranscript(
   }
 }
 
-async function isValidLocalMedia(filePath: string): Promise<boolean> {
+async function isValidLocalMedia(filePath: string, expectedDuration?: number): Promise<boolean> {
   try {
     if (!filePath || !fs.existsSync(filePath)) return false;
     const st = fs.statSync(filePath);
@@ -1674,6 +1657,9 @@ async function isValidLocalMedia(filePath: string): Promise<boolean> {
     };
     const streams = parsed?.streams || [];
     const dur = Number(parsed?.format?.duration || 0);
+    if (expectedDuration !== undefined) {
+      return streams.some((stream) => stream.codec_type === "video") && Math.abs(dur - expectedDuration) <= 1;
+    }
     return streams.length > 0 && (Number.isFinite(dur) ? dur > 0 : true);
   } catch {
     return false;
@@ -1720,7 +1706,7 @@ async function probeLocalMedia(filePath: string): Promise<{
       "-show_format",
       "-show_streams",
       filePath,
-    ]);
+    ], { timeout: 10_000 });
     const parsed = JSON.parse(stdout) as {
       format?: { duration?: string };
       streams?: Array<{ codec_type?: string; height?: number }>;
@@ -1751,7 +1737,7 @@ async function extractThumbnail(videoPath: string, thumbPath: string, duration: 
       "-vf",
       "scale=640:-2",
       thumbPath,
-    ]);
+    ], { timeout: 15_000 });
     return fs.existsSync(thumbPath);
   } catch {
     return false;
@@ -2137,7 +2123,8 @@ export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
   ];
 
   if (video.has_real_media) {
-    logs.push({ ts: baseTs + 1, step: "download", level: "info", text: "Video media ready" });
+    const cacheHit = video.logs?.some((entry) => entry.text === "Reused cached source media");
+    logs.push({ ts: baseTs + 1, step: "download", level: "info", text: cacheHit ? "Reused cached source media" : "Video media ready" });
   } else if (video.status === "queued") {
     const qInfo = getVideoQueueInfo(video);
     logs.push({
@@ -2149,7 +2136,7 @@ export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
         : "Waiting in download queue...",
     });
   } else if (video.status === "downloading") {
-    logs.push({ ts: baseTs + 1, step: "download", level: "info", text: "Obtaining video media..." });
+    logs.push({ ts: baseTs + 1, step: "download", level: "info", text: sanitizeMessageForUser(job?.message) || "Obtaining video media..." });
   } else if (video.status === "failed" && !video.has_real_media) {
     logs.push({
       ts: job?.updated_at ?? baseTs + 1,
@@ -2158,6 +2145,9 @@ export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
       text: "Failed to obtain video media",
     });
   }
+
+  const cacheMiss = video.logs?.find((entry) => entry.text === "No reusable video in cache; downloading from source");
+  if (cacheMiss) logs.push(cacheMiss);
 
   const tr = db.transcripts.get(video.id);
   if (video.status === "queued" && video.has_real_media) {
@@ -2175,7 +2165,8 @@ export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
   } else if (video.options?.skip_transcription) {
     logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Transcription skipped" });
   } else if (tr && tr.segments.length > 0) {
-    logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: "Transcript ready" });
+    const cacheHit = video.logs?.some((entry) => entry.text === "Reused cached transcript");
+    logs.push({ ts: baseTs + 2, step: "transcribe", level: "info", text: cacheHit ? "Reused cached transcript" : "Transcript ready" });
   } else if (["selecting", "ready", "draft"].includes(video.status)) {
     logs.push({ ts: baseTs + 2, step: "transcribe", level: "warn", text: "Continuing without transcript" });
   }
@@ -2609,14 +2600,17 @@ async function transcribeMedia(
 
   if (video?.options.caption_language) {
     const embedded = await embeddedCaptions(mediaPath, video.options.caption_language, duration, workerSignal);
-    if (embedded) return localizeCaptions(video, embedded);
+    if (embedded) return localizeCaptions(video, { ...embedded, shareable: true });
   }
   const range: [number, number] = video?.options?.save_as_draft ? [52, 96] : [52, 84];
   const w = await runWhisper(mediaPath, duration, job, undefined, video, range, workerSignal);
   if (w.skipped || (video && db.videos.get(video.id)?.options.skip_transcription)) {
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
-  if (w.transcript) return video ? localizeCaptions(video, w.transcript) : { transcript: w.transcript, warning: null };
+  if (w.transcript) {
+    const transcript = { ...w.transcript, shareable: true };
+    return video ? localizeCaptions(video, transcript) : { transcript, warning: null };
+  }
 
   if (workerSignal?.aborted || shuttingDown) {
     throw new ShutdownInterruptedError();
@@ -3151,6 +3145,12 @@ async function downloadSubsWithYtDlp(
     for (const strat of strategies) {
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
       cleanupSubs();
+      const baseArgs = buildYtDlpBaseArgs(userId, {
+        useCookies: strat.useCookies,
+        extractorArgs: strat.extractorArgs,
+        potUrl: strat.potUrl,
+        ipv4: strat.ipv4,
+      });
       try {
         await execFileAsync(
           "yt-dlp",
@@ -3162,12 +3162,8 @@ async function downloadSubsWithYtDlp(
             target ? target + "," + target + "-.*,.*-orig" : isYouTube ? ".*-orig,pt,pt-BR,pt-PT,en,en-US,en-GB,es,es-419,es-ES,es-MX" : "pt.*,en.*,es.*",
             "--sub-format",
             "srv1/vtt/srt",
-            ...buildYtDlpBaseArgs(userId, {
-              useCookies: strat.useCookies,
-              extractorArgs: strat.extractorArgs,
-              potUrl: strat.potUrl,
-              ipv4: strat.ipv4,
-            }),
+            "--ignore-config",
+            ...baseArgs,
             "-o",
             outTpl,
             url,
@@ -3192,7 +3188,7 @@ async function downloadSubsWithYtDlp(
         });
       for (const f of files) {
         const tr = parseSubtitleFileToTranscript(path.join(subtitleDir, f), fallbackDuration);
-        if (tr && tr.segments.length > 0) return tr;
+        if (tr && tr.segments.length > 0) return { ...tr, shareable: !baseArgs.includes("--cookies") };
       }
     }
     return null;
@@ -3365,6 +3361,8 @@ export function validateAndSanitizeAnalysisOptions(
   return out;
 }
 
+type DownloadProgress = (pct: number, etaSec?: number, message?: string) => void;
+
 interface YtDlpDownloadResult {
   stdout: string;
   stderr: string;
@@ -3375,7 +3373,7 @@ function runYtDlpWithProgress(
   args: string[],
   timeoutMs: number,
   workerSignal?: AbortSignal,
-  onProgress?: (pct: number, etaSec?: number) => void
+  onProgress?: DownloadProgress
 ): Promise<YtDlpDownloadResult> {
   return new Promise((resolve, reject) => {
     const useProcessGroup = process.platform !== "win32";
@@ -3386,8 +3384,10 @@ function runYtDlpWithProgress(
     let stdout = "";
     let stderr = "";
     const carry = { out: "", err: "" };
-    let pass = 0;
+    let destination: string | undefined;
+    let secondStream = false;
     let lastRawPct = 0;
+    let postprocessing = false;
     let timedOut = false;
     let killTimer: NodeJS.Timeout | undefined;
     let spawnError: string | undefined;
@@ -3419,16 +3419,30 @@ function runYtDlpWithProgress(
     }, timeoutMs);
 
     const reportRawProgress = (rawPct: number, etaSec?: number) => {
-      if (!onProgress || !Number.isFinite(rawPct)) return;
-      if (lastRawPct >= 92 && rawPct < 20) {
-        pass = 1;
-      }
+      if (!onProgress || postprocessing || !Number.isFinite(rawPct)) return;
+      if (lastRawPct >= 99 && rawPct < lastRawPct) secondStream = true;
       lastRawPct = rawPct;
-      const overall = pass === 0 ? rawPct * 0.88 : 88 + rawPct * 0.11;
-      onProgress(Math.min(99, Math.max(0, overall)), etaSec);
+      const overall = secondStream ? 88 + rawPct * 0.11 : rawPct * 0.88;
+      const message = rawPct >= 100 ? "finalizing download" : secondStream ? "downloading another media stream" : undefined;
+      onProgress(Math.min(99, Math.max(0, overall)), etaSec, message);
     };
 
     const processLine = (line: string) => {
+      const output = line.match(/^\[download\] Destination: (.+)$/)?.[1];
+      if (output) {
+        if (destination && output !== destination) {
+          secondStream = true;
+          lastRawPct = 0;
+          onProgress?.(88, undefined, "downloading another media stream");
+        }
+        destination = output;
+        return;
+      }
+      if (/CUTSO_POSTPROCESS:|\[Merger\]|Merging formats into/i.test(line)) {
+        postprocessing = true;
+        onProgress?.(99, undefined, "finalizing download");
+        return;
+      }
       const tpl = line.match(/CUTSO_DL:\s*([\d.]+)%?:(\d+):(\d+):(\d+):([^\s]*)/);
       if (tpl) {
         const pct = parseFloat(tpl[1]);
@@ -3452,9 +3466,6 @@ function runYtDlpWithProgress(
         const tot = Number(fragMatch[2]);
         if (tot > 0) reportRawProgress((cur / tot) * 100);
         return;
-      }
-      if (/\[Merger\]|Merging formats into/i.test(line)) {
-        onProgress?.(99, 1);
       }
     };
 
@@ -3515,8 +3526,8 @@ async function downloadMediaWithYtDlp(
   userId?: number,
   onLog?: (text: string, level?: "info" | "warn") => void,
   workerSignal?: AbortSignal,
-  onProgress?: (pct: number, etaSec?: number) => void
-): Promise<{ ok: boolean; error?: string; errorDetail?: string }> {
+  onProgress?: DownloadProgress
+): Promise<{ ok: boolean; anonymous?: boolean; error?: string; errorDetail?: string }> {
   if (workerSignal?.aborted || shuttingDown) {
     throw new ShutdownInterruptedError();
   }
@@ -3551,8 +3562,11 @@ async function downloadMediaWithYtDlp(
     label: string;
   }> = potUrl
     ? [{ useCookies: false, potUrl, label: "pot-token" }]
-    : [{ useCookies: true, label: "default" }];
+    : [{ useCookies: false, label: "default" }];
 
+  if (!potUrl && hasCookies) {
+    strategies.push({ useCookies: true, label: "cookies-fallback" });
+  }
   if (isYouTube) {
     if (potUrl) {
       strategies.push({
@@ -3596,7 +3610,15 @@ async function downloadMediaWithYtDlp(
       throw new ShutdownInterruptedError();
     }
     const strat = strategies[i];
-    const usingCookies = strat.useCookies && hasCookies;
+    const baseArgs = buildYtDlpBaseArgs(userId, {
+      useCookies: strat.useCookies,
+      extractorArgs: strat.extractorArgs,
+      potUrl: strat.potUrl,
+      ipv4: strat.ipv4,
+      impersonate: strat.impersonate,
+      verbose: Boolean(strat.potUrl),
+    });
+    const usingCookies = baseArgs.includes("--cookies");
     onLog?.(
       `yt-dlp: starting download (${strat.label}, <=1080p, max ${maxFileSize}, timeout=${timeoutSec}s, pot=${strat.potUrl ? "yes" : "no"}, cookies=${usingCookies ? "yes" : "no"}${strat.ipv4 ? ", ipv4" : ""})`
     );
@@ -3615,14 +3637,10 @@ async function downloadMediaWithYtDlp(
           "--progress",
           "--progress-template",
           "download:CUTSO_DL:%(progress._percent_str)s:%(progress.downloaded_bytes|0)s:%(progress.total_bytes|0)s:%(progress.total_bytes_estimate|0)s:%(progress.eta|0)s",
-          ...buildYtDlpBaseArgs(userId, {
-            useCookies: strat.useCookies,
-            extractorArgs: strat.extractorArgs,
-            potUrl: strat.potUrl,
-            ipv4: strat.ipv4,
-            impersonate: strat.impersonate,
-            verbose: Boolean(strat.potUrl),
-          }),
+          "--progress-template",
+          "postprocess:CUTSO_POSTPROCESS:%(progress.status)s",
+          "--ignore-config",
+          ...baseArgs,
           "-o",
           destPath,
           "--",
@@ -3635,7 +3653,7 @@ async function downloadMediaWithYtDlp(
       if (!result.failure && fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
         const sizeMb = (fs.statSync(destPath).size / 1_048_576).toFixed(1);
         onLog?.(`yt-dlp: downloaded ${sizeMb} MB (${strat.label})`);
-        return { ok: true };
+        return { ok: true, anonymous: !usingCookies };
       }
       if (strat.potUrl) {
         const potDebug = result.stderr
@@ -3662,7 +3680,7 @@ async function downloadMediaWithYtDlp(
     onLog?.(`yt-dlp (${strat.label}) failed: ${lastReason.slice(0, 800)}`, "warn");
     const nextStrategy = strategies[i + 1];
     const shouldRetry =
-      /Requested format is not available|HTTP (?:Error )?403|Forbidden|Cloudflare|impersonat|Sign in to confirm|not a bot|player response|age[- ]restricted|confirm your age|members[- ]only|login required|authentication required/i.test(lastReason);
+      /Requested format is not available|HTTP (?:Error )?403|Forbidden|Cloudflare|impersonat|Sign in to confirm|not a bot|player response|age[- ]restricted|confirm your age|members[- ]only|login required|authentication required|private video/i.test(lastReason);
     if (!nextStrategy || !shouldRetry) break;
     onLog?.(`yt-dlp: retrying with ${nextStrategy.label}...`);
   }
@@ -3673,6 +3691,54 @@ async function downloadMediaWithYtDlp(
     error: translateDownloadError(lastReason, isYouTube),
     errorDetail: lastReason.slice(0, 800),
   };
+}
+
+function videosFromSource(url: string): Video[] {
+  const youtubeId = extractYouTubeId(url);
+  return youtubeId ? db.videos.where("youtube_id", youtubeId) : db.videos.where("source_url", url);
+}
+
+export function findDownloadedVideo(url: string, userId: number): Video | undefined {
+  return videosFromSource(url)
+    .filter((video) => video.user_id === userId && video.has_real_media && video.path &&
+      fs.statSync(video.path, { throwIfNoEntry: false })?.isFile())
+    .sort((a, b) => b.created_at - a.created_at)[0];
+}
+
+function reusableSourceVideos(video: Video, meta: MediaProbe): Video[] {
+  if (!video.source_url || meta.is_live || !meta.duration_detected) return [];
+  // Analysis trim options are independent of the coverage of the source file.
+  return videosFromSource(video.source_url).filter((cached) => {
+    const anonymous = cached.shareable_source ?? cached.logs?.some((entry) =>
+      entry.step === "download" && entry.text.startsWith("Direct media file downloaded ("));
+    return cached.id !== video.id && cached.has_real_media && cached.path && anonymous &&
+      cached.duration && Math.abs(cached.duration - meta.duration) <= 1;
+  });
+}
+
+async function copyCachedSource(candidates: Video[], duration: number, dest: string): Promise<Video | undefined> {
+  for (const cached of candidates) {
+    if (!cached.path) continue;
+    try {
+      await fs.promises.copyFile(cached.path, dest, fs.constants.COPYFILE_FICLONE);
+      if (await isValidLocalMedia(dest, duration)) return cached;
+      await fs.promises.rm(dest, { force: true });
+    } catch (error) {
+      log.warn("download", "Could not copy cached source", error);
+    }
+  }
+}
+
+function cachedSourceTranscript(video: Video, candidates: Video[], duration: number): Transcript | undefined {
+  if (db.videos.get(video.id)?.options.skip_transcription) return;
+  const target = video.options.caption_language;
+  for (const source of candidates) {
+    const transcript = db.transcripts.get(source.id);
+    if (!transcript?.shareable || !transcript.segments.length) continue;
+    if (target ? !matchesCaptionLanguage(transcript.language, target) : source.options.caption_language) continue;
+    if (transcript.segments.some((segment) => segment.start < 0 || segment.end > duration + 1)) continue;
+    return transcript;
+  }
 }
 
 export function addVideoUrl(
@@ -3701,6 +3767,7 @@ export function addVideoUrl(
     id: vid,
     user_id: userId,
     source_url: url,
+    youtube_id: extractYouTubeId(url) ?? undefined,
     title,
     author: preloadedMeta?.author || "Imported from URL",
     duration: preloadedMeta?.duration || 180,
@@ -4049,6 +4116,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         job.status = "running";
         cleanupPartialVideoFiles(vDir);
         video.has_real_media = false;
+        video.shareable_source = false;
         video.path = null;
         video.resume_stage = "downloading";
         video.status = "downloading";
@@ -4056,28 +4124,11 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
           db.videos.update(video);
           setJob(job, 15, "preparing download");
         });
-        const [potProbe, hasCookies] = await Promise.all([
-          isYouTubeHost(new URL(url).hostname) ? checkPotProvider() : undefined,
-          Promise.resolve(Boolean(getUserCookiesFilePath(video.user_id))),
-        ]);
-        if (workerSignal?.aborted) throw new ShutdownInterruptedError();
-        appendLog(
-          video,
-          job,
-          "probe",
-          `Probing metadata for URL (pot=${potProbe?.available ? "active" : "off"}, cookies=${hasCookies ? "fallback" : "none"})...`,
-          "info"
-        );
-
-        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-        let meta: MediaProbe | null = null;
         const cachedProbe = verifiedProbeCache.get(`${video.user_id}:${url}`);
-        if (cachedProbe && cachedProbe.expiresAt > Date.now()) {
-          meta = cachedProbe.probe;
-        } else {
-          meta = await probeUrlMetadata(url, video.user_id);
-        }
-        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+        const meta = cachedProbe && cachedProbe.expiresAt > Date.now()
+          ? cachedProbe.probe
+          : await probeUrlMetadata(url, video.user_id);
+        if (workerSignal?.aborted) throw new ShutdownInterruptedError();
         video.title = meta.title;
         video.author = meta.author;
         if (meta.duration_detected || !video.duration) {
@@ -4093,18 +4144,11 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
           "info"
         );
 
-        const thumbnailDownloaded = await downloadThumbnail(video.thumbnail_url, thumbPath, url);
-        if (workerSignal?.aborted) throw new ShutdownInterruptedError();
-        if (thumbnailDownloaded) {
-          video.thumbnail_path = thumbPath;
-          db.videos.update(video);
-        }
-
-        setJob(job, 18, "downloading video");
+        setJob(job, 18, "checking video cache");
         const dlStart = now();
         let lastDlEmitMs = 0;
-        jobDownloadTelemetry.set(job.id, { startedAt: dlStart, frac: 0 });
-        const handleDownloadProgress = (pct: number, etaSec?: number) => {
+        let lastDownloadMessage: string | undefined;
+        const handleDownloadProgress: DownloadProgress = (pct, etaSec, message) => {
           if (workerSignal?.aborted || shuttingDown) return;
           const clampedPct = Math.min(99, Math.max(0, pct));
           const mapped = Math.round(18 + (clampedPct / 100) * 30);
@@ -4114,20 +4158,36 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
             etaSec,
           });
           const msNow = Date.now();
-          if (mapped > job.progress || msNow - lastDlEmitMs >= 900) {
+          if (message !== lastDownloadMessage || mapped > job.progress || msNow - lastDlEmitMs >= 900) {
+            lastDownloadMessage = message;
             lastDlEmitMs = msNow;
-            setJob(job, Math.max(job.progress, mapped), `downloading video (${Math.round(clampedPct)}%)`);
+            setJob(job, Math.max(job.progress, mapped), message ?? `downloading video (${Math.round(clampedPct)}%)`);
           }
         };
 
         let downloaded = false;
+        let anonymous = false;
+        const reusableSources = reusableSourceVideos(video, meta);
+        let cachedSource: Video | undefined;
         let downloadError: string | undefined;
         let downloadDetail: string | undefined;
         try {
-          downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal, handleDownloadProgress);
+          cachedSource = await copyCachedSource(reusableSources, meta.duration, directPath);
+          downloaded = Boolean(cachedSource);
+          if (workerSignal?.aborted) throw new ShutdownInterruptedError();
+          anonymous = downloaded;
           if (downloaded) {
-            const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
-            appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
+            appendLog(video, job, "download", "Reused cached source media", "info");
+          } else {
+            appendLog(video, job, "download", "No reusable video in cache; downloading from source", "info");
+            setJob(job, 18, "downloading video");
+            jobDownloadTelemetry.set(job.id, { startedAt: dlStart, frac: 0 });
+            downloaded = await tryDownloadDirectMedia(url, directPath, workerSignal, handleDownloadProgress);
+            if (downloaded) {
+              anonymous = true;
+              const sizeMb = (fs.statSync(directPath).size / 1_048_576).toFixed(1);
+              appendLog(video, job, "download", `Direct media file downloaded (${sizeMb} MB)`, "info");
+            }
           }
           if (!downloaded) {
             const dl = await downloadMediaWithYtDlp(
@@ -4141,6 +4201,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
               handleDownloadProgress
             );
             downloaded = dl.ok;
+            anonymous = dl.anonymous === true;
             downloadError = dl.error;
             downloadDetail = dl.errorDetail;
           }
@@ -4154,10 +4215,12 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
           );
         }
 
+        setJob(job, 48, "verifying video file");
         const localInfo = await probeLocalMedia(directPath);
         if (workerSignal?.aborted) throw new ShutdownInterruptedError();
         video.path = directPath;
         video.has_real_media = true;
+        video.shareable_source = anonymous && !meta.is_live;
         video.duration = localInfo.duration;
         video.resolution = localInfo.resolution;
         video.resume_stage = "transcribing";
@@ -4169,12 +4232,24 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
           `Media verified with ffprobe: ${localInfo.resolution || "unknown"} · ${Math.round(localInfo.duration)}s`,
           "info"
         );
-        const thumbnailExtracted = await extractThumbnail(directPath, thumbPath, localInfo.duration);
+        const thumbnailExtracted = await extractThumbnail(directPath, thumbPath, localInfo.duration) ||
+          (!cachedSource && await downloadThumbnail(video.thumbnail_url, thumbPath, url));
         if (workerSignal?.aborted) throw new ShutdownInterruptedError();
         if (thumbnailExtracted) {
           video.thumbnail_path = thumbPath;
         }
-        db.videos.update(video);
+        const transcriptSources = video.youtube_id && Math.abs(localInfo.duration - meta.duration) <= 1
+          ? reusableSources
+          : cachedSource ? [cachedSource] : [];
+        const transcript = cachedSourceTranscript(video, transcriptSources, localInfo.duration);
+        transaction(() => {
+          if (transcript) {
+            db.transcripts.set(videoId, transcript);
+            video.resume_stage = "selecting";
+            appendLog(video, job, "transcribe", "Reused cached transcript", "info");
+          }
+          db.videos.update(video);
+        });
         mediaReady = true;
       } finally {
         releaseDownload();
@@ -4408,7 +4483,7 @@ async function processTranscribeJob(
       appendLog(video, job, "done", "Re-transcription skipped by user", "info");
       return;
     }
-    const source = captions ?? w?.transcript;
+    const source = captions ?? (w?.transcript && { ...w.transcript, shareable: true });
     if (!source) throw new Error(w?.error || "transcription failed");
     const { transcript, warning } = await localizeCaptions(video, source);
     if (workerSignal?.aborted) throw new ShutdownInterruptedError();
