@@ -66,17 +66,32 @@ test("UI catalogs have identical semantic keys and named parameters", () => {
   }
 });
 
+import { readdirSync } from "node:fs";
+
+function readPublicModules(dir = new URL("../public/", import.meta.url)): string {
+  const chunks: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const entryUrl = new URL(entry.name + (entry.isDirectory() ? "/" : ""), dir);
+    if (entry.isDirectory()) {
+      chunks.push(readPublicModules(entryUrl));
+    } else if (entry.name.endsWith(".js") && entry.name !== "i18n-catalog.js") {
+      chunks.push(readFileSync(entryUrl, "utf8"));
+    }
+  }
+  return chunks.join("\n");
+}
+
 test("every referenced UI key exists in each catalog", () => {
-  const app = readPublic("app.js");
+  const frontendJs = readPublicModules();
   const html = readPublic("index.html");
   const references = [
-    ...Array.from((app + runtime).matchAll(/\b(?:I18N\.(?:t|ui)|t|ui)\(\s*["']([^"']+)["']/g), match => match[1]),
+    ...Array.from((frontendJs + runtime).matchAll(/\b(?:I18N\.(?:t|ui)|t|ui)\(\s*["']([^"']+)["']/g), match => match[1]),
     ...Array.from(html.matchAll(/\bdata-i18n-content="([^"]+)"/g), match => match[1]),
     ...Array.from(runtime.matchAll(/^    "(?:[^"\\]|\\.)+": "([^"]+)"[,]?$/gm), match => match[1]),
     ...Array.from(runtime.matchAll(/^    \[\/.+, "([^"]+)", match =>/gm), match => match[1]),
   ];
   assert.ok(references.length > 300);
-  assert.doesNotMatch(app, /\bI18N\.tr\(/);
+  assert.doesNotMatch(frontendJs, /\bI18N\.tr\(/);
   for (const key of references) {
     assert.match(key, keyPattern);
     for (const lang of languages) assert.ok(Object.hasOwn(catalogs[lang], key), `${lang}.${key}`);

@@ -430,10 +430,13 @@
 
   // ---- Language Dropdown Menu ----
   var GLOBE_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/>' +
     '<path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>' +
     "</svg>";
+  var CHEVRON_SVG =
+    '<svg class="lang-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polyline points="6 9 12 15 18 9"/></svg>';
 
   function closeAllMenus(except) {
     document.querySelectorAll(".lang-menu").forEach(function (menu) {
@@ -458,7 +461,7 @@
     btn.setAttribute("aria-expanded", "false");
     btn.setAttribute("aria-label", t("language_menu"));
     btn.title = meta.name;
-    btn.innerHTML = GLOBE_SVG + '<span class="lang-btn-code">' + meta.short + '</span><span class="lang-chev" aria-hidden="true">▾</span>';
+    btn.innerHTML = GLOBE_SVG + '<span class="lang-btn-code">' + meta.short + '</span>' + CHEVRON_SVG;
 
     var pop = document.createElement("div");
     pop.className = "lang-pop";
