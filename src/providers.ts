@@ -58,7 +58,7 @@ const youtubeFields: ProviderField[] = [
     key: "refresh_token",
     label: "Refresh token",
     secret: true,
-    help: "OAuth com escopo youtube.upload",
+    help: "OAuth with the youtube.upload scope",
   },
 ];
 
@@ -69,7 +69,7 @@ const YouTubeProvider: Provider = {
   networks: ["youtube"],
   fields: youtubeFields,
   notes:
-    "Crie um app no Google Cloud (YouTube Data API v3). Apps não verificados publicam como privado.",
+    "Create an app in Google Cloud (YouTube Data API v3). Unverified apps publish privately.",
   validateCredentials: (creds) => defaultValidate(youtubeFields, creds),
   async publish(videoPath, title, description, creds) {
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -136,12 +136,12 @@ const YouTubeProvider: Provider = {
 };
 
 const facebookFields: ProviderField[] = [
-  { key: "page_id", label: "ID da Página", secret: false, help: "" },
+  { key: "page_id", label: "Page ID", secret: false, help: "" },
   {
     key: "page_token",
-    label: "Token de acesso da Página",
+    label: "Page access token",
     secret: true,
-    help: "permissões pages_manage_posts, pages_read_engagement",
+    help: "pages_manage_posts and pages_read_engagement permissions",
   },
 ];
 
@@ -152,7 +152,7 @@ const FacebookProvider: Provider = {
   networks: ["facebook"],
   fields: facebookFields,
   notes:
-    "Publica Reels na Página. Exige app da Meta com as permissões aprovadas (ou conta de teste).",
+    "Publishes Reels to the Page. Requires a Meta app with approved permissions (or a test account).",
   validateCredentials: (creds) => defaultValidate(facebookFields, creds),
   async publish(videoPath, title, description, creds) {
     const pid = creds.page_id;
@@ -209,15 +209,15 @@ const FacebookProvider: Provider = {
 const instagramFields: ProviderField[] = [
   {
     key: "ig_user_id",
-    label: "ID da conta Instagram (Business/Creator)",
+    label: "Instagram account ID (Business/Creator)",
     secret: false,
     help: "",
   },
   {
     key: "access_token",
-    label: "Token de acesso",
+    label: "Access token",
     secret: true,
-    help: "permissões instagram_content_publish",
+    help: "instagram_content_publish permission",
   },
 ];
 
@@ -228,7 +228,7 @@ const InstagramProvider: Provider = {
   networks: ["instagram"],
   fields: instagramFields,
   notes:
-    "O Instagram baixa o vídeo de uma URL pública, então o Cutso precisa estar acessível por HTTPS.",
+    "Instagram downloads the video from a public URL, so Cutso must be accessible over HTTPS.",
   validateCredentials: (creds) => defaultValidate(instagramFields, creds),
   async publish(_videoPath, title, description, creds, _network, publicUrl) {
     if (!publicUrl || !publicUrl.startsWith("https://")) {
@@ -315,7 +315,7 @@ const TikTokProvider: Provider = {
   networks: ["tiktok"],
   fields: tiktokFields,
   notes:
-    "Enquanto o app não passa na auditoria do TikTok, os posts saem como privados (SELF_ONLY). Para publicar em público antes disso, use um provedor externo.",
+    "Until the app passes the TikTok audit, posts are private (SELF_ONLY). To publish publicly before then, use an external provider.",
   validateCredentials: (creds) => defaultValidate(tiktokFields, creds),
   async publish(videoPath, title, description, creds) {
     const tokenRes = await fetch(`${TIKTOK_API}/oauth/token/`, {
@@ -415,11 +415,11 @@ const TikTokProvider: Provider = {
 const postizFields: ProviderField[] = [
   {
     key: "base_url",
-    label: "URL da API",
+    label: "API URL",
     secret: false,
     help: "ex.: https://app.guritso.qzz.io/api/public/v1",
   },
-  { key: "api_key", label: "Chave de API", secret: true, help: "" },
+  { key: "api_key", label: "API key", secret: true, help: "" },
 ];
 
 export async function syncPostizIntegrations(
@@ -592,7 +592,7 @@ const PostizProvider: Provider = {
     "threads",
   ],
   fields: postizFields,
-  notes: "Conecte o Postso uma única vez com URL + chave de API para sincronizar todas as suas redes de lá.",
+  notes: "Connect Postso once with its URL and API key to sync all your networks.",
   validateCredentials(creds) {
     defaultValidate(postizFields, creds);
     assertSafeExternalUrl(String(creds.base_url || ""));
@@ -670,7 +670,7 @@ const PostizProvider: Provider = {
         parsedId = String(first.postId || first.id);
       }
     } catch {
-      // mantém fallback textual
+      // keep the text fallback
     }
     return {
       id: parsedId,
@@ -681,10 +681,10 @@ const PostizProvider: Provider = {
 };
 
 const webhookFields: ProviderField[] = [
-  { key: "url", label: "URL do webhook", secret: false, help: "" },
+  { key: "url", label: "Webhook URL", secret: false, help: "" },
   {
     key: "secret",
-    label: "Segredo (opcional, vai no cabeçalho X-Cutso-Secret)",
+    label: "Secret (optional, sent in the X-Cutso-Secret header)",
     secret: true,
     help: "",
   },
@@ -697,7 +697,7 @@ const WebhookProvider: Provider = {
   networks: ["qualquer"],
   fields: webhookFields,
   notes:
-    "Faz POST multipart com o campo 'video' e os campos de texto title, description e network.",
+    "Sends a multipart POST with the 'video' field and text fields title, description and network.",
   validateCredentials(creds) {
     const url = String(creds.url ?? "");
     if (!url.startsWith("http://") && !url.startsWith("https://")) {

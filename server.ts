@@ -988,7 +988,7 @@ app.get(/^\/public\/render\/([^/]+)\.mp4$/, (req, res) => {
   res.type("video/mp4").sendFile(path.resolve(r.path));
 });
 
-// ---------- configurações (cookies YouTube + MCP) ----------
+// ---------- settings (YouTube cookies + MCP) ----------
 
 app.get("/api/settings/cookies", currentUser, async (req: AuthedRequest, res) => {
   noStore(res);

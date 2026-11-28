@@ -149,11 +149,11 @@ export function getUserAiPublicInfo(userId?: number, includeServerDetails = fals
       configured: true,
       source: "server" as const,
       provider: "gemini" as AiProviderId,
-      provider_name: "IA padrão do servidor",
+      provider_name: "Server default AI",
       model: "",
       base_url: "",
       api_key_hint: "",
-      engine_label: "IA padrão do servidor",
+      engine_label: "Server default AI",
       updated_at: null as number | null,
       providers: AI_PROVIDERS,
     };

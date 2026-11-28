@@ -42,10 +42,10 @@ def face_detector(cv2, min_height, first_frame):
             pass
 
     if not hasattr(cv2, "CascadeClassifier"):
-        raise RuntimeError("Haar cascade indisponível nesta versão do OpenCV (use OpenCV 4.x)")
+        raise RuntimeError("Haar cascade is unavailable in this OpenCV version (use OpenCV 4.x)")
     frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     if frontal.empty():
-        raise RuntimeError("YuNet e Haar cascade indisponíveis")
+        raise RuntimeError("YuNet and Haar cascade are unavailable")
     profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
 
     def usable_faces(cascade, frame, scale_step):
@@ -102,10 +102,10 @@ def analyze(video, start, duration, min_height, fps):
             frames = ffmpeg.stdout
             while header := frames.readline():
                 if header != b"P5\n":
-                    raise RuntimeError("formato de amostra inválido")
+                    raise RuntimeError("invalid sample format")
                 width, height = map(int, frames.readline().split())
                 if frames.readline() != b"255\n":
-                    raise RuntimeError("formato de amostra inválido")
+                    raise RuntimeError("invalid sample format")
                 pixels = frames.read(width * height)
                 if len(pixels) != width * height:
                     raise RuntimeError("amostra incompleta")
@@ -123,7 +123,7 @@ def analyze(video, start, duration, min_height, fps):
                         center = min(1.0, max(0.0, (left + right) / (2 * width)))
                 centers.append(center)
             if ffmpeg.wait() or not centers:
-                raise RuntimeError("ffmpeg não conseguiu extrair amostras do corte")
+                raise RuntimeError("ffmpeg could not extract samples from the clip")
         finally:
             if ffmpeg.poll() is None:
                 ffmpeg.kill()
@@ -140,6 +140,6 @@ if __name__ == "__main__":
     try:
         print(json.dumps(analyze(*sys.argv[1:])))
     except ImportError:
-        sys.exit("opencv-python-headless não instalado ou não carregou")
+        sys.exit("opencv-python-headless is not installed or could not be loaded")
     except Exception as error:
         sys.exit(str(error))

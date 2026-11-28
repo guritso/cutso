@@ -28,7 +28,7 @@ const SCRIPT_PATH = path.resolve(
 let availableCache: boolean | null = null;
 let lastCheckAt = 0;
 
-/** True quando python3 + faster-whisper estão instalados. Só cacheia o resultado positivo. */
+/** True when python3 and faster-whisper are installed. Only caches positive results. */
 export async function hasWhisper(): Promise<boolean> {
   if (availableCache) return true;
   if (Date.now() - lastCheckAt < 30_000 && availableCache === false) return false;
@@ -52,7 +52,7 @@ export function whisperInfo(): { model: string; language: string } {
   return { model: WHISPER_MODEL, language: WHISPER_LANGUAGE };
 }
 
-// Semaphore com concorrência configurável em runtime pelo painel admin.
+// Semaphore with concurrency configurable at runtime from the admin panel.
 const ENV_TRANSCRIBE_CONCURRENCY = Math.max(
   1,
   Math.min(16, Math.round(Number(process.env.CUTSO_TRANSCRIBE_CONCURRENCY || 1) || 1))
@@ -233,7 +233,7 @@ interface RawResult {
   segments?: RawSegment[];
 }
 
-/** Converte o JSON do script Python em Transcript, descartando entradas inválidas. */
+/** Converts the Python script JSON to a Transcript, discarding invalid entries. */
 export function parseWhisperOutput(stdout: string, fallbackDuration: number): Transcript {
   let raw: RawResult;
   try {
@@ -359,8 +359,8 @@ function runPython(
 }
 
 /**
- * Transcreve o áudio do arquivo com faster-whisper.
- * Lança erro (nunca devolve texto inventado) se algo falhar.
+ * Transcribes the file audio with faster-whisper.
+ * Throws an error if anything fails; never returns invented text.
  */
 export async function transcribeWithWhisper(
   mediaPath: string,

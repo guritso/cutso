@@ -1,6 +1,6 @@
 {
   "name": "Cutso",
-  "description": "Transforma vídeos longos em cortes verticais (9:16) com legendas e publica ou agenda em redes sociais.",
+  "description": "Transform long videos into vertical clips (9:16) with captions and publish or schedule them on social media.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

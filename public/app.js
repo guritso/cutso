@@ -533,7 +533,7 @@ function viewLogin() {
   if (reg) $("#reg").onclick = () => send("/auth/register");
 }
 
-// ---------- home: Cortar vídeo ----------
+// ---------- home: Cut video ----------
 function readLocalVideoMeta(file) {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
@@ -893,7 +893,7 @@ async function viewHome() {
   await load();
 }
 
-// ---------- configure: Gerar clipes / Salvar rascunho MCP ----------
+// ---------- configure: Generate clips / Save MCP draft ----------
 function captionPositionSelect(attrs, value, enabled) {
   const labels = { auto: I18N.ui("caption_position_auto"), bottom: I18N.ui("caption_position_bottom"), center: I18N.ui("caption_position_center") };
   return `<select class="field" aria-label="${I18N.ui("caption_position")}" ${attrs} ${enabled ? "" : "disabled"}>
@@ -1527,7 +1527,7 @@ function viewConfigure() {
   render();
 }
 
-// ---------- vídeo, transcrição e cortes ----------
+// ---------- video, transcription and clips ----------
 function fmtLogTime(ts) {
   if (!ts) return "--:--:--";
   const d = new Date(ts * 1000);
@@ -4417,7 +4417,7 @@ async function viewPosts() {
   }
 }
 
-// ---------- configurações (compacta: Cookies + IA + MCP + Motores) ----------
+// ---------- settings (compact: Cookies + AI + MCP + Engines) ----------
 let COOKIE_EDITOR_OPEN = false;
 let ADMIN_COOKIE_EDITOR_OPEN = false;
 
@@ -5168,7 +5168,7 @@ async function viewSettings(freshToken = null) {
   }
 }
 
-// ---------- administração (somente admin) ----------
+// ---------- administration (admin only) ----------
 let adminViewRequest = 0;
 let renderedAdminView = 0;
 
