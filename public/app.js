@@ -533,7 +533,7 @@ function viewLogin() {
   if (reg) $("#reg").onclick = () => send("/auth/register");
 }
 
-// ---------- home: Cortar vídeo ----------
+// ---------- home: Cut video ----------
 function readLocalVideoMeta(file) {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
@@ -686,6 +686,11 @@ async function viewHome() {
     try {
       const meta = await api("/videos/probe", { method: "POST", body: { url: u } });
       lastFailedUrl = "";
+      if (meta.reused) {
+        PENDING_DRAFT = null;
+        location.hash = "#/v/" + meta.video_id;
+        return;
+      }
       PENDING_DRAFT = {
         kind: "url",
         url: u,
@@ -888,7 +893,7 @@ async function viewHome() {
   await load();
 }
 
-// ---------- configure: Gerar clipes / Salvar rascunho MCP ----------
+// ---------- configure: Generate clips / Save MCP draft ----------
 function captionPositionSelect(attrs, value, enabled) {
   const labels = { auto: I18N.ui("caption_position_auto"), bottom: I18N.ui("caption_position_bottom"), center: I18N.ui("caption_position_center") };
   return `<select class="field" aria-label="${I18N.ui("caption_position")}" ${attrs} ${enabled ? "" : "disabled"}>
@@ -1500,7 +1505,7 @@ function viewConfigure() {
           });
         }
         PENDING_DRAFT = null;
-        if (saveAsDraft) {
+        if (saveAsDraft && !res.reused) {
           toast(I18N.ui("draft_saved_for_mcp"));
           location.hash = "#/";
         } else {
@@ -1522,7 +1527,7 @@ function viewConfigure() {
   render();
 }
 
-// ---------- vídeo, transcrição e cortes ----------
+// ---------- video, transcription and clips ----------
 function fmtLogTime(ts) {
   if (!ts) return "--:--:--";
   const d = new Date(ts * 1000);
@@ -1724,6 +1729,7 @@ async function viewVideo(id) {
         ${!isProcessing && v.status !== "failed" ? renderPipelineSteps(v, tr, engineLabel, true) : ""}
       </div>
       <div class="row result-actions">
+        ${/^https?:\/\//i.test(v.source_url || "") ? `<a class="btn ghost sm" href="${esc(v.source_url)}" target="_blank" rel="noopener noreferrer">${I18N.ui("open_original_video")}</a>` : ""}
         <button class="btn ghost sm" type="button" id="openTranscript">${I18N.ui("result_transcript_count", { count: tr.segments?.length || 0 })}</button>
         <button class="btn ghost sm" type="button" id="toggleLogs">${I18N.ui("result_logs_count", { count: logs.length })}</button>
         <select class="field" id="reMaxClips" aria-label="${I18N.ui("maximum_number_of_clips")}">
@@ -4411,7 +4417,7 @@ async function viewPosts() {
   }
 }
 
-// ---------- configurações (compacta: Cookies + IA + MCP + Motores) ----------
+// ---------- settings (compact: Cookies + AI + MCP + Engines) ----------
 let COOKIE_EDITOR_OPEN = false;
 let ADMIN_COOKIE_EDITOR_OPEN = false;
 
@@ -5162,7 +5168,7 @@ async function viewSettings(freshToken = null) {
   }
 }
 
-// ---------- administração (somente admin) ----------
+// ---------- administration (admin only) ----------
 let adminViewRequest = 0;
 let renderedAdminView = 0;
 

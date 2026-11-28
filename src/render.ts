@@ -69,7 +69,7 @@ function estimateTextWidth(text: string, fontSize: number): number {
   for (const ch of text) {
     units += estimateCharWidthRatio(ch);
   }
-  // Pequena folga de kerning/bold para evitar qualquer toque nas laterais
+  // Small kerning/bold margin to avoid touching the edges
   return units * fontSize * 1.04;
 }
 
@@ -151,7 +151,7 @@ function fitTitleLayout(
     );
     const rawFit = maxUnits > 0 ? Math.floor(maxWidth / maxUnits) : MAX_TITLE_FONT;
     const fontSize = Math.max(MIN_TITLE_FONT, Math.min(MAX_TITLE_FONT, rawFit));
-    // Prefere menos linhas (1 linha cheia em títulos curtos; 2-3 linhas em títulos médios/longos)
+    // Prefer fewer lines (one full line for short titles; 2–3 for medium or long titles)
     const linePenalty = numLines === 1 ? 0 : numLines === 2 ? 18 : 24;
     const overflowPenalty = rawFit < MIN_TITLE_FONT ? (MIN_TITLE_FONT - rawFit) * 4 : 0;
     const score = fontSize - linePenalty - overflowPenalty;
@@ -167,8 +167,8 @@ function fitTitleLayout(
 }
 
 /**
- * Escolhe um único ponto de quebra em 2 linhas equilibradas para todo o bloco,
- * evitando que a frase salte entre 1 e 2 linhas durante a animação palavra a palavra.
+ * Choose one break point for two balanced lines throughout the block,
+ * preventing the text from switching between one and two lines during word-by-word animation.
  */
 function pickTwoLineSplit(words: string[], maxLineChars: number): number | null {
   if (words.length < 2) return null;
@@ -262,7 +262,7 @@ export function buildAss(
 
     rawWords.sort((a, b) => a.start - b.start);
 
-    // Limites conservadores por linha para caber folgado dentro de 920px (1080 - 80*2)
+    // Conservative per-line limits to fit comfortably within 920px (1080 - 80*2)
     const maxLineChars =
       size >= 88 ? 13 : size >= 74 ? 15 : size <= 54 ? 24 : 19;
     const maxWords =
@@ -314,7 +314,7 @@ export function buildAss(
 
       for (let k = 0; k < ch.length; k++) {
         const w = ch[k];
-        // Sem \fscx/\fscy nem \r para não alterar a largura das palavras nem re-quebrar linhas
+        // Avoid \fscx/\fscy and \r so word widths and line breaks remain unchanged
         const styledWords = displayWords.map((txt, m) =>
           m === k ? `{\\c${highlight}}${txt}{\\c&H00FFFFFF&}` : txt
         );
@@ -334,7 +334,7 @@ export function buildAss(
       }
     }
 
-    // Garante linha do tempo estritamente crescente e sem sobreposição em centésimos de segundo
+    // Ensure a strictly increasing, non-overlapping timeline in hundredths of a second
     for (let i = 0; i < events.length; i++) {
       const desired = Math.max(0, Math.round(events[i].rawStart * 100));
       events[i].startCs = i === 0 ? desired : Math.max(events[i - 1].startCs + 2, desired);
@@ -377,7 +377,7 @@ export function buildAss(
       const durMode = options.titleDuration ?? "always";
       const bgMode = options.titleBackground ?? "none";
 
-      // Altura real das linhas no libass (DejaVu Sans Bold ~1.05x FontSize por linha)
+      // Actual line height in libass (DejaVu Sans Bold ~1.05x FontSize per line)
       const lineH = Math.round(titleFontSize * 1.06);
       const textH = titleLines.length * lineH;
       const padY = Math.round(titleFontSize * 0.42);
@@ -391,7 +391,7 @@ export function buildAss(
             ? Math.min(maxCenterBottom, 1600)
             : Math.max(minCenterTop, 220);
 
-      // \an5 centraliza o bloco no meio do em-box; letras sem descendentes ficam levemente acima do centro óptico
+      // \an5 centers the block in the em box; letters without descenders sit slightly above the optical center
       const lastLine = titleLines[titleLines.length - 1] ?? "";
       const hasDescenders = !upper && /[gjpqyç]/.test(lastLine);
       const opticalY = centerY + (hasDescenders ? 0 : Math.round(titleFontSize * 0.07));
@@ -401,7 +401,7 @@ export function buildAss(
 
       let textOverrideTag = "";
       if (bgMode !== "none") {
-        // Faixa horizontal de ponta a ponta (x = 0..1080) simétrica em relação ao centerY
+        // Full-width horizontal band (x = 0..1080), symmetric around centerY
         const y1 = Math.max(0, Math.round(centerY - barH / 2));
         const y2 = Math.min(H, Math.round(centerY + barH / 2));
         const bgTag =
@@ -431,7 +431,7 @@ export function buildAss(
     );
   }
 
-  // WrapStyle: 2 desativa quebra automática surpresa no libass — usa apenas nossos \N determinísticos
+  // WrapStyle: 2 disables automatic line breaks in libass; only use our deterministic \N breaks
   const header = `[Script Info]
 ScriptType: v4.00+
 PlayResX: ${W}
@@ -564,7 +564,7 @@ export async function renderClip(params: {
   const cx = Math.min(Math.max(params.cropX ?? 0.5, 0.0), 1.0);
   const mode = params.mode ?? "fill";
 
-  // Nunca gera "render de mentira": sem o vídeo original, falha com erro claro.
+  // Never generate a fake render: fail with a clear error if the original video is missing.
   if (!params.videoPath || !fs.existsSync(params.videoPath)) {
     throw new Error("original video is not available on the server; import the video again");
   }

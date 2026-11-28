@@ -9,18 +9,18 @@ export const VIDEOS_DIR = path.join(DATA_DIR, "videos");
 export const RENDERS_DIR = path.join(DATA_DIR, "renders");
 export const UPLOADS_DIR = path.join(DATA_DIR, "uploads");
 
-// Transcrição local com faster-whisper (CPU). Nenhuma API externa é usada.
+// Local transcription with faster-whisper (CPU). No external API is used.
 export const WHISPER_MODEL = process.env.CUTSO_WHISPER_MODEL || "small";
 export const WHISPER_THREADS = Number(
   process.env.CUTSO_WHISPER_THREADS || os.cpus().length || 2
 );
-// "auto" detecta o idioma do áudio; ou force um código como "pt", "en", "es".
+// "auto" detects the audio language; alternatively, specify a code such as "pt", "en", or "es".
 export const WHISPER_LANGUAGE = process.env.CUTSO_WHISPER_LANGUAGE || "auto";
 export const WHISPER_BEAM = Math.max(1, Number(process.env.CUTSO_WHISPER_BEAM || 5));
-// Pasta dos modelos (no Docker já vem baixado dentro da imagem).
+// Model directory (the Docker image already contains the downloaded model).
 export const WHISPER_DIR =
   process.env.CUTSO_WHISPER_DIR || path.join(DATA_DIR, "models");
-// Tempo máximo (s) por transcrição; 0 = automático (proporcional à duração).
+// Maximum time (s) per transcription; 0 = automatic (proportional to duration).
 export const WHISPER_TIMEOUT = Number(process.env.CUTSO_WHISPER_TIMEOUT || 0);
 export const PYTHON_BIN = process.env.CUTSO_PYTHON || "python3";
 export const COOKIES_FILE = process.env.CUTSO_COOKIES || "";

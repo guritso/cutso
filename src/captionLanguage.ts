@@ -18,7 +18,7 @@ export function translatedTranscript(source: Transcript, language: string, texts
       texts.some(text => typeof text !== "string" || !text.trim())) {
     throw new Error("Expected one nonempty translated string per source segment");
   }
-  return { ...source, language, segments: source.segments.map((segment, index) => ({
+  return { ...source, shareable: undefined, language, segments: source.segments.map((segment, index) => ({
     ...segment, text: texts[index].trim(), words: [],
   })) };
 }

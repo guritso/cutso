@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 
-test("URL download jobs preserve the cause of yt-dlp failures", async (t) => {
+test("URL jobs reuse eligible media and preserve download failure details", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-download-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const bin = path.join(directory, "bin");
@@ -28,6 +28,17 @@ if (args.includes("--version")) {
   console.log("test-version");
 } else if (args.includes("--dump-single-json")) {
   console.log(JSON.stringify({ title: "Test VOD", duration: 8940, formats: [{}] }));
+} else if (args.includes("--skip-download") && url.includes("cachetest01")) {
+  const track = args[args.indexOf("-o") + 1].replace("%(ext)s", "en.srt");
+  fs.writeFileSync(track, ["1", "00:00:01,000 --> 00:00:03,000", "Cached sample", ""].join(String.fromCharCode(10)));
+} else if (url.includes("cachetest01")) {
+  console.log("[download] Destination: source.f137.mp4");
+  console.log("CUTSO_DL:100%:4096:4096:4096:0");
+  console.log("[download] Destination: source.f140.m4a");
+  setTimeout(() => {
+    console.log("CUTSO_POSTPROCESS:started");
+    fs.writeFileSync(args[args.indexOf("-o") + 1], Buffer.alloc(4096, 42));
+  }, 200);
 } else if (url.includes("twitch.tv")) {
   fs.writeFileSync(args[args.indexOf("-o") + 1] + ".part", "partial");
   console.error('[debug] Invoking hlsnative downloader');
@@ -42,7 +53,7 @@ if (args.includes("--version")) {
 }
 `, { mode: 0o755 });
 
-  const { addVideoUrl, cancelQueueItem, getAdminQueue } = await import("../src/services.js");
+  const { addVideoUrl, cancelQueueItem, findDownloadedVideo, getAdminQueue } = await import("../src/services.js");
   const { register } = await import("../src/auth.js");
   const { db, loadStore } = await import("../src/store.js");
   const { VIDEOS_DIR } = await import("../src/config.js");
@@ -87,4 +98,66 @@ if (args.includes("--version")) {
   assert.equal(twitch.job.error_detail, "yt-dlp timed out after 1s");
   assert.ok(twitch.job.logs?.some((entry) => /timeout=1s, pot=no/.test(entry.text)));
   assert.equal(fs.existsSync(path.join(VIDEOS_DIR, twitch.videoId, "source.mp4.part")), false);
+  fs.writeFileSync(path.join(bin, "ffprobe"), `#!${process.execPath}
+console.log(JSON.stringify({ format: { duration: "8940" }, streams: [{ codec_type: "video", height: 720 }] }));
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "ffmpeg"), `#!${process.execPath}
+`, { mode: 0o755 });
+
+  const otherUser = register("other-download@example.test", "test-password");
+  const url = "https://www.youtube.com/watch?v=cachetest01";
+  const alias = "https://youtu.be/cachetest01?si=tracking";
+  const progressMessages = new Set<string>();
+  async function saveDraft(owner: number, link: string, options: Parameters<typeof addVideoUrl>[2] = {}) {
+    const { video_id, job_id } = addVideoUrl(link, owner, { ...options, save_as_draft: true });
+    for (let i = 0; i < 250; i++) {
+      const video = db.videos.get(video_id);
+      const message = db.jobs.get(job_id)?.message;
+      if (message) progressMessages.add(message);
+      if (video?.status === "draft" && video.path) return { ...video, path: video.path };
+      if (video?.status === "failed") assert.fail(video.error ?? "Download failed");
+      await delay(25);
+    }
+    assert.fail("Video draft did not finish");
+  }
+
+  const source = await saveDraft(userId, url, { trim_end: 120, skip_transcription: true });
+  for (const equivalent of [
+    alias,
+    "https://m.youtube.com/watch?v=cachetest01&feature=youtu.be",
+    "https://www.youtube.com/shorts/cachetest01",
+    "https://www.youtube.com/live/cachetest01",
+    "https://www.youtube-nocookie.com/embed/cachetest01",
+  ]) {
+    assert.equal(findDownloadedVideo(equivalent, userId)?.id, source.id);
+  }
+  assert.equal(findDownloadedVideo("https://notyoutube.com/watch?v=cachetest01", userId), undefined);
+  assert.equal(findDownloadedVideo(url, otherUser), undefined);
+
+  const partialVideo = db.videos.get(source.id)!;
+  partialVideo.duration = 120;
+  db.videos.update(partialVideo);
+  const fresh = await saveDraft(otherUser, url);
+  assert.ok(fresh.logs?.some((entry) => entry.text.startsWith("yt-dlp: downloaded")));
+  assert.equal(fresh.duration, 8940);
+  assert.ok(progressMessages.has("downloading another media stream"));
+  assert.ok(!progressMessages.has("downloading video (88%)"));
+
+  // The first cached media file has no transcript. The second one does.
+  partialVideo.duration = 8940;
+  db.videos.update(partialVideo);
+
+  const thirdUser = register("third-download@example.test", "test-password");
+  const reused = await saveDraft(thirdUser, alias);
+  assert.ok(reused.logs?.some((entry) => entry.text === "Reused cached source media"));
+  assert.equal(reused.user_id, thirdUser);
+  assert.notEqual(reused.path, fresh.path);
+  assert.deepEqual(fs.readFileSync(reused.path), fs.readFileSync(fresh.path));
+  assert.ok(reused.logs?.some((entry) => entry.text === "Reused cached transcript"));
+  assert.equal(db.transcripts.get(reused.id)?.segments[0]?.text, "Cached sample");
+  assert.deepEqual(db.transcripts.get(reused.id), db.transcripts.get(fresh.id));
+
+  const skipped = await saveDraft(thirdUser, alias, { skip_transcription: true });
+  assert.ok(skipped.logs?.some((entry) => entry.text === "Reused cached source media"));
+  assert.deepEqual(db.transcripts.get(skipped.id)?.segments, []);
 });

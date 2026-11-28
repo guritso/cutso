@@ -340,13 +340,15 @@ export function getUserCookiesFilePath(userId?: number): string | null {
   return null;
 }
 
+export const youtubeConsentCookies = "SOCS=CAI; CONSENT=YES+cb";
+
 export function getYouTubeCookieHeader(userId?: number): string {
+  const fileToRead = getUserCookiesFilePath(userId);
+  if (!fileToRead) return youtubeConsentCookies;
   const pairs = new Map<string, string>([
     ["SOCS", "CAI"],
     ["CONSENT", "YES+cb"],
   ]);
-
-  const fileToRead = getUserCookiesFilePath(userId) || "";
 
   if (fileToRead) {
     try {

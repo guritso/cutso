@@ -1,4 +1,4 @@
-// Logger mínimo: tudo vai para o stdout/stderr do container (visível no Dokploy/docker logs).
+// Minimal logger: everything goes to the container stdout/stderr (visible in Dokploy/docker logs).
 function stamp(): string {
   return new Date().toISOString();
 }
@@ -20,7 +20,7 @@ export const log = {
   },
 };
 
-/** Última linha útil de um texto de erro (stderr de yt-dlp/ffmpeg/python). */
+/** Last useful line of an error message (stderr from yt-dlp/ffmpeg/python). */
 export function lastLine(text: string, max = 300): string {
   const lines = String(text || "")
     .split(/\r?\n/)

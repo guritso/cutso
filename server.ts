@@ -446,6 +446,11 @@ app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   try {
     services.assertSafeExternalUrl(url);
+    const existing = services.findDownloadedVideo(url, req.uid!);
+    if (existing) {
+      res.json({ video_id: existing.id, reused: true });
+      return;
+    }
     const meta = await services.probeUrlMetadata(url, req.uid);
     res.json(meta);
   } catch (err) {
@@ -460,7 +465,13 @@ app.post("/api/videos", currentUser, async (req: AuthedRequest, res) => {
   const rawMeta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
   try {
     services.assertSafeExternalUrl(url);
-    const verifiedMeta = await services.ensureSupportedVideoUrl(url, req.uid!, rawMeta);
+    let existing = services.findDownloadedVideo(url, req.uid!);
+    const verifiedMeta = existing ? undefined : await services.ensureSupportedVideoUrl(url, req.uid!, rawMeta);
+    existing ??= services.findDownloadedVideo(url, req.uid!);
+    if (existing) {
+      res.json({ video_id: existing.id, job_id: services.findLatestVideoJob(existing.id)?.id ?? null, reused: true });
+      return;
+    }
     res.json(services.addVideoUrl(url, req.uid!, options, verifiedMeta));
   } catch (err) {
     const status = err instanceof services.MaintenanceModeError ? 503 : 400;
@@ -977,7 +988,7 @@ app.get(/^\/public\/render\/([^/]+)\.mp4$/, (req, res) => {
   res.type("video/mp4").sendFile(path.resolve(r.path));
 });
 
-// ---------- configurações (cookies YouTube + MCP) ----------
+// ---------- settings (YouTube cookies + MCP) ----------
 
 app.get("/api/settings/cookies", currentUser, async (req: AuthedRequest, res) => {
   noStore(res);
@@ -1310,6 +1321,10 @@ app.post("/api/oauth/deny", currentUser, (req: AuthedRequest, res) => {
 
 mountOAuthRoutes(app);
 mountMcpRoutes(app);
+
+app.get("/v/:videoId", (req, res) => {
+  res.redirect("/#/v/" + encodeURIComponent(req.params.videoId));
+});
 
 // Static frontend
 app.use(express.static(path.join(process.cwd(), "public")));

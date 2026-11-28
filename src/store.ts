@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { extractYouTubeId } from "./net.js";
 import { DATA_DIR, ensureDirs } from "./config.js";
 import { openDatabase, sql, Table, transaction } from "./database.js";
 import type { User, Video, Clip, Render, Account, Post, Job, Transcript, McpToken, McpSession, UserCookieMeta, UserAiConfig, SessionRecord, OAuthClient, OAuthRefreshToken, SiteSettings } from "./models.js";
@@ -20,6 +21,7 @@ const tables = {
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
      source_url TEXT,
+     youtube_id TEXT,
      title TEXT,
      author TEXT,
      duration REAL,
@@ -28,6 +30,7 @@ const tables = {
      thumbnail_path TEXT,
      path TEXT,
      has_real_media INTEGER NOT NULL,
+     shareable_source INTEGER,
      options TEXT NOT NULL,
      status TEXT NOT NULL,
      analysis_engine TEXT,
@@ -41,7 +44,7 @@ const tables = {
      resume_stage TEXT,
      previous_status TEXT,
      transcribe_language TEXT,
-     created_at REAL NOT NULL`, { json: "options logs", boolean: "has_real_media", optional: "analysis_engine logs" }),
+     created_at REAL NOT NULL`, { json: "options logs", boolean: "has_real_media shareable_source", optional: "analysis_engine logs shareable_source youtube_id" }),
   clips: new Table<string, Clip>("clips", "id",
     `id TEXT PRIMARY KEY,
      video_id TEXT NOT NULL,
@@ -110,7 +113,8 @@ const tables = {
      language TEXT NOT NULL,
      duration REAL NOT NULL,
      source TEXT,
-     segments TEXT NOT NULL`, { json: "segments", optional: "source", externalKey: true }),
+     segments TEXT NOT NULL,
+     shareable INTEGER`, { json: "segments", boolean: "shareable", optional: "source shareable", externalKey: true }),
   mcpTokens: new Table<string, McpToken>("mcp_tokens", "id",
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
@@ -336,6 +340,14 @@ function importLegacy(file: string): void {
   }
 }
 
+function backfillYouTubeIds(): void {
+  const update = sql().prepare("UPDATE videos SET youtube_id = ? WHERE id = ?");
+  for (const video of sql().prepare("SELECT id, source_url FROM videos WHERE source_url IS NOT NULL").all()) {
+    const id = extractYouTubeId(String(video.source_url));
+    if (id) update.run(id, video.id);
+  }
+}
+
 function initializeDatabase(file: string): void {
   // Publish a fully committed database. A crash during import leaves the source intact.
   const temporary = file + "." + crypto.randomUUID() + ".tmp";
@@ -347,7 +359,8 @@ function initializeDatabase(file: string): void {
         createSchema();
         const legacy = path.join(DATA_DIR, "store.json");
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
-        connection.exec("PRAGMA user_version = 6");
+        backfillYouTubeIds();
+        connection.exec("PRAGMA user_version = 8");
       });
     } finally {
       connection.close();
@@ -384,7 +397,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -413,6 +426,18 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN smart_framing_engine TEXT;
           PRAGMA user_version = 6;`);
       }
+      if (Number(version) < 7) {
+        connection.exec(`ALTER TABLE videos ADD COLUMN shareable_source INTEGER;
+          PRAGMA user_version = 7;`);
+      }
+      if (Number(version) < 8) {
+        connection.exec("ALTER TABLE videos ADD COLUMN youtube_id TEXT");
+        connection.exec("ALTER TABLE transcripts ADD COLUMN shareable INTEGER");
+        backfillYouTubeIds();
+        connection.exec("PRAGMA user_version = 8");
+      }
+      connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");
+      connection.exec("CREATE INDEX IF NOT EXISTS videos_youtube_id ON videos(youtube_id)");
       pruneExpiredSessions(now());
       connection.exec(`UPDATE posts SET status = 'failed',
         error = 'publish interrupted by server restart — verify before retrying' WHERE status = 'publishing';

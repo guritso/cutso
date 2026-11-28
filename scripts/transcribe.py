@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Transcrição de áudio para o Cutso usando faster-whisper (CPU, sem API externa).
+"""Audio transcription for Cutso using faster-whisper (CPU, no external API).
 
-Uso:
+Usage:
     python3 transcribe.py <audio.wav> [--model small] [--language auto|pt|en|...]
                           [--threads N] [--beam 5] [--model-dir DIR]
 
-Saída: um único JSON no stdout:
+Output: a single JSON object on stdout:
     {"language": "en", "language_probability": 0.99, "duration": 840.05,
      "vad": true, "segments": [{"start":..,"end":..,"text":"..","words":[{"w":"..","start":..,"end":..}]}]}
 
-Mensagens de diagnóstico vão para o stderr. Código de saída != 0 em caso de erro.
+Diagnostic messages go to stderr. The exit code is nonzero on error.
 
-Comportamento importante: com música alta o filtro VAD pode apagar todas as
-palavras. Quando isso acontece, a transcrição é repetida sem o filtro VAD.
+Loud music can cause the VAD filter to remove all words. When that happens,
+transcription is repeated without the VAD filter.
 """
 import argparse
 import json

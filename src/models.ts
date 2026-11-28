@@ -88,6 +88,7 @@ export interface Video {
   id: string;
   user_id: number;
   source_url: string | null;
+  youtube_id?: string;
   title: string | null;
   author: string | null;
   duration: number | null;
@@ -96,6 +97,7 @@ export interface Video {
   thumbnail_path: string | null;
   path: string | null;
   has_real_media: boolean;
+  shareable_source?: boolean;
   options: AnalysisOptions;
   status: string;
   analysis_engine?: "ai" | "gemini" | "mcp" | "heuristic" | "pending";
@@ -230,6 +232,7 @@ export interface Transcript {
   /** Audio and Gemini are legacy transcript sources. */
   source?: "embedded" | "whisper" | "youtube" | "manual" | "none" | "gemini" | "audio";
   segments: TranscriptSegment[];
+  shareable?: boolean;
 }
 
 export interface McpToken {

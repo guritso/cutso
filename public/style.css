@@ -2833,7 +2833,7 @@ input[type="range"] {
   gap: 12px;
 }
 
-/* Agenda (Calendário semanal/mensal) */
+/* Schedule (weekly/monthly calendar) */
 .agenda-top {
   display: flex;
   align-items: center;
