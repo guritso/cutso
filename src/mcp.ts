@@ -4,8 +4,9 @@ import type { Express, Request, Response } from "express";
 import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
+import { isTrustedOAuthClient } from "./oauthPolicy.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
-import { db, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
+import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
 function sha256(val: string): string {
   return crypto.createHash("sha256").update(val).digest("hex");
@@ -18,7 +19,11 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-export function createMcpToken(userId: number, label: string): {
+export function createMcpToken(
+  userId: number,
+  label: string,
+  oauth?: { clientId: string; scope: string; expiresAt: number }
+): {
   id: string;
   label: string;
   prefix: string;
@@ -37,6 +42,7 @@ export function createMcpToken(userId: number, label: string): {
     token_hash: sha256(raw),
     last_used_at: null,
     created_at,
+    ...(oauth ? { expires_at: oauth.expiresAt, oauth_client_id: oauth.clientId, oauth_scope: oauth.scope } : {}),
   });
   return { id, label: db.mcpTokens.get(id)!.label, prefix, token: raw, created_at };
 }
@@ -196,6 +202,7 @@ interface McpAuthContext {
   userId: number;
   tokenId: string | null;
   tokenLabel: string;
+  oauthScope?: string[];
 }
 
 function authenticateMcpRequest(req: Request): McpAuthContext | null {
@@ -212,9 +219,14 @@ function authenticateMcpRequest(req: Request): McpAuthContext | null {
   const hash = sha256(raw);
   for (const tok of db.mcpTokens.where("token_hash", hash)) {
     if (safeEqual(tok.token_hash, hash)) {
+      if ((tok.expires_at !== undefined && tok.expires_at <= now()) ||
+          (tok.oauth_client_id && !isTrustedOAuthClient(db.oauthClients.get(tok.oauth_client_id)))) return null;
       tok.last_used_at = now();
       db.mcpTokens.update(tok);
-      return { userId: tok.user_id, tokenId: tok.id, tokenLabel: tok.label };
+      return {
+        userId: tok.user_id, tokenId: tok.id, tokenLabel: tok.label,
+        oauthScope: tok.oauth_scope?.split(" "),
+      };
     }
   }
 
@@ -958,9 +970,8 @@ async function executeMcpTool(
     return v;
   };
   const requireOwnedClip = (cid: string) => {
-    const c = db.clips.get(cid);
+    const c = findOwnedClip(cid, uid);
     if (!c) throw new Error("clip not found");
-    requireOwnedVideo(c.video_id);
     return c;
   };
 
@@ -1097,7 +1108,7 @@ async function executeMcpTool(
 
     case "add_video_url": {
       const url = String(args.url || "").trim();
-      services.assertSafeExternalUrl(url);
+      services.assertValidVideoCandidateUrl(url);
       const admin = auth.isAdmin(uid);
       const opts = services.validateAndSanitizeAnalysisOptions(args, {
         save_as_draft: true,
@@ -1539,7 +1550,7 @@ async function executeMcpTool(
 
     case "get_render_status": {
       const rid = String(args.render_id || "");
-      const r = db.renders.get(rid);
+      const r = findOwnedRender(rid, uid);
       if (!r) throw new Error("render not found");
       const clip = requireOwnedClip(r.clip_id);
       const admin = auth.isAdmin(uid);
@@ -1594,9 +1605,8 @@ async function executeMcpTool(
 
     case "delete_render": {
       const rid = String(args.render_id || "");
-      const r = db.renders.get(rid);
+      const r = findOwnedRender(rid, uid);
       if (!r) throw new Error("render not found");
-      requireOwnedClip(r.clip_id);
       services.deleteRender(r.id);
       return { ok: true, render_id: r.id };
     }
@@ -1616,9 +1626,8 @@ async function executeMcpTool(
     }
 
     case "schedule_post": {
-      const r = db.renders.get(String(args.render_id || ""));
+      const r = findOwnedRender(String(args.render_id || ""), uid);
       if (!r) throw new Error("render not found");
-      requireOwnedClip(r.clip_id);
       if (r.status !== "completed") throw new Error("render the clip before scheduling");
       const acc = db.accounts.get(String(args.account_id || ""));
       if (!acc || acc.user_id !== uid) throw new Error("account not found");
@@ -2152,8 +2161,14 @@ export function mountMcpRoutes(app: Express): void {
       params?: Record<string, unknown>;
     };
 
-    const method = rpc?.method || "";
+    const method = typeof rpc?.method === "string" ? rpc.method : "";
     const id = rpc?.id ?? null;
+    const requiredScope = method.startsWith("tools/") || method.startsWith("tasks/")
+      ? "mcp:tools" : method.startsWith("resources/") ? "mcp:resources" : null;
+    if (requiredScope && authCtx.oauthScope && !authCtx.oauthScope.includes(requiredScope)) {
+      res.status(403).json({ jsonrpc: "2.0", id, error: { code: -32000, message: "Insufficient OAuth scope." } });
+      return;
+    }
 
     if (incomingSid && method !== "initialize") {
       const existing = db.mcpSessions.get(incomingSid);

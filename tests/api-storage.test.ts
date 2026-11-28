@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -8,23 +9,24 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
-async function startServer(directory: string) {
+async function startServer(directory: string, env: NodeJS.ProcessEnv = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", "server.ts"], {
-    env: { ...process.env, CUTSO_DATA: directory, CUTSO_ALLOW_REGISTRATION: "1", PORT: "0" },
+    env: { ...process.env, CUTSO_DATA: directory, CUTSO_ALLOW_REGISTRATION: "1", PORT: "0", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const exited = once(child, "exit");
   let diagnostic = "";
   child.stderr.on("data", (chunk) => { diagnostic += chunk; });
   const lines = createInterface({ input: child.stdout });
+  child.once("exit", () => lines.close());
   for await (const line of lines) {
     const port = line.match(/Cutso listening on http:\/\/0\.0\.0\.0:(\d+)/)?.[1];
     if (port) {
       return {
-        async request(route: string, method = "GET", token = "", body?: object) {
+        async request(route: string, method = "GET", token = "", body?: object, headers?: Record<string, string>) {
           return fetch(`http://127.0.0.1:${port}${route}`, {
             method,
-            headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+            headers: { ...(token ? { authorization: "Bearer " + token } : {}), "content-type": "application/json", ...headers },
             body: body ? JSON.stringify(body) : undefined,
           });
         },
@@ -92,6 +94,28 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
     jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "update_clip", arguments: { clip_id: "c", title } },
   })).json();
   assert.equal((await mcpEdit("MCP edit")).result.structuredContent.title, "MCP edit");
+
+  connection.exec("INSERT INTO renders (id, clip_id, options, status, created_at) VALUES ('r','c','{}','completed',1)");
+  connection.prepare(`INSERT INTO posts (id,user_id,render_id,account_id,provider,network,title,description,scheduled_at,status,created_at)
+    VALUES ('p',?,'r','account','webhook','test','Post','',1,'published',1)`).run(admin.id);
+  const otherTokenResponse = await server.request("/api/settings/mcp/tokens", "POST", user.token, { label: "Other" });
+  const { token: otherToken } = await otherTokenResponse.json();
+  const tool = async (name: string, field: string, value: string) => {
+    const reply = await server.request("/mcp", "POST", otherToken, {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { [field]: value } },
+    });
+    return (await reply.json()).result;
+  };
+  for (const [name, field, id] of [
+    ["get_video_config_and_transcript", "video_id", "v"],
+    ["delete_clip", "clip_id", "c"],
+    ["get_render_status", "render_id", "r"],
+    ["delete_post", "post_id", "p"],
+  ]) {
+    const denied = await tool(name, field, id);
+    assert.equal(denied.isError, true);
+    assert.deepEqual(denied, await tool(name, field, "missing"));
+  }
 
   connection.exec("CREATE TRIGGER reject_edit BEFORE UPDATE ON clips BEGIN SELECT RAISE(ABORT, 'forced write error'); END");
   assert.equal((await server.request("/api/clips/c", "PATCH", admin.token, { title: "Failed" })).ok, false);
@@ -239,6 +263,8 @@ test("upgrading a version 4 database supports paid roles without granting admin 
   };
   const admin = await register("admin@example.test");
   const user = await register("user@example.test");
+  const manual = await (await server.request("/api/settings/mcp/tokens", "POST", admin.token, { label: "Manual client" })).json();
+  const legacy = await (await server.request("/api/settings/mcp/tokens", "POST", admin.token, { label: "OAuth: Legacy client" })).json();
   await server.stop();
 
   const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
@@ -259,6 +285,10 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       DROP INDEX videos_youtube_id;
       ALTER TABLE videos DROP COLUMN youtube_id;
       ALTER TABLE transcripts DROP COLUMN shareable;
+      ALTER TABLE mcp_tokens DROP COLUMN expires_at;
+      ALTER TABLE mcp_tokens DROP COLUMN oauth_client_id;
+      ALTER TABLE mcp_tokens DROP COLUMN oauth_scope;
+      ALTER TABLE oauth_clients DROP COLUMN scope;
       PRAGMA user_version = 4;
     `);
   } finally {
@@ -266,6 +296,8 @@ test("upgrading a version 4 database supports paid roles without granting admin 
   }
 
   server = await startServer(directory);
+  assert.equal((await server.request("/mcp", "GET", manual.token)).status, 200);
+  assert.equal((await server.request("/mcp", "GET", legacy.token)).status, 401);
   const rolePath = `/api/admin/users/${user.id}/role`;
   assert.equal((await server.request(rolePath, "PATCH", user.token, { role: "paid" })).status, 403);
   const update = await server.request(rolePath, "PATCH", admin.token, { role: "paid" });
@@ -408,4 +440,155 @@ test("admin queue filters and paginates across users and rejects stale cancellat
   await server.stop();
   server = await startServer(directory);
   assert.equal((await query("?stage=transcribe")).total, 0);
+});
+
+test("OAuth restricts registration, callbacks, browser origins, PKCE, and token scope", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-oauth-"));
+  const origin = "https://cutso.example.test";
+  const callback = "https://client.example.test/callback";
+  const registrationToken = "test-registration-secret-with-enough-entropy";
+  const server = await startServer(directory, {
+    CUTSO_PUBLIC_URL: origin,
+    CUTSO_OAUTH_REDIRECT_URIS: callback,
+    CUTSO_OAUTH_REGISTRATION_TOKEN: registrationToken,
+    CUTSO_OAUTH_ALLOW_OFFLINE_ACCESS: "1",
+  });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const login = await server.request("/api/auth/register", "POST", "", {
+    email: "oauth@example.test", password: "test-password",
+  });
+  const { token: session } = await login.json();
+  const registration = { client_name: "Approved Client", redirect_uris: [callback] };
+  assert.equal((await server.request("/register", "POST", "", registration)).status, 401);
+  assert.equal((await server.request("/register", "POST", session, registration)).status, 401);
+  assert.equal((await server.request("/register", "POST", registrationToken, {
+    ...registration, redirect_uris: [callback + "/other"],
+  })).status, 400);
+  assert.equal((await server.request("/register", "POST", registrationToken, {
+    ...registration, scope: "mcp:tools offline_access",
+  })).status, 400);
+
+  const otherOrigin = "https://browser.example.test";
+  assert.equal((await server.request("/register", "POST", registrationToken, registration, { origin: otherOrigin })).status, 403);
+  for (const route of ["/register", "/token"]) {
+    const denied = await server.request(route, "OPTIONS", "", undefined, { origin: otherOrigin });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get("access-control-allow-origin"), null);
+    assert.match(denied.headers.get("vary") ?? "", /Origin/);
+    const allowed = await server.request(route, "OPTIONS", "", undefined, { origin });
+    assert.equal(allowed.status, 204);
+    assert.equal(allowed.headers.get("access-control-allow-origin"), origin);
+  }
+  const discovery = await server.request("/.well-known/oauth-authorization-server");
+  assert.equal(discovery.headers.get("access-control-allow-origin"), "*");
+  assert.equal((await discovery.json()).registration_endpoint, origin + "/register");
+
+  const register = await server.request("/register", "POST", registrationToken, registration);
+  assert.equal(register.status, 201);
+  const client = await register.json();
+  assert.deepEqual(client.grant_types, ["authorization_code"]);
+  assert.equal(client.scope, "mcp:tools mcp:resources");
+
+  const verifier = "a".repeat(43);
+  const authorization = {
+    response_type: "code", redirect_uri: callback, client_id: client.client_id,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256", scope: "mcp:resources",
+  };
+  const consent = (body: object) => server.request("/api/oauth/approve", "POST", session, body);
+  for (const invalid of [
+    { client_id: "missing" }, { redirect_uri: callback + "/other" },
+    { code_challenge: "" }, { code_challenge_method: "plain" },
+    { scope: "mcp:resources offline_access" },
+  ]) {
+    assert.equal((await consent({ ...authorization, ...invalid })).status, 400);
+  }
+  const approved = await consent(authorization);
+  assert.equal(approved.status, 200);
+  const code = new URL((await approved.json()).redirect_to).searchParams.get("code");
+  assert.ok(code);
+  const exchange = { grant_type: "authorization_code", redirect_uri: callback, client_id: client.client_id, code };
+  assert.equal((await server.request("/token", "POST", "", exchange)).status, 400);
+  assert.equal((await server.request("/token", "POST", "", { ...exchange, code_verifier: "b".repeat(43) })).status, 400);
+  const validExchange = { ...exchange, code_verifier: verifier };
+  assert.equal((await server.request("/token", "POST", "", validExchange, { origin: otherOrigin })).status, 403);
+  const issued = await server.request("/token", "POST", "", validExchange);
+  assert.equal(issued.status, 200);
+  assert.equal(issued.headers.get("access-control-allow-origin"), null);
+  const access = await issued.json();
+  assert.equal(access.refresh_token, undefined);
+  assert.equal(access.expires_in, 3600);
+  assert.equal(access.scope, "mcp:resources");
+  assert.equal((await server.request("/token", "POST", "", validExchange)).status, 400);
+
+  const call = (token: string, method: string) => server.request("/mcp", "POST", token, { jsonrpc: "2.0", id: 1, method });
+  assert.equal((await call(access.access_token, "resources/list")).status, 200);
+  assert.equal((await call(access.access_token, "tools/list")).status, 403);
+
+  const offline = await (await server.request("/register", "POST", registrationToken, {
+    ...registration, scope: "mcp:resources offline_access", grant_types: ["authorization_code", "refresh_token"],
+  })).json();
+  const offlineApproved = await consent({ ...authorization, client_id: offline.client_id, scope: offline.scope });
+  assert.equal(offlineApproved.status, 200);
+  const offlineCode = new URL((await offlineApproved.json()).redirect_to).searchParams.get("code");
+  const offlineAccess = await (await server.request("/token", "POST", "", {
+    ...validExchange, client_id: offline.client_id, code: offlineCode,
+  })).json();
+  assert.ok(offlineAccess.refresh_token);
+  const refresh = { grant_type: "refresh_token", refresh_token: offlineAccess.refresh_token };
+  assert.equal((await server.request("/token", "POST", "", refresh)).status, 401);
+  const rotated = await server.request("/token", "POST", "", { ...refresh, client_id: offline.client_id });
+  assert.equal(rotated.status, 200);
+  assert.notEqual((await rotated.json()).refresh_token, offlineAccess.refresh_token);
+  assert.equal((await call(offlineAccess.access_token, "resources/list")).status, 401);
+  assert.equal((await server.request("/token", "POST", "", { ...refresh, client_id: offline.client_id })).status, 400);
+});
+
+test("settings reject markup and media endpoints reject unapproved URL destinations", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-request-validation-"));
+  const server = await startServer(directory, { CUTSO_VIDEO_HOSTS: "", CUTSO_OAUTH_REGISTRATION_TOKEN: "" });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const account = await server.request("/api/auth/register", "POST", "", {
+    email: "settings@example.test", password: "test-password",
+  });
+  const { token: session } = await account.json();
+  const settings = "/api/settings/ai";
+  const valid = { provider: "gemini", api_key: "test-api-key-with-sufficient-length", model: "gemini-4-hydrogen" };
+  const save = await server.request(settings, "PUT", session, valid);
+  assert.equal(save.status, 200);
+  assert.equal(save.headers.get("x-content-type-options"), "nosniff");
+  const savedBody = await save.text();
+  assert.ok(!savedBody.includes(valid.api_key));
+  const markup = "<sample>invalid</sample>";
+  for (const update of [
+    { model: markup }, { provider: markup }, { api_key: markup },
+    { provider: "custom", base_url: "https://api.example.test/" + markup },
+  ]) {
+    const rejected = await server.request(settings, "PUT", session, { ...valid, ...update });
+    assert.equal(rejected.status, 400);
+    assert.ok(!(await rejected.text()).includes(markup));
+  }
+  assert.equal((await (await server.request(settings, "GET", session)).json()).model, valid.model);
+
+  const tokenPath = "/api/settings/mcp/tokens";
+  assert.equal((await server.request(tokenPath, "POST", session, { label: markup })).status, 400);
+  const issued = await server.request(tokenPath, "POST", session, { label: "Editor & Studio" });
+  assert.equal(issued.status, 200);
+  const tokenBody = await issued.text();
+  assert.match(tokenBody, /Editor \\u0026 Studio/);
+  const { token } = JSON.parse(tokenBody);
+  const url = "https://unapproved.example.test/video.mp4";
+  assert.equal((await server.request("/api/videos/probe", "POST", session, { url })).status, 400);
+  assert.equal((await server.request("/api/videos", "POST", session, { url })).status, 400);
+  const mcp = await server.request("/mcp", "POST", token, {
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "add_video_url", arguments: { url } },
+  });
+  assert.equal((await mcp.json()).result.isError, true);
+  assert.equal((await server.request("/api/admin/overview", "GET", token)).status, 401);
 });

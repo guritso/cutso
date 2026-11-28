@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { lastLine } from "./log.js";
 import type { LayoutSegment, Transcript, TranscriptWord } from "./store.js";
+import { LOCAL_MEDIA_INPUT } from "./mediaInput.js";
 
 const W = 1080;
 const H = 1920;
@@ -600,9 +601,10 @@ export async function renderClip(params: {
           params.start.toFixed(3),
           "-t",
           dur.toFixed(3),
+          ...LOCAL_MEDIA_INPUT,
           "-i",
           params.videoPath,
-          ...(params.reframedVideoPath ? ["-i", params.reframedVideoPath, "-t", dur.toFixed(3)] : []),
+          ...(params.reframedVideoPath ? [...LOCAL_MEDIA_INPUT, "-i", params.reframedVideoPath, "-t", dur.toFixed(3)] : []),
           ...(layout && layout.length > 1 ? ["-filter_complex_threads", "2"] : []),
           "-filter_complex",
           vf,

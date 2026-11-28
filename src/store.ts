@@ -122,7 +122,10 @@ const tables = {
      prefix TEXT NOT NULL,
      token_hash TEXT NOT NULL,
      last_used_at REAL,
-     created_at REAL NOT NULL`),
+     created_at REAL NOT NULL,
+     expires_at REAL,
+     oauth_client_id TEXT,
+     oauth_scope TEXT`, { optional: "expires_at oauth_client_id oauth_scope" }),
   mcpSessions: new Table<string, McpSession>("mcp_sessions", "id",
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
@@ -157,7 +160,8 @@ const tables = {
      redirect_uris TEXT NOT NULL,
      token_endpoint_auth_method TEXT NOT NULL,
      client_secret_hash TEXT,
-     created_at REAL NOT NULL`, { json: "redirect_uris" }),
+     created_at REAL NOT NULL,
+     scope TEXT`, { json: "redirect_uris", optional: "scope" }),
   oauthRefreshTokens: new Table<string, OAuthRefreshToken>("oauth_refresh_tokens", "id",
     `id TEXT PRIMARY KEY,
      token_hash TEXT NOT NULL,
@@ -183,6 +187,16 @@ export const db = {
     set(hash: string, expires_at: number) { tables.revocations.set(hash, { expires_at }); },
   },
 };
+
+export function findOwnedClip(clipId: string, userId: number): Clip | undefined {
+  const clip = db.clips.get(clipId);
+  return clip && db.videos.get(clip.video_id)?.user_id === userId ? clip : undefined;
+}
+
+export function findOwnedRender(renderId: string, userId: number): Render | undefined {
+  const render = db.renders.get(renderId);
+  return render && findOwnedClip(render.clip_id, userId) ? render : undefined;
+}
 
 export function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -348,6 +362,14 @@ function backfillYouTubeIds(): void {
   }
 }
 
+function expireLegacyOAuthTokens(): void {
+  // Older OAuth access tokens had no expiration and were always issued with refresh tokens.
+  sql().exec(`UPDATE mcp_tokens SET expires_at = 0
+    WHERE oauth_client_id IS NULL AND (substr(label, 1, 7) = 'OAuth: ' OR id IN (
+      SELECT mcp_token_id FROM oauth_refresh_tokens
+    ))`);
+}
+
 function initializeDatabase(file: string): void {
   // Publish a fully committed database. A crash during import leaves the source intact.
   const temporary = file + "." + crypto.randomUUID() + ".tmp";
@@ -360,7 +382,8 @@ function initializeDatabase(file: string): void {
         const legacy = path.join(DATA_DIR, "store.json");
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
         backfillYouTubeIds();
-        connection.exec("PRAGMA user_version = 8");
+        expireLegacyOAuthTokens();
+        connection.exec("PRAGMA user_version = 9");
       });
     } finally {
       connection.close();
@@ -397,7 +420,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -435,6 +458,14 @@ export function loadStore(): void {
         connection.exec("ALTER TABLE transcripts ADD COLUMN shareable INTEGER");
         backfillYouTubeIds();
         connection.exec("PRAGMA user_version = 8");
+      }
+      if (Number(version) < 9) {
+        connection.exec(`ALTER TABLE mcp_tokens ADD COLUMN expires_at REAL;
+          ALTER TABLE mcp_tokens ADD COLUMN oauth_client_id TEXT;
+          ALTER TABLE mcp_tokens ADD COLUMN oauth_scope TEXT;
+          ALTER TABLE oauth_clients ADD COLUMN scope TEXT;`);
+        expireLegacyOAuthTokens();
+        connection.exec("PRAGMA user_version = 9");
       }
       connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");
       connection.exec("CREATE INDEX IF NOT EXISTS videos_youtube_id ON videos(youtube_id)");

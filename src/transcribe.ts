@@ -15,6 +15,7 @@ import {
 } from "./config.js";
 import { lastLine, log } from "./log.js";
 import type { Transcript, TranscriptSegment, TranscriptWord } from "./store.js";
+import { LOCAL_MEDIA_INPUT } from "./mediaInput.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -200,7 +201,7 @@ async function extractAudio(mediaPath: string, wavPath: string, signal?: AbortSi
   try {
     await execFileAsync(
       "ffmpeg",
-      ["-y", "-v", "error", "-i", mediaPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath],
+      ["-y", "-v", "error", ...LOCAL_MEDIA_INPUT, "-i", mediaPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath],
       { maxBuffer: 10 * 1024 * 1024, timeout: 30 * 60_000, signal }
     );
   } catch (err) {

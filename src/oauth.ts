@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { getRequestOrigin } from "./auth.js";
+import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL } from "./config.js";
+import { DEFAULT_OAUTH_SCOPE, isTrustedOAuthClient, isTrustedOAuthRedirectUri, OFFLINE_SCOPE, oauthOfflineAccessEnabled } from "./oauthPolicy.js";
 import { renderErrorPage, wantsHtmlError } from "./errorPage.js";
 import { createMcpToken, revokeMcpToken } from "./mcp.js";
 import { db, newId, now, transaction } from "./store.js";
@@ -12,7 +14,6 @@ interface OAuthAuthCode {
   client_name: string;
   redirect_uri: string;
   code_challenge: string;
-  code_challenge_method: string;
   scope: string;
   expires_at: number;
 }
@@ -20,7 +21,7 @@ interface OAuthAuthCode {
 const oauthCodes = new Map<string, OAuthAuthCode>();
 
 const AUTH_CODE_TTL_SEC = 300;
-const ACCESS_TOKEN_TTL_SEC = 60 * 60 * 24 * 30;
+const ACCESS_TOKEN_TTL_SEC = 60 * 60;
 const REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 90;
 
 function sha256Hex(val: string): string {
@@ -34,44 +35,28 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-function isLocalHostname(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return h === "localhost" || h === "127.0.0.1" || h === "::1";
+const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+
+function configuredRegistrationToken(): string {
+  const token = process.env.CUTSO_OAUTH_REGISTRATION_TOKEN?.trim() ?? "";
+  return token.length >= 32 ? token : "";
 }
 
-function isPrivateIpHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!ipv4) return false;
-  const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    a >= 224
-  );
+function validateScope(raw: unknown, allowed: string): string {
+  if (raw != null && typeof raw !== "string") throw new Error("Invalid or unapproved OAuth scope.");
+  const allowedScopes = allowed.split(" ");
+  const requested = raw?.trim() ? raw.trim().split(/ +/) : allowedScopes.filter((scope) => scope !== OFFLINE_SCOPE);
+  const scopes = new Set(requested);
+  if ([...scopes].some((scope) => !allowedScopes.includes(scope)) ||
+      !requested.some((scope) => scope === "mcp:tools" || scope === "mcp:resources")) {
+    throw new Error("Invalid or unapproved OAuth scope.");
+  }
+  return [...scopes].join(" ");
 }
 
-export function isValidOAuthRedirectUri(rawUri: string): boolean {
-  if (!rawUri || rawUri.length > 2000) return false;
-  let u: URL;
-  try {
-    u = new URL(rawUri);
-  } catch {
-    return false;
-  }
-  if (u.username || u.password || u.hash) return false;
-  if (u.protocol === "http:") {
-    return isLocalHostname(u.hostname);
-  }
-  if (u.protocol === "https:") {
-    return isLocalHostname(u.hostname) || !isPrivateIpHost(u.hostname);
-  }
-  return false;
+function supportsOfflineAccess(scope: string): boolean {
+  return oauthOfflineAccessEnabled() && scope.split(" ").includes(OFFLINE_SCOPE);
 }
 
 export interface ValidatedAuthorizeRequest {
@@ -97,7 +82,6 @@ export function validateAuthorizeRequest(
   const code_challenge = String(raw.code_challenge || "").trim();
   const code_challenge_method = String(raw.code_challenge_method || "").trim();
   const state = String(raw.state || "");
-  const scope = String(raw.scope || "mcp:tools mcp:resources").trim() || "mcp:tools mcp:resources";
   const resource = String(raw.resource || "").trim();
 
   if (response_type !== "code") {
@@ -106,44 +90,30 @@ export function validateAuthorizeRequest(
   if (!client_id || client_id.length > 512) {
     throw new Error("Missing or invalid client_id");
   }
-  if (!isValidOAuthRedirectUri(redirect_uri)) {
-    throw new Error("Invalid or disallowed redirect_uri");
+  const client = db.oauthClients.get(client_id);
+  if (!client) throw new Error("OAuth client is not registered");
+  if (!isTrustedOAuthClient(client) || !client.redirect_uris.includes(redirect_uri)) {
+    throw new Error("Invalid or unapproved OAuth redirect URI.");
   }
-
-  const registeredClient = db.oauthClients.get(client_id);
-  if (registeredClient) {
-    if (!registeredClient.redirect_uris.includes(redirect_uri)) {
-      throw new Error("redirect_uri does not match registered OAuth client");
-    }
-    const requiresPkce = registeredClient.token_endpoint_auth_method === "none";
-    if (requiresPkce && !code_challenge) {
-      throw new Error("PKCE code_challenge is required");
-    }
-    if (code_challenge && code_challenge_method !== "S256") {
-      throw new Error("Only code_challenge_method=S256 is supported");
-    }
-  } else {
-    // Public / manually configured OAuth client (e.g. Claude custom client_id) must use PKCE S256
-    if (!code_challenge || code_challenge.length < 43 || code_challenge.length > 128) {
-      throw new Error("Missing or invalid PKCE code_challenge");
-    }
-    if (code_challenge_method !== "S256") {
-      throw new Error("Only code_challenge_method=S256 is supported");
-    }
+  if (!PKCE_CHALLENGE.test(code_challenge) || code_challenge_method !== "S256") {
+    throw new Error("A valid S256 PKCE code_challenge is required.");
   }
+  const clientScope = (client.scope ?? DEFAULT_OAUTH_SCOPE).split(" ");
+  const allowed = clientScope.filter((scope) => scope !== OFFLINE_SCOPE || oauthOfflineAccessEnabled()).join(" ");
+  const scope = validateScope(raw.scope, allowed);
 
   const redirectUrl = new URL(redirect_uri);
   return {
     response_type,
     client_id,
-    client_name: registeredClient?.client_name || client_id,
-    registered: Boolean(registeredClient),
+    client_name: client.client_name,
+    registered: true,
     redirect_uri,
     redirect_host: redirectUrl.host,
     code_challenge,
-    code_challenge_method: code_challenge ? "S256" : "",
+    code_challenge_method: "S256",
     state,
-    scope: scope.slice(0, 500),
+    scope,
     resource: resource.slice(0, 500),
   };
 }
@@ -175,7 +145,6 @@ export function approveOAuthAuthorization(
     client_name: validated.client_name,
     redirect_uri: validated.redirect_uri,
     code_challenge: validated.code_challenge,
-    code_challenge_method: validated.code_challenge_method,
     scope: validated.scope,
     expires_at: now() + AUTH_CODE_TTL_SEC,
   });
@@ -192,11 +161,7 @@ export function approveOAuthAuthorization(
 }
 
 export function denyOAuthAuthorization(raw: Record<string, unknown>): { redirect_to: string } {
-  const redirect_uri = String(raw.redirect_uri || "").trim();
-  const state = String(raw.state || "");
-  if (!isValidOAuthRedirectUri(redirect_uri)) {
-    throw new Error("Invalid redirect_uri");
-  }
+  const { redirect_uri, state } = validateAuthorizeRequest(raw);
   const target = new URL(redirect_uri);
   target.searchParams.set("error", "access_denied");
   target.searchParams.set("error_description", "The user denied the authorization request");
@@ -204,10 +169,26 @@ export function denyOAuthAuthorization(raw: Record<string, unknown>): { redirect
   return { redirect_to: target.toString() };
 }
 
-function setPublicOAuthCors(res: Response, methods = "GET, POST, OPTIONS"): void {
+function setPublicOAuthCors(res: Response): void {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", methods);
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Protocol-Version");
+}
+
+function allowOAuthRequest(req: Request, res: Response): boolean {
+  res.vary("Origin");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Pragma", "no-cache");
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (origin !== PUBLIC_URL) {
+    res.status(403).json({ error: "access_denied" });
+    return false;
+  }
+  res.setHeader("Access-Control-Allow-Origin", origin);
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  return true;
 }
 
 function safeDecodeComponent(s: string): string {
@@ -248,17 +229,17 @@ export function mountOAuthRoutes(app: Express): void {
   ];
   for (const p of protectedResourcePaths) {
     app.options(p, (_req, res) => {
-      setPublicOAuthCors(res, "GET, OPTIONS");
+      setPublicOAuthCors(res);
       res.status(204).end();
     });
     app.get(p, (req: Request, res: Response) => {
-      setPublicOAuthCors(res, "GET, OPTIONS");
-      const origin = getRequestOrigin(req);
+      setPublicOAuthCors(res);
+      const origin = HAS_EXPLICIT_PUBLIC_URL ? PUBLIC_URL : getRequestOrigin(req);
       res.json({
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
         bearer_methods_supported: ["header"],
-        scopes_supported: ["mcp:tools", "mcp:resources", "offline_access"],
+        scopes_supported: oauthOfflineAccessEnabled() ? ["mcp:tools", "mcp:resources", OFFLINE_SCOPE] : ["mcp:tools", "mcp:resources"],
       });
     });
   }
@@ -273,54 +254,67 @@ export function mountOAuthRoutes(app: Express): void {
   ];
   for (const p of authServerPaths) {
     app.options(p, (_req, res) => {
-      setPublicOAuthCors(res, "GET, OPTIONS");
+      setPublicOAuthCors(res);
       res.status(204).end();
     });
     app.get(p, (req: Request, res: Response) => {
-      setPublicOAuthCors(res, "GET, OPTIONS");
-      const origin = getRequestOrigin(req);
+      setPublicOAuthCors(res);
+      const origin = HAS_EXPLICIT_PUBLIC_URL ? PUBLIC_URL : getRequestOrigin(req);
       res.json({
         issuer: origin,
         authorization_endpoint: `${origin}/authorize`,
         token_endpoint: `${origin}/token`,
-        registration_endpoint: `${origin}/register`,
+        ...(configuredRegistrationToken() ? { registration_endpoint: `${origin}/register` } : {}),
         response_types_supported: ["code"],
         response_modes_supported: ["query"],
-        grant_types_supported: ["authorization_code", "refresh_token"],
+        grant_types_supported: oauthOfflineAccessEnabled() ? ["authorization_code", "refresh_token"] : ["authorization_code"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
         code_challenge_methods_supported: ["S256"],
-        scopes_supported: ["mcp:tools", "mcp:resources", "offline_access"],
+        scopes_supported: oauthOfflineAccessEnabled() ? ["mcp:tools", "mcp:resources", OFFLINE_SCOPE] : ["mcp:tools", "mcp:resources"],
         authorization_response_iss_parameter_supported: true,
       });
     });
   }
 
-  // RFC 7591 Dynamic Client Registration (used by Claude.ai / MCP auto-detect)
-  app.options("/register", (_req, res) => {
-    setPublicOAuthCors(res, "POST, OPTIONS");
-    res.status(204).end();
+  // RFC 7591 protected dynamic client registration.
+  app.options(["/register", "/token"], (req, res) => {
+    if (allowOAuthRequest(req, res)) res.status(204).end();
   });
 
   app.post("/register", (req: Request, res: Response) => {
-    setPublicOAuthCors(res, "POST, OPTIONS");
-    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
-    const rawUris = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
-    const redirectUris = rawUris
-      .map((u) => String(u || "").trim())
-      .filter((u) => isValidOAuthRedirectUri(u));
+    if (!allowOAuthRequest(req, res)) return;
+    const token = configuredRegistrationToken();
+    const provided = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1] ?? "";
+    if (!token || !safeEqual(provided, token)) {
+      res.setHeader("WWW-Authenticate", "Bearer");
+      res.status(401).json({ error: "invalid_token" });
+      return;
+    }
 
-    if (redirectUris.length === 0 || redirectUris.length !== rawUris.length) {
-      res.status(400).json({
-        error: "invalid_redirect_uri",
-        error_description: "Provide one or more valid HTTPS or localhost redirect_uris.",
-      });
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris as unknown[] : [];
+    if (!redirectUris.length || redirectUris.length > 10 ||
+        !redirectUris.every((uri): uri is string => typeof uri === "string" && isTrustedOAuthRedirectUri(uri))) {
+      res.status(400).json({ error: "invalid_redirect_uri", error_description: "Provide an approved OAuth redirect URI." });
+      return;
+    }
+
+    let scope: string;
+    try {
+      const allowed = oauthOfflineAccessEnabled() && Array.isArray(body.grant_types) && body.grant_types.includes("refresh_token")
+        ? `${DEFAULT_OAUTH_SCOPE} ${OFFLINE_SCOPE}` : DEFAULT_OAUTH_SCOPE;
+      scope = validateScope(body.scope, allowed);
+    } catch {
+      res.status(400).json({ error: "invalid_client_metadata", error_description: "Invalid or unapproved OAuth scope." });
       return;
     }
 
     const authMethodRaw = String(body.token_endpoint_auth_method || "none").trim();
-    const authMethod = ["none", "client_secret_post", "client_secret_basic"].includes(authMethodRaw)
-      ? authMethodRaw
-      : "none";
+    if (!["none", "client_secret_post", "client_secret_basic"].includes(authMethodRaw)) {
+      res.status(400).json({ error: "invalid_client_metadata", error_description: "Unsupported token endpoint authentication method." });
+      return;
+    }
+    const authMethod = authMethodRaw;
 
     const clientId = `cutso_cli_${newId()}`;
     const clientName =
@@ -338,14 +332,11 @@ export function mountOAuthRoutes(app: Express): void {
       client_id: clientId,
       client_name: clientName,
       redirect_uris: redirectUris,
+      scope,
       token_endpoint_auth_method: authMethod,
       client_secret_hash: secretHash,
       created_at: createdAt,
     });
-
-    const scope =
-      String(body.scope || "mcp:tools mcp:resources offline_access").trim().slice(0, 500) ||
-      "mcp:tools mcp:resources offline_access";
 
     res.status(201).json({
       client_id: clientId,
@@ -353,7 +344,7 @@ export function mountOAuthRoutes(app: Express): void {
       client_id_issued_at: createdAt,
       client_name: clientName,
       redirect_uris: redirectUris,
-      grant_types: ["authorization_code", "refresh_token"],
+      grant_types: supportsOfflineAccess(scope) ? ["authorization_code", "refresh_token"] : ["authorization_code"],
       response_types: ["code"],
       token_endpoint_auth_method: authMethod,
       scope,
@@ -420,73 +411,52 @@ export function mountOAuthRoutes(app: Express): void {
   }
 
   // OAuth 2.1 Token Endpoint
-  app.options("/token", (_req, res) => {
-    setPublicOAuthCors(res, "POST, OPTIONS");
-    res.status(204).end();
-  });
-
   app.post("/token", (req: Request, res: Response) => {
-    setPublicOAuthCors(res, "POST, OPTIONS");
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Pragma", "no-cache");
+    if (!allowOAuthRequest(req, res)) return;
 
     const grantType = String(req.body?.grant_type || "").trim();
     const { clientId, clientSecret } = parseClientAuth(req);
 
     const registeredClient = clientId ? db.oauthClients.get(clientId) : undefined;
-    if (registeredClient?.client_secret_hash) {
-      if (!clientSecret || !safeEqual(sha256Hex(clientSecret), registeredClient.client_secret_hash)) {
-        res.status(401).json({
-          error: "invalid_client",
-          error_description: "Invalid client credentials.",
-        });
-        return;
-      }
+    if (!registeredClient || !isTrustedOAuthClient(registeredClient) ||
+        (registeredClient.client_secret_hash && !safeEqual(sha256Hex(clientSecret), registeredClient.client_secret_hash))) {
+      res.status(401).json({ error: "invalid_client" });
+      return;
     }
 
     if (grantType === "authorization_code") {
       const code = String(req.body?.code || "").trim();
       const redirectUri = String(req.body?.redirect_uri || "").trim();
-      const codeVerifier = String(req.body?.code_verifier || "").trim();
+      const codeVerifier = typeof req.body?.code_verifier === "string" ? req.body.code_verifier : "";
 
       const rec = code ? oauthCodes.get(code) : undefined;
-      if (rec) oauthCodes.delete(code); // single-use
 
-      if (!rec || rec.expires_at < now() || !db.users.has(rec.user_id)) {
+      if (!rec || rec.expires_at <= now() || !db.users.has(rec.user_id)) {
         res.status(400).json({
           error: "invalid_grant",
           error_description: "Authorization code is invalid or expired.",
         });
         return;
       }
-      if (rec.client_id !== clientId || rec.redirect_uri !== redirectUri) {
+      if (rec.client_id !== clientId || rec.redirect_uri !== redirectUri || !isTrustedOAuthRedirectUri(redirectUri)) {
         res.status(400).json({
           error: "invalid_grant",
           error_description: "client_id or redirect_uri mismatch.",
         });
         return;
       }
-      if (rec.code_challenge) {
-        if (!codeVerifier) {
-          res.status(400).json({
-            error: "invalid_grant",
-            error_description: "Missing code_verifier for PKCE.",
-          });
-          return;
-        }
-        const computed = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
-        if (!safeEqual(computed, rec.code_challenge)) {
-          res.status(400).json({
-            error: "invalid_grant",
-            error_description: "PKCE code_verifier verification failed.",
-          });
-          return;
-        }
+      const computed = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+      if (!PKCE_VERIFIER.test(codeVerifier) || !safeEqual(computed, rec.code_challenge)) {
+        res.status(400).json({ error: "invalid_grant", error_description: "PKCE code_verifier verification failed." });
+        return;
       }
 
       const { access, refreshPlain } = transaction(() => {
         const tokenLabel = `OAuth: ${rec.client_name}`.slice(0, 60);
-        const access = createMcpToken(rec.user_id, tokenLabel);
+        const access = createMcpToken(rec.user_id, tokenLabel, {
+          clientId, scope: rec.scope, expiresAt: now() + ACCESS_TOKEN_TTL_SEC,
+        });
+        if (!supportsOfflineAccess(rec.scope)) return { access };
 
         const refreshPlain = `ctr_${crypto.randomBytes(24).toString("base64url")}`;
         const refreshId = newId();
@@ -505,11 +475,12 @@ export function mountOAuthRoutes(app: Express): void {
         return { access, refreshPlain };
       });
 
+      oauthCodes.delete(code);
       res.json({
         access_token: access.token,
         token_type: "Bearer",
         expires_in: ACCESS_TOKEN_TTL_SEC,
-        refresh_token: refreshPlain,
+        ...(refreshPlain ? { refresh_token: refreshPlain } : {}),
         scope: rec.scope,
       });
       return;
@@ -523,27 +494,32 @@ export function mountOAuthRoutes(app: Express): void {
       }
       const hash = sha256Hex(rawRefresh);
       const matched = db.oauthRefreshTokens.where("token_hash", hash)[0];
-      if (!matched || matched.expires_at < now()) {
+      if (!matched || matched.expires_at <= now()) {
         if (matched) {
           db.oauthRefreshTokens.delete(matched.id);
         }
         res.status(400).json({ error: "invalid_grant", error_description: "Invalid or expired refresh_token." });
         return;
       }
-      if (clientId && matched.client_id !== clientId) {
-        res.status(400).json({ error: "invalid_grant", error_description: "client_id mismatch." });
+      if (matched.client_id !== clientId || !supportsOfflineAccess(matched.scope) ||
+          !supportsOfflineAccess(registeredClient.scope ?? "")) {
+        res.status(400).json({ error: "invalid_grant", error_description: "Refresh token is invalid for this client." });
         return;
       }
-      if (!db.mcpTokens.has(matched.mcp_token_id)) {
+      const previousAccess = db.mcpTokens.get(matched.mcp_token_id);
+      if (!previousAccess || previousAccess.oauth_client_id !== clientId) {
         db.oauthRefreshTokens.delete(matched.id);
         res.status(400).json({ error: "invalid_grant", error_description: "Token was revoked by user." });
         return;
       }
 
-      const { access, newRefreshPlain } = transaction(() => {
-        // Rotate old access & refresh tokens cleanly
-        revokeMcpToken(matched.user_id, matched.mcp_token_id);
-        const access = createMcpToken(matched.user_id, `OAuth: ${matched.client_name}`.slice(0, 60));
+      const rotated = transaction(() => {
+        if (!db.oauthRefreshTokens.has(matched.id) || !revokeMcpToken(matched.user_id, matched.mcp_token_id)) {
+          return null;
+        }
+        const access = createMcpToken(matched.user_id, `OAuth: ${matched.client_name}`, {
+          clientId, scope: matched.scope, expiresAt: now() + ACCESS_TOKEN_TTL_SEC,
+        });
         const newRefreshPlain = `ctr_${crypto.randomBytes(24).toString("base64url")}`;
         const newRefreshId = newId();
         const ts = now();
@@ -561,11 +537,15 @@ export function mountOAuthRoutes(app: Express): void {
         return { access, newRefreshPlain };
       });
 
+      if (!rotated) {
+        res.status(400).json({ error: "invalid_grant", error_description: "Invalid or expired refresh_token." });
+        return;
+      }
       res.json({
-        access_token: access.token,
+        access_token: rotated.access.token,
         token_type: "Bearer",
         expires_in: ACCESS_TOKEN_TTL_SEC,
-        refresh_token: newRefreshPlain,
+        refresh_token: rotated.newRefreshPlain,
         scope: matched.scope,
       });
       return;

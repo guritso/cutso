@@ -2,32 +2,35 @@
 # In Dokploy, define variables in the Compose "Environment" tab (Dokploy writes .env alongside this file).
 # See .env.example for all supported variables.
 services:
-  pot-provider:
-    image: brainicism/bgutil-ytdlp-pot-provider
-    restart: unless-stopped
-    init: true
-    expose:
-      - "4416"
-
   cutso:
     build:
       context: .
       target: cutso-app
     restart: unless-stopped
-    depends_on:
-      - pot-provider
     env_file:
       - path: .env
         required: false
     environment:
       CUTSO_DATA: /data
       PORT: "3000"
-      CUTSO_POT_PROVIDER_URL: ${CUTSO_POT_PROVIDER_URL:-http://pot-provider:4416}
+      CUTSO_POT_PROVIDER_URL: ${CUTSO_POT_PROVIDER_URL:-http://127.0.0.1:4416}
     volumes:
       - cutso-data:/data
     # Web UI, REST API, and Streamable HTTP MCP endpoint (/mcp) all listen on port 3000
     ports:
       - "3001:3000"
+
+  pot-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider
+    restart: unless-stopped
+    init: true
+    # The provider receives yt-dlp's proxy URL and must reach the same loopback interface.
+    network_mode: "service:cutso"
+    command: ["--host", "127.0.0.1"]
+    depends_on:
+      cutso:
+        condition: service_started
+        restart: true
 
 volumes:
   cutso-data:

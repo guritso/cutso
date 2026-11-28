@@ -24,6 +24,15 @@ test("URL jobs reuse eligible media and preserve download failure details", asyn
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const url = args.at(-1);
+if (!args.includes("--version")) {
+  const assert = require("node:assert/strict");
+  assert.ok(args.includes("--ignore-config"));
+  const proxy = new URL(args[args.indexOf("--proxy") + 1]);
+  assert.equal(proxy.protocol, "http:");
+  assert.equal(proxy.hostname, "127.0.0.1");
+  assert.ok(proxy.port);
+  assert.ok(args.includes("ffmpeg_i:-protocol_whitelist pipe"));
+}
 if (args.includes("--version")) {
   console.log("test-version");
 } else if (args.includes("--dump-single-json")) {

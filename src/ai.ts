@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { assertSafeExternalUrl } from "./net.js";
+import { assertSafeExternalUrl, fetchPublicUrl } from "./net.js";
 import type { SelectedClip } from "./select.js";
 import { db, now, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
 
@@ -203,11 +203,33 @@ export function getAdminDefaultAiPublicInfo() {
 }
 
 function normalizeProvider(raw: unknown): AiProviderId {
-  const p = String(raw || "gemini").trim().toLowerCase() as AiProviderId;
-  if (!PROVIDER_BY_ID.has(p)) {
-    throw new Error(`invalid AI provider: ${String(raw)}`);
-  }
+  const p = (raw == null || raw === "" ? "gemini" : typeof raw === "string" ? raw.trim().toLowerCase() : "") as AiProviderId;
+  if (!PROVIDER_BY_ID.has(p)) throw new Error("Invalid AI provider.");
   return p;
+}
+
+function validateAiModel(model: string): string {
+  if (!/^[a-z0-9][a-z0-9._:/@+-]{0,119}$/i.test(model)) throw new Error("Invalid AI model identifier.");
+  return model;
+}
+
+function readAiApiKey(raw: unknown): string {
+  if (raw == null) return "";
+  if (typeof raw !== "string" || raw.length > 4096 || /[<>\x00-\x1f\x7f]/.test(raw)) {
+    throw new Error("Invalid AI API key.");
+  }
+  return raw.trim();
+}
+
+function normalizeAiBaseUrl(raw: string): string {
+  if (raw.length > 2000 || /[<>\s]/.test(raw)) throw new Error("Invalid AI base URL.");
+  const url = assertSafeExternalUrl(raw);
+  if (url.search || url.hash) throw new Error("Invalid AI base URL.");
+  return url.href.replace(/\/+$/, "");
+}
+
+function fetchCustomAi(url: string, init: Parameters<typeof fetchPublicUrl>[1]): Promise<Response> {
+  return fetchPublicUrl(url, init, assertSafeExternalUrl, 0);
 }
 
 function buildValidatedAiInput(
@@ -217,29 +239,28 @@ function buildValidatedAiInput(
   const provider = normalizeProvider(input.provider);
   const desc = PROVIDER_BY_ID.get(provider)!;
 
-  const rawKey = typeof input.api_key === "string" ? input.api_key.trim() : "";
+  const rawKey = readAiApiKey(input.api_key);
   const apiKey = rawKey || (existing?.provider === provider ? existing.api_key : "");
   if (!apiKey) {
     throw new Error("enter the provider API key");
   }
 
-  const model =
-    (typeof input.model === "string" ? input.model.trim() : "") || desc.default_model;
+  if (input.model != null && typeof input.model !== "string") throw new Error("Invalid AI model identifier.");
+  const model = validateAiModel(input.model?.trim() || desc.default_model);
 
   let baseUrl: string | undefined;
   if (provider === "custom") {
-    const rawUrl = typeof input.base_url === "string" ? input.base_url.trim().replace(/\/+$/, "") : "";
+    const rawUrl = typeof input.base_url === "string" ? input.base_url.trim() : "";
     if (!rawUrl) {
       throw new Error("enter the OpenAI-compatible base URL");
     }
-    assertSafeExternalUrl(rawUrl);
-    baseUrl = rawUrl;
+    baseUrl = normalizeAiBaseUrl(rawUrl);
   }
 
   return {
     provider,
     api_key: apiKey,
-    model: model.slice(0, 120),
+    model,
     base_url: baseUrl,
   };
 }
@@ -288,8 +309,7 @@ export function deleteServerDefaultAiConfig() {
 function resolveOpenAiEndpoint(provider: AiProviderId, baseUrl?: string): string {
   if (provider === "openai") return "https://api.openai.com/v1/chat/completions";
   if (provider === "openrouter") return "https://openrouter.ai/api/v1/chat/completions";
-  const clean = (baseUrl || "").replace(/\/+$/, "");
-  assertSafeExternalUrl(clean);
+  const clean = normalizeAiBaseUrl(baseUrl || "");
   return clean.endsWith("/chat/completions") ? clean : `${clean}/chat/completions`;
 }
 
@@ -299,13 +319,11 @@ async function runAiConnectivityTest(
 ): Promise<{ ok: true; provider: AiProviderId; model: string; latency_ms: number }> {
   const provider = candidate?.provider ? normalizeProvider(candidate.provider) : (saved?.provider || "gemini");
   const desc = PROVIDER_BY_ID.get(provider)!;
-  const rawKey = typeof candidate?.api_key === "string" ? candidate.api_key.trim() : "";
+  const rawKey = readAiApiKey(candidate?.api_key);
   const apiKey = rawKey || (saved && (!candidate?.provider || saved.provider === provider) ? saved.api_key : "");
   if (!apiKey) throw new Error("enter the provider API key");
-  const model =
-    (typeof candidate?.model === "string" && candidate.model.trim()) ||
-    (saved?.provider === provider ? saved.model : "") ||
-    desc.default_model;
+  if (candidate?.model != null && typeof candidate.model !== "string") throw new Error("Invalid AI model identifier.");
+  const model = validateAiModel(candidate?.model?.trim() || (saved?.provider === provider ? saved.model : "") || desc.default_model);
   const baseUrl =
     provider === "custom"
       ? (typeof candidate?.base_url === "string" && candidate.base_url.trim()) || saved?.base_url || ""
@@ -346,7 +364,8 @@ async function runAiConnectivityTest(
     if (provider === "openrouter") {
       headers["X-Title"] = "Cutso";
     }
-    const res = await fetch(endpoint, {
+    const send = provider === "custom" ? fetchCustomAi : fetch;
+    const res = await send(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -601,7 +620,8 @@ export async function selectClipsWithAI(
     if (cfg.provider === "openai" || cfg.provider === "openrouter") {
       bodyPayload.response_format = { type: "json_object" };
     }
-    const res = await fetch(endpoint, {
+    const send = cfg.provider === "custom" ? fetchCustomAi : fetch;
+    const res = await send(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(bodyPayload),
@@ -700,7 +720,8 @@ ${JSON.stringify(texts)}`;
       headers.Authorization = `Bearer ${config.api_key}`;
     }
     const url = anthropic ? "https://api.anthropic.com/v1/messages" : resolveOpenAiEndpoint(config.provider, config.base_url);
-    const response = await fetch(url, {
+    const send = config.provider === "custom" ? fetchCustomAi : fetch;
+    const response = await send(url, {
       method: "POST", headers, signal: AbortSignal.timeout(60000),
       body: JSON.stringify({ model: config.model, ...(anthropic ? { max_tokens: 8192 } : {}),
         messages: [{ role: "user", content: prompt }] }),

@@ -44,13 +44,18 @@ import {
 import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, getAdminUsersPage, loadStore, newId, now, transaction, type Clip, type Render, type User, type Video } from "./src/store.js";
+import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Clip, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
 
 const app = express();
 app.set("trust proxy", true);
+app.set("json escape", true);
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  next();
+});
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
@@ -142,24 +147,22 @@ function ownVideo(videoId: string, uid: number): Video {
 }
 
 function ownClip(clipId: string, uid: number): Clip {
-  const c = db.clips.get(clipId);
+  const c = findOwnedClip(clipId, uid);
   if (!c) {
     const err = new Error("clip not found") as Error & { status?: number };
     err.status = 404;
     throw err;
   }
-  ownVideo(c.video_id, uid);
   return c;
 }
 
 function ownRender(renderId: string, uid: number): Render {
-  const r = db.renders.get(renderId);
+  const r = findOwnedRender(renderId, uid);
   if (!r) {
     const err = new Error("render not found") as Error & { status?: number };
     err.status = 404;
     throw err;
   }
-  ownClip(r.clip_id, uid);
   return r;
 }
 
@@ -439,13 +442,14 @@ app.get("/api/videos/thumb-proxy", currentUser, async (req: AuthedRequest, res) 
     return;
   }
   res.setHeader("Cache-Control", "private, max-age=300");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
   res.type(img.contentType).send(img.buf);
 });
 
 app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   try {
-    services.assertSafeExternalUrl(url);
+    services.assertValidVideoCandidateUrl(url);
     const existing = services.findDownloadedVideo(url, req.uid!);
     if (existing) {
       res.json({ video_id: existing.id, reused: true });
@@ -464,7 +468,7 @@ app.post("/api/videos", currentUser, async (req: AuthedRequest, res) => {
   const options = (req.body?.options && typeof req.body.options === "object") ? req.body.options : {};
   const rawMeta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
   try {
-    services.assertSafeExternalUrl(url);
+    services.assertValidVideoCandidateUrl(url);
     let existing = services.findDownloadedVideo(url, req.uid!);
     const verifiedMeta = existing ? undefined : await services.ensureSupportedVideoUrl(url, req.uid!, rawMeta);
     existing ??= services.findDownloadedVideo(url, req.uid!);
@@ -1056,7 +1060,11 @@ app.get("/api/settings/mcp", currentUser, (req: AuthedRequest, res) => {
 
 app.post("/api/settings/mcp/tokens", currentUser, (req: AuthedRequest, res) => {
   noStore(res);
-  const label = String(req.body?.label || "MCP Client");
+  const label: unknown = req.body?.label ?? "";
+  if (typeof label !== "string" || label.length > 60 || /[<>\x00-\x1f\x7f]/.test(label)) {
+    res.status(400).json({ detail: "Enter a token label of up to 60 characters without markup." });
+    return;
+  }
   res.json(createMcpToken(req.uid!, label));
 });
 
@@ -1293,6 +1301,7 @@ function deleteUserAccount(userId: number): void {
 // ---------- OAuth 2.1 consent (MCP clients) ----------
 
 app.get("/api/oauth/inspect", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   try {
     const info = validateAuthorizeRequest(req.query as Record<string, unknown>);
     res.json({ ok: true, ...info });
@@ -1302,6 +1311,7 @@ app.get("/api/oauth/inspect", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/oauth/approve", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   try {
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     res.json(approveOAuthAuthorization(req.uid!, body, auth.getRequestOrigin(req)));

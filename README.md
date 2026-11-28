@@ -12,8 +12,10 @@ The web interface is available in **Português (Brasil)** and **English** — us
   - The transcript always comes from the audio. YouTube captions are only a last-resort fallback when Whisper is not installed or fails (the video then shows a warning).
   - Whisper can misspell proper names and technical terms; you can edit the transcript in the video page.
 - **Clip selection**: a local heuristic engine (English + Portuguese) picks hooks from the transcript. If `GEMINI_API_KEY` is set, Gemini is used **only to choose and title the clips** (never to transcribe); if Gemini fails, Cutso falls back to the heuristic engine.
-- **YouTube & link support**: `yt-dlp` (with per-user `cookies.txt` uploaded in the web UI or `CUTSO_COOKIES`) plus HTTP/oEmbed fallbacks. Failures are logged and shown to the user.
+- **YouTube & link support**: `yt-dlp` (with per-user `cookies.txt` uploaded in the web UI or `CUTSO_COOKIES`) plus HTTPS and oEmbed fallbacks. Failures are logged and shown to the user.
 - **Built-in MCP server (`/mcp`)**: Streamable HTTP Model Context Protocol server with token management and session tracking in **Settings**. Supports a **Draft → MCP** workflow where Claude or another MCP client inspects drafts and transcripts, writes clips, renders MP4s and schedules posts.
+
+Video imports accept HTTPS on port 443 from supported platforms. For self-hosted files and platform CDNs outside the built-in list, add the trusted hostnames to `CUTSO_VIDEO_HOSTS` as a comma-separated list. Use exact hostnames for shared CDNs. Uploading a file remains available for other sources and for live sources that require FFmpeg to fetch the stream.
 
 ## Local development
 
@@ -77,7 +79,7 @@ directly, so they do not populate Cutso's per-segment layout.
   Its dependencies and model weights may have separate terms.
 
 The Docker image installs both CLIs and configures their executable paths.
-Rebuild and recreate the service with `docker compose up -d --build cutso` to
+Rebuild and recreate the service with `docker compose up -d --build` to
 update an existing deployment. The image includes PyAutoFlip's InsightFace detector and verifies its SHA-256 at build time. Other weights may download on first use. An
 unavailable engine falls back to standard framing with a render warning.
 
@@ -102,10 +104,12 @@ and the pip and npm download caches.
 
 The image installs `ffmpeg`, `yt-dlp` and `faster-whisper`, and bundles the Whisper model (build arg `WHISPER_MODEL`, default `small`). The build needs internet access to download it. Plan for roughly 2 GB of RAM while transcribing. `yt-dlp` breaks when YouTube changes; rebuild the image regularly to get a fresh version.
 
+The optional YouTube PO token provider needs access to the same loopback interface as Cutso's media proxy. Docker Compose shares Cutso's network namespace with the provider and binds both services' media endpoints to loopback.
+
 Server logs (`docker logs`) show download, transcription, render and scheduler errors with their reason.
 
 For an existing Compose deployment, rebuild and recreate the Cutso service
-with `docker compose up -d --build cutso`. This reuses the `cutso-data` volume.
+with `docker compose up -d --build`. This reuses the `cutso-data` volume.
 Verify OpenCV with:
 
 ```bash
@@ -130,6 +134,8 @@ To upgrade from JSON:
 ## MCP tools
 
 Connect any Streamable HTTP MCP client to `https://your-domain.com/mcp` with `Authorization: Bearer <token>` (tokens are created in **Settings** or via `CUTSO_MCP_TOKEN`).
+
+OAuth requires a registered client and S256 PKCE. Set `CUTSO_PUBLIC_URL` to the frontend origin, `CUTSO_OAUTH_REDIRECT_URIS` to the exact approved callback URLs, and `CUTSO_OAUTH_REGISTRATION_TOKEN` to a random secret of at least 32 characters. Provision the client with an authenticated `POST /register` and configure it with the returned client ID. Keep the registration secret on the provisioning side. OAuth access tokens expire after one hour. To enable refresh tokens, set `CUTSO_OAUTH_ALLOW_OFFLINE_ACCESS=1`, register the client with the `refresh_token` grant and `offline_access` scope, and request `offline_access` at consent. Reconnect existing OAuth clients after upgrading. The migration expires legacy access tokens associated with a refresh token or labeled with the old `OAuth: ` prefix.
 
 | Tool | Purpose |
 |---|---|

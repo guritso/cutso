@@ -67,7 +67,7 @@ export function isSafeRedirectTarget(url) {
     const parsed = new URL(url);
     return (
       parsed.protocol === "https:" ||
-      (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"))
+      (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]"))
     );
   } catch {
     return false;
@@ -76,10 +76,9 @@ export function isSafeRedirectTarget(url) {
 
 export function isValidVideoUrl(raw) {
   const u = String(raw || "").trim();
-  if (!u.startsWith("http://") && !u.startsWith("https://")) return false;
   try {
     const parsed = new URL(u);
-    if (parsed.username || parsed.password) return false;
+    if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password) return false;
     const host = (parsed.hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
     if (
       !host ||

@@ -243,6 +243,9 @@ export interface McpToken {
   token_hash: string;
   last_used_at: number | null;
   created_at: number;
+  expires_at?: number;
+  oauth_client_id?: string;
+  oauth_scope?: string;
 }
 
 export interface McpSession {
@@ -272,6 +275,7 @@ export interface OAuthClient {
   token_endpoint_auth_method: string;
   client_secret_hash: string | null;
   created_at: number;
+  scope?: string;
 }
 
 export interface OAuthRefreshToken {

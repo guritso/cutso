@@ -59,7 +59,7 @@ export async function viewSettings(freshToken = null) {
           <div class="section-bar section-bar-compact">
             <div>
               <h2 class="card-heading-sm">${I18N.ui("mcp_server_model_context_protocol")}</h2>
-              <div class="mut stage-sub-note">${I18N.ui("use_the_url_below_with_oauth_auto_detect_in_claude")}</div>
+              <div class="mut stage-sub-note">${I18N.ui("use_oauth_or_bearer_token")}</div>
             </div>
             <button type="button" class="btn ghost sm" id="refreshMcp">${iconLabel(ICONS.refresh, I18N.ui("refresh"))}</button>
           </div>
@@ -75,7 +75,7 @@ export async function viewSettings(freshToken = null) {
             <div>
               <label class="field-label" for="tokLabel">${I18N.ui("generate_bearer_token")}</label>
               <div class="row settings-mcp-input">
-                <input class="field" id="tokLabel" placeholder="${I18N.ui("e_g_claude_desktop_cursor")}">
+                <input class="field" id="tokLabel" maxlength="60" placeholder="${I18N.ui("e_g_claude_desktop_cursor")}">
                 <button type="button" class="btn sm" id="newTok">${I18N.ui("generate")}</button>
               </div>
             </div>
@@ -165,7 +165,7 @@ export async function viewSettings(freshToken = null) {
     try {
       const created = await api("/settings/mcp/tokens", {
         method: "POST",
-        body: { label: $("#tokLabel").value || "Cliente MCP" },
+        body: { label: $("#tokLabel").value },
       });
       toast(I18N.ui("mcp_token_created"));
       void viewSettings(created);

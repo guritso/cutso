@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PYTHON_BIN } from "./config.js";
 import type { LayoutSegment, SmartFramingEngine, SmartFramingOptions } from "./models.js";
+import { LOCAL_MEDIA_INPUT } from "./mediaInput.js";
 
 const execFileAsync = promisify(execFile);
 const SCRIPT = fileURLToPath(new URL("../scripts/smart_framing.py", import.meta.url));
@@ -150,7 +151,7 @@ export async function reframeExternally(
   const output = path.join(directory, "output.mp4");
   try {
     await runFramingEngine("ffmpeg", [
-      "-nostdin", "-v", "error", "-ss", start.toFixed(3), "-i", path.resolve(videoPath),
+      "-nostdin", "-v", "error", "-ss", start.toFixed(3), ...LOCAL_MEDIA_INPUT, "-i", path.resolve(videoPath),
       "-t", duration.toFixed(3), "-map", "0:v:0", "-map", "0:a:0?", "-vf", "fps=30",
       "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
       "-c:a", "aac", input,
@@ -166,7 +167,7 @@ export async function reframeExternally(
     }
     const { stdout } = await execFileAsync("ffprobe", [
       "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration",
-      "-of", "json", output,
+      "-of", "json", ...LOCAL_MEDIA_INPUT, output,
     ], { signal, timeout: 10_000 });
     const stream = JSON.parse(stdout).streams?.[0];
     if (!stream || Math.abs(stream.width / stream.height - 9 / 16) > 0.02 ||

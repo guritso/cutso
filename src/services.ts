@@ -12,6 +12,8 @@ import { getSecret, isAdmin, publicRenderUrl } from "./auth.js";
 import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
 import { checkPotProvider, getUserCookiesFilePath, getYouTubeCookieHeader, youtubeConsentCookies } from "./cookies.js";
 import { lastLine, log } from "./log.js";
+import { LOCAL_MEDIA_INPUT } from "./mediaInput.js";
+import { assertVideoSourceUrl, fetchMediaUrl, getMediaProxyUrl, isPlatformVideoUrl, ytDlpEnv } from "./mediaNetwork.js";
 import { assertSafeExternalUrl, extractYouTubeId } from "./net.js";
 import { getProvider } from "./providers.js";
 import { renderClip } from "./render.js";
@@ -626,8 +628,6 @@ export async function waitForKeyCondition<T>(
   });
 }
 
-export { assertSafeExternalUrl };
-
 export interface MediaProbe {
   title: string;
   author: string;
@@ -688,7 +688,7 @@ async function fetchYouTubeWatchHtml(
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   const combo = combineAbortSignals(AbortSignal.timeout(9000), workerSignal);
   try {
-    const pageRes = await fetch(`https://www.youtube.com/watch?v=${ytId}`, {
+    const pageRes = await fetchMediaUrl(`https://www.youtube.com/watch?v=${ytId}`, {
       headers: {
         "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
         Cookie: cookieHeader,
@@ -759,7 +759,7 @@ async function fetchYouTubePlayerJson(
       };
       if (c.useCookies && cookieHeader) headers.Cookie = cookieHeader;
 
-      const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+      const res = await fetchMediaUrl("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
         method: "POST",
         headers,
         body: JSON.stringify({
@@ -829,7 +829,7 @@ async function hasYtDlp(): Promise<boolean> {
   return ytDlpAvailableCache;
 }
 
-function buildYtDlpBaseArgs(
+async function buildYtDlpBaseArgs(
   userId?: number,
   opts: {
     quiet?: boolean;
@@ -840,8 +840,13 @@ function buildYtDlpBaseArgs(
     verbose?: boolean;
     impersonate?: string;
   } = {}
-): string[] {
+): Promise<string[]> {
   const args = [
+    "--ignore-config",
+    "--proxy", await getMediaProxyUrl(),
+    "--downloader", "native",
+    "--downloader-args", "ffmpeg_i:-protocol_whitelist pipe",
+    "--postprocessor-args", "ffmpeg_i:-protocol_whitelist file,pipe",
     "--no-playlist",
     "--js-runtimes",
     "node",
@@ -875,6 +880,8 @@ export class UnsupportedVideoUrlError extends Error {
   }
 }
 
+const DIRECT_VIDEO_FILE_RE = /\.(mp4|mov|webm|mkv|m4v)$/i;
+
 const NON_VIDEO_EXT_RE =
   /\.(?:jpe?g|png|gif|webp|svg|ico|bmp|pdf|zip|rar|7z|tar|gz|txt|csv|json|xml|css|js|mjs|woff2?|ttf|eot|exe|dmg|apk|ipa)$/i;
 
@@ -884,7 +891,7 @@ const PORTAL_ROOT_HOSTS_RE =
 const SEARCH_ENGINE_HOSTS_RE = /^(?:www\.)?(?:google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i;
 
 export function assertValidVideoCandidateUrl(rawUrl: string): URL {
-  const parsed = assertSafeExternalUrl(rawUrl);
+  const parsed = assertVideoSourceUrl(rawUrl);
   const host = parsed.hostname.toLowerCase();
   if (NON_VIDEO_EXT_RE.test(parsed.pathname)) {
     throw new UnsupportedVideoUrlError("Unsupported URL or no video found at this link.");
@@ -987,7 +994,7 @@ async function fetchKickThumbnail(rawUrl: string): Promise<{ thumbnail_url: stri
 
     const vodMatch = parsed.pathname.match(/\/videos\/([0-9a-f-]{8,})/i) || parsed.pathname.match(/^\/video\/([0-9a-f-]{8,})/i);
     if (vodMatch) {
-      const r = await fetch(`https://kick.com/api/v1/video/${encodeURIComponent(vodMatch[1])}`, {
+      const r = await fetchMediaUrl(`https://kick.com/api/v1/video/${encodeURIComponent(vodMatch[1])}`, {
         headers,
         signal: AbortSignal.timeout(6000),
       }).catch(() => null);
@@ -1014,7 +1021,7 @@ async function fetchKickThumbnail(rawUrl: string): Promise<{ thumbnail_url: stri
     const clipMatch = parsed.pathname.match(/\/clips\/([A-Za-z0-9_-]+)/i);
     const clipId = clipMatch?.[1] || parsed.searchParams.get("clip");
     if (clipId) {
-      const r = await fetch(`https://kick.com/api/v2/clips/${encodeURIComponent(clipId)}`, {
+      const r = await fetchMediaUrl(`https://kick.com/api/v2/clips/${encodeURIComponent(clipId)}`, {
         headers,
         signal: AbortSignal.timeout(6000),
       }).catch(() => null);
@@ -1036,7 +1043,7 @@ async function fetchKickThumbnail(rawUrl: string): Promise<{ thumbnail_url: stri
 
     const chanMatch = parsed.pathname.match(/^\/([A-Za-z0-9_-]+)\/?$/);
     if (chanMatch && !["categories", "browse", "following", "transactions"].includes(chanMatch[1].toLowerCase())) {
-      const r = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(chanMatch[1])}`, {
+      const r = await fetchMediaUrl(`https://kick.com/api/v2/channels/${encodeURIComponent(chanMatch[1])}`, {
         headers,
         signal: AbortSignal.timeout(6000),
       }).catch(() => null);
@@ -1067,7 +1074,7 @@ async function fetchKickThumbnail(rawUrl: string): Promise<{ thumbnail_url: stri
       }
     }
 
-    const pageRes = await fetch(rawUrl, {
+    const pageRes = await fetchMediaUrl(rawUrl, {
       headers: { ...headers, Accept: "text/html,application/xhtml+xml" },
       signal: AbortSignal.timeout(6000),
     }).catch(() => null);
@@ -1096,10 +1103,10 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
   if (!(await hasYtDlp())) {
     return { probe: null, error: "yt-dlp is not installed on the server" };
   }
-  const isYouTube = isYouTubeHost(assertSafeExternalUrl(url).hostname);
+  const isYouTube = isYouTubeHost(assertVideoSourceUrl(url).hostname);
   const pot = isYouTube ? await checkPotProvider() : undefined;
   const potUrl = pot?.available ? pot.url : undefined;
-  const hasCookies = Boolean(getUserCookiesFilePath(userId));
+  const hasCookies = isYouTube && Boolean(getUserCookiesFilePath(userId));
 
   const attempts: Array<{
     useCookies: boolean;
@@ -1115,12 +1122,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
           ...(hasCookies ? [{ useCookies: true, potUrl, ipv4: true }] : []),
         ]
       : [{ useCookies: true }]
-    : [
-        { useCookies: false },
-        ...(hasCookies ? [{ useCookies: true }] : []),
-        { useCookies: false, impersonate: "chrome" },
-        ...(hasCookies ? [{ useCookies: true, impersonate: "chrome" }] : []),
-      ];
+    : [{ useCookies: false }, { useCookies: false, impersonate: "chrome" }];
 
   let lastErr = "";
   for (let i = 0; i < attempts.length; i++) {
@@ -1129,7 +1131,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
       const args = [
         "--dump-single-json",
         "--no-download",
-        ...buildYtDlpBaseArgs(userId, {
+        ...await buildYtDlpBaseArgs(userId, {
           quiet: true,
           useCookies: att.useCookies,
           potUrl: att.potUrl,
@@ -1141,6 +1143,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
         url,
       ];
       const { stdout } = await execFileAsync("yt-dlp", args, {
+        env: ytDlpEnv(),
         timeout: 25000,
         maxBuffer: 10 * 1024 * 1024,
       });
@@ -1210,96 +1213,30 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
   };
 }
 
-async function fetchWithSafeRedirects(
-  initialUrl: string,
-  init: RequestInit,
-  maxRedirects = 3
-): Promise<Response> {
-  let currentUrl = initialUrl;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    assertSafeExternalUrl(currentUrl);
-    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      if (!loc) return res;
-      currentUrl = new URL(loc, currentUrl).toString();
-      continue;
-    }
-    return res;
-  }
-  throw new Error("too many redirects");
-}
-
 async function probeDirectMediaUrl(url: string): Promise<MediaProbe | null> {
-  const parsed = assertSafeExternalUrl(url);
-  const isDirectExt = /\.(mp4|mov|webm|mkv|m4v|m3u8|mpd)(\?|$)/i.test(url);
-
-  let contentType = "";
-  let headOk = false;
+  const parsed = assertVideoSourceUrl(url);
+  const isDirectFile = DIRECT_VIDEO_FILE_RE.test(parsed.pathname);
   try {
-    const head = await fetchWithSafeRedirects(url, {
+    const head = await fetchMediaUrl(url, {
       method: "HEAD",
       headers: { "User-Agent": BROWSER_UA },
       signal: AbortSignal.timeout(5000),
     });
-    headOk = head.ok;
-    contentType = (head.headers.get("content-type") || "").toLowerCase();
-  } catch {
-    // Some CDNs block HEAD; fall through if extension matches direct media
-  }
-
-  const isMediaContentType =
-    contentType.startsWith("video/") ||
-    contentType.startsWith("audio/") ||
-    contentType.includes("mpegurl") ||
-    contentType.includes("dash+xml") ||
-    (isDirectExt && contentType.includes("octet-stream"));
-
-  if (!isMediaContentType && !(isDirectExt && (headOk || !contentType))) {
-    return null;
-  }
-
-  let duration = 0;
-  let duration_detected = false;
-  let resolution: string | null = null;
-  try {
-    const { stdout } = await execFileAsync(
-      "ffprobe",
-      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", url],
-      { timeout: 10000 }
-    );
-    const ff = JSON.parse(stdout) as {
-      format?: { duration?: string };
-      streams?: Array<{ codec_type?: string; height?: number }>;
-    };
-    const streams = ff?.streams || [];
-    if (streams.length > 0) {
-      const dur = Number(ff?.format?.duration || 0);
-      if (Number.isFinite(dur) && dur > 0) {
-        duration = Math.round(dur);
-        duration_detected = true;
-      }
-      const vs = streams.find((s) => s.codec_type === "video");
-      if (vs?.height) resolution = `${vs.height}p`;
-    }
-  } catch {
-    if (!headOk || !isMediaContentType) {
+    const contentType = head.headers.get("content-type")?.toLowerCase() || "";
+    if (!head.ok || !(contentType.startsWith("video/") || (isDirectFile && contentType.includes("octet-stream")))) {
       return null;
     }
-  }
-
-  if (!duration_detected && !headOk) {
+    return {
+      title: parsed.hostname + parsed.pathname,
+      author: "External link",
+      duration: 180,
+      duration_detected: false,
+      resolution: null,
+      thumbnail_url: null,
+    };
+  } catch {
     return null;
   }
-
-  return {
-    title: parsed.hostname + parsed.pathname,
-    author: "External link",
-    duration: duration > 0 ? duration : 180,
-    duration_detected,
-    resolution,
-    thumbnail_url: null,
-  };
 }
 
 const verifiedProbeCache = new Map<string, { probe: MediaProbe; expiresAt: number }>();
@@ -1352,9 +1289,6 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
   if (direct) {
     return finalizeProbeResult(url, direct, userId);
   }
-  if (isDirectVideoFile) {
-    throw new UnsupportedVideoUrlError("Could not load video from this URL.");
-  }
 
   let title = parsed.hostname + parsed.pathname;
   let author = "External link";
@@ -1398,7 +1332,7 @@ export async function probeUrlMetadata(url: string, userId?: number): Promise<Me
   if (ytId) {
     let oembedOk = false;
     try {
-      const oe = await fetch(
+      const oe = await fetchMediaUrl(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
         { signal: AbortSignal.timeout(6000) }
       );
@@ -1544,10 +1478,10 @@ async function fetchYouTubeTranscript(
       tracks.find((t) => t.kind !== "asr") ||
       tracks[0];
 
-    if (!track?.baseUrl) return null;
+    if (!track?.baseUrl || !isYouTubeHost(assertVideoSourceUrl(track.baseUrl).hostname)) return null;
 
     const capCombo = combineAbortSignals(AbortSignal.timeout(8000), workerSignal);
-    const capRes = await fetch(track.baseUrl, {
+    const capRes = await fetchMediaUrl(track.baseUrl, {
       headers: {
         Cookie: cookieHeader,
         "User-Agent":
@@ -1648,7 +1582,7 @@ async function isValidLocalMedia(filePath: string, expectedDuration?: number): P
     if (!st.isFile() || st.size < 2048) return false;
     const { stdout } = await execFileAsync(
       "ffprobe",
-      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath],
+      ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", ...LOCAL_MEDIA_INPUT, filePath],
       { timeout: 10000 }
     );
     const parsed = JSON.parse(stdout) as {
@@ -1705,19 +1639,22 @@ async function probeLocalMedia(filePath: string): Promise<{
       "json",
       "-show_format",
       "-show_streams",
+      ...LOCAL_MEDIA_INPUT,
       filePath,
     ], { timeout: 10_000 });
     const parsed = JSON.parse(stdout) as {
       format?: { duration?: string };
       streams?: Array<{ codec_type?: string; height?: number }>;
     };
-    const dur = Number(parsed?.format?.duration || 0);
-    const vs = parsed?.streams?.find((s) => s.codec_type === "video");
-    const h = vs?.height;
-    const resolution = h ? `${h}p` : null;
-    return { duration: dur > 0 ? dur : 60, resolution };
+    const streams = parsed.streams ?? [];
+    if (!streams.some((stream) => stream.codec_type === "audio" || stream.codec_type === "video")) {
+      throw new Error("No playable media streams");
+    }
+    const duration = Number(parsed.format?.duration || 0);
+    const height = streams.find((stream) => stream.codec_type === "video")?.height;
+    return { duration: Number.isFinite(duration) && duration > 0 ? duration : 60, resolution: height ? `${height}p` : null };
   } catch {
-    return { duration: 60, resolution: null };
+    throw new Error("Unsupported or invalid media file.");
   }
 }
 
@@ -1730,6 +1667,7 @@ async function extractThumbnail(videoPath: string, thumbPath: string, duration: 
       "error",
       "-ss",
       seek.toFixed(2),
+      ...LOCAL_MEDIA_INPUT,
       "-i",
       videoPath,
       "-frames:v",
@@ -2846,16 +2784,31 @@ export async function fetchSafeImageBuffer(
     } else if (/kick\.com$/i.test(new URL(url).hostname)) {
       headers.Referer = "https://kick.com/";
     }
-    const res = await fetchWithSafeRedirects(url, {
+    const res = await fetchMediaUrl(url, {
       headers,
       signal: AbortSignal.timeout(7000),
     });
-    if (!res.ok) return null;
+    const maxBytes = 5 * 1024 * 1024;
     const rawCt = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    const lenHeader = Number(res.headers.get("content-length") || 0);
-    if (lenHeader > 5 * 1024 * 1024) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < 300 || buf.length > 5 * 1024 * 1024) return null;
+    if (!res.ok || !res.body || Number(res.headers.get("content-length") || 0) > maxBytes) {
+      await res.body?.cancel();
+      return null;
+    }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    if (size < 300) return null;
+    const buf = Buffer.concat(chunks, size);
     const detectedCt =
       buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP"
         ? "image/webp"
@@ -2863,7 +2816,7 @@ export async function fetchSafeImageBuffer(
           ? "image/png"
           : buf[0] === 0xff && buf[1] === 0xd8
             ? "image/jpeg"
-            : rawCt.startsWith("image/")
+            : ["image/avif", "image/gif", "image/apng", "image/webp", "image/png", "image/jpeg"].includes(rawCt)
               ? rawCt
               : "";
     if (!detectedCt) return null;
@@ -2899,9 +2852,10 @@ async function tryDownloadDirectMedia(
   const partPath = `${destPath}.part`;
   let outStream: fs.WriteStream | null = null;
   try {
-    assertSafeExternalUrl(url);
+    const parsed = assertVideoSourceUrl(url);
+    if (isPlatformVideoUrl(parsed) && !DIRECT_VIDEO_FILE_RE.test(parsed.pathname)) return false;
     const headCombo = combineAbortSignals(AbortSignal.timeout(5000), workerSignal);
-    const head = await fetchWithSafeRedirects(url, {
+    const head = await fetchMediaUrl(url, {
       method: "HEAD",
       headers: { "User-Agent": BROWSER_UA },
       signal: headCombo.signal,
@@ -2911,20 +2865,26 @@ async function tryDownloadDirectMedia(
     if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
     const ct = (head?.headers.get("content-type") || "").toLowerCase();
     const isMediaUrl =
-      ct.startsWith("video/") || /\.(mp4|mov|webm|mkv)(\?|$)/i.test(url);
+      ct.startsWith("video/") || DIRECT_VIDEO_FILE_RE.test(parsed.pathname);
     if (!isMediaUrl) return false;
 
     const dlCombo = combineAbortSignals(AbortSignal.timeout(120_000), workerSignal);
-    const res = await fetchWithSafeRedirects(url, {
+    const res = await fetchMediaUrl(url, {
       headers: { "User-Agent": BROWSER_UA },
       signal: dlCombo.signal,
     });
     try {
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-      if (!res.ok || !res.body) return false;
+      if (!res.ok || !res.body) {
+        await res.body?.cancel();
+        return false;
+      }
       const len = Number(res.headers.get("content-length") || 0);
       const maxBytes = 200 * 1024 * 1024;
-      if (len > maxBytes) return false;
+      if (len > maxBytes) {
+        await res.body.cancel();
+        return false;
+      }
 
       outStream = fs.createWriteStream(partPath);
       const reader = res.body.getReader();
@@ -2955,6 +2915,7 @@ async function tryDownloadDirectMedia(
       });
       outStream = null;
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+      if (!(await isValidLocalMedia(partPath))) return false;
       fs.renameSync(partPath, destPath);
       onProgress?.(100, 0);
       return true;
@@ -2962,12 +2923,13 @@ async function tryDownloadDirectMedia(
       dlCombo.cleanup();
     }
   } catch (err) {
-    if (outStream) outStream.destroy();
-    fs.rmSync(partPath, { force: true });
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
     }
     return false;
+  } finally {
+    outStream?.destroy();
+    fs.rmSync(partPath, { force: true });
   }
 }
 
@@ -3063,7 +3025,7 @@ async function embeddedCaptions(media: string, target: string, duration: number,
   const dir = fs.mkdtempSync(path.join(path.dirname(media), "embedded-"));
   try {
     const probe = await execFileAsync("ffprobe", ["-v", "error", "-select_streams", "s",
-      "-show_entries", "stream=index:stream_tags=language", "-of", "json", media], { timeout: 15000, signal });
+      "-show_entries", "stream=index:stream_tags=language", "-of", "json", ...LOCAL_MEDIA_INPUT, media], { timeout: 15000, signal });
     const streams: { index: number; tags?: { language?: string } }[] = JSON.parse(probe.stdout).streams ?? [];
     const candidates = streams.map(stream => {
       let language = "und";
@@ -3073,7 +3035,7 @@ async function embeddedCaptions(media: string, target: string, duration: number,
     for (const stream of candidates) {
       const file = path.join(dir, "subs." + stream.language + ".srt");
       try {
-        await execFileAsync("ffmpeg", ["-v", "error", "-y", "-i", media, "-map", "0:" + stream.index, file], { timeout: 60000, signal });
+        await execFileAsync("ffmpeg", ["-v", "error", "-y", ...LOCAL_MEDIA_INPUT, "-i", media, "-map", "0:" + stream.index, file], { timeout: 60000, signal });
         const transcript = parseSubtitleFileToTranscript(file, duration);
         if (transcript) return { ...transcript, source: "embedded" };
       } catch {
@@ -3099,15 +3061,13 @@ async function downloadSubsWithYtDlp(
 ): Promise<Transcript | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   if (!(await hasYtDlp())) return null;
-  assertSafeExternalUrl(url);
-
-  const pot = await checkPotProvider();
-  const potUrl = pot.available ? pot.url : undefined;
-  const hasCookies = Boolean(getUserCookiesFilePath(userId));
-  const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+  const isYouTube = isYouTubeHost(assertVideoSourceUrl(url).hostname);
+  const pot = isYouTube ? await checkPotProvider() : undefined;
+  const potUrl = pot?.available ? pot.url : undefined;
+  const hasCookies = isYouTube && Boolean(getUserCookiesFilePath(userId));
   const strategies: Array<{ useCookies: boolean; extractorArgs?: string; potUrl?: string; ipv4?: boolean }> = potUrl
     ? [{ useCookies: false, potUrl }]
-    : [{ useCookies: true }];
+    : [{ useCookies: hasCookies }];
   if (isYouTube) {
     if (potUrl) {
       strategies.push({
@@ -3145,7 +3105,7 @@ async function downloadSubsWithYtDlp(
     for (const strat of strategies) {
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
       cleanupSubs();
-      const baseArgs = buildYtDlpBaseArgs(userId, {
+      const baseArgs = await buildYtDlpBaseArgs(userId, {
         useCookies: strat.useCookies,
         extractorArgs: strat.extractorArgs,
         potUrl: strat.potUrl,
@@ -3162,13 +3122,13 @@ async function downloadSubsWithYtDlp(
             target ? target + "," + target + "-.*,.*-orig" : isYouTube ? ".*-orig,pt,pt-BR,pt-PT,en,en-US,en-GB,es,es-419,es-ES,es-MX" : "pt.*,en.*,es.*",
             "--sub-format",
             "srv1/vtt/srt",
-            "--ignore-config",
             ...baseArgs,
             "-o",
             outTpl,
+            "--",
             url,
           ],
-          { timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
+          { env: ytDlpEnv(), timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
         );
       } catch (err) {
         if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
@@ -3378,6 +3338,7 @@ function runYtDlpWithProgress(
   return new Promise((resolve, reject) => {
     const useProcessGroup = process.platform !== "win32";
     const child = spawn("yt-dlp", args, {
+      env: ytDlpEnv(),
       detached: useProcessGroup,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -3538,12 +3499,15 @@ async function downloadMediaWithYtDlp(
       errorDetail: "yt-dlp binary not found in PATH",
     };
   }
-  const { hostname } = assertSafeExternalUrl(url);
+  const { hostname } = assertValidVideoCandidateUrl(url);
   const isYouTube = isYouTubeHost(hostname);
   const isTwitchOrKick = /(?:^|\.)(?:twitch\.tv|kick\.com)\.?$/i.test(hostname);
 
+  const protocolFilter = "[protocol~='^(https|m3u8(_native)?|http_dash_segments(_generator)?)$']";
   const formatSelector =
-    "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b";
+    `bv*[height<=1080][ext=mp4]${protocolFilter}+ba[ext=m4a]${protocolFilter}/` +
+    `bv*[height<=1080]${protocolFilter}+ba${protocolFilter}/b[height<=1080]${protocolFilter}/` +
+    `bv*${protocolFilter}+ba${protocolFilter}/b${protocolFilter}`;
   const maxFileSize = process.env.CUTSO_MAX_DOWNLOAD_SIZE || "1500M";
   const configuredTimeout = Number(process.env.CUTSO_DOWNLOAD_TIMEOUT);
   const timeoutSec = Number.isInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 2_147_483
@@ -3551,7 +3515,7 @@ async function downloadMediaWithYtDlp(
     : isTwitchOrKick ? 3600 : 600;
   const pot = isYouTube ? await checkPotProvider() : undefined;
   const potUrl = pot?.available ? pot.url : undefined;
-  const hasCookies = Boolean(getUserCookiesFilePath(userId));
+  const hasCookies = isYouTube && Boolean(getUserCookiesFilePath(userId));
 
   const strategies: Array<{
     useCookies: boolean;
@@ -3598,9 +3562,6 @@ async function downloadMediaWithYtDlp(
     });
   } else {
     strategies.push({ useCookies: false, impersonate: "chrome", label: "impersonate-chrome" });
-    if (hasCookies) {
-      strategies.push({ useCookies: true, impersonate: "chrome", label: "cookies-impersonate" });
-    }
   }
 
   let lastReason = "unknown error";
@@ -3610,7 +3571,7 @@ async function downloadMediaWithYtDlp(
       throw new ShutdownInterruptedError();
     }
     const strat = strategies[i];
-    const baseArgs = buildYtDlpBaseArgs(userId, {
+    const baseArgs = await buildYtDlpBaseArgs(userId, {
       useCookies: strat.useCookies,
       extractorArgs: strat.extractorArgs,
       potUrl: strat.potUrl,
@@ -3639,7 +3600,6 @@ async function downloadMediaWithYtDlp(
           "download:CUTSO_DL:%(progress._percent_str)s:%(progress.downloaded_bytes|0)s:%(progress.total_bytes|0)s:%(progress.total_bytes_estimate|0)s:%(progress.eta|0)s",
           "--progress-template",
           "postprocess:CUTSO_POSTPROCESS:%(progress.status)s",
-          "--ignore-config",
           ...baseArgs,
           "-o",
           destPath,
@@ -3748,20 +3708,13 @@ export function addVideoUrl(
   preloadedMeta?: Partial<MediaProbe>
 ): { video_id: string; job_id: string } {
   assertAcceptingNewJobs();
+  const parsed = assertValidVideoCandidateUrl(url);
   ensureDirs();
   const validatedOptions = validateAndSanitizeAnalysisOptions(options as Record<string, unknown>);
   const vid = newId();
   const jid = newId();
   const ts = now();
-  let title = preloadedMeta?.title || url;
-  if (!preloadedMeta?.title) {
-    try {
-      const parsed = new URL(url);
-      title = parsed.hostname + parsed.pathname;
-    } catch {
-      // keep raw url
-    }
-  }
+  const title = preloadedMeta?.title || parsed.hostname + parsed.pathname;
 
   const video: Video = {
     id: vid,
@@ -3836,7 +3789,10 @@ export async function addVideoFile(
   fs.copyFileSync(filePath, dest);
 
   const sizeMb = (fs.statSync(dest).size / 1_048_576).toFixed(1);
-  const media = await probeLocalMedia(dest);
+  const media = await probeLocalMedia(dest).catch((error: unknown) => {
+    fs.rmSync(vDir, { recursive: true, force: true });
+    throw error;
+  });
   const thumbPath = path.join(vDir, "thumb.jpg");
   const hasThumb = await extractThumbnail(dest, thumbPath, media.duration);
 

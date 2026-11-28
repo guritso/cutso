@@ -1,43 +1,39 @@
+import type { LookupAddress } from "node:dns";
+import { lookup } from "node:dns/promises";
+import { request as httpsRequest } from "node:https";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { Readable } from "node:stream";
+
+const reservedAddresses = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["168.63.129.16", 32], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
+  ["203.0.113.0", 24], ["224.0.0.0", 3],
+] as const) {
+  reservedAddresses.addSubnet(address, prefix, "ipv4");
+}
+for (const [address, prefix] of [
+  ["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20],
+] as const) {
+  reservedAddresses.addSubnet(address, prefix, "ipv6");
+}
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+
+function bareHostname(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+}
+
 export function isPrivateOrLocalHost(hostname: string): boolean {
-  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  if (
-    !h ||
-    h === "localhost" ||
-    h.endsWith(".localhost") ||
-    h.endsWith(".local") ||
-    h.endsWith(".internal") ||
-    h === "::1" ||
-    h === "0:0:0:0:0:0:0:1"
-  ) {
-    return true;
+  const host = bareHostname(hostname);
+  const family = isIP(host);
+  if (family === 4) return reservedAddresses.check(host, "ipv4");
+  if (family === 6) {
+    return !globalV6.check(host, "ipv6") || reservedAddresses.check(host, "ipv6");
   }
-  if (/^f[cd][0-9a-f]{2}:/i.test(h) || /^fe[89ab][0-9a-f]:/i.test(h)) return true;
-  const v4MappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (v4MappedHex) {
-    const hi = parseInt(v4MappedHex[1], 16);
-    const lo = parseInt(v4MappedHex[2], 16);
-    const mappedIp = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    return isPrivateOrLocalHost(mappedIp);
-  }
-  const v4MappedDot = h.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
-  if (v4MappedDot) return isPrivateOrLocalHost(v4MappedDot[1]);
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return !host.includes(".") || /\.(localhost|local|internal|lan|home\.arpa)$/.test(host);
 }
 
 export function assertSafeExternalUrl(rawUrl: string): URL {
@@ -57,6 +53,98 @@ export function assertSafeExternalUrl(rawUrl: string): URL {
     throw new Error("private or local network address not allowed");
   }
   return parsed;
+}
+
+export async function resolvePublicAddresses(url: URL): Promise<LookupAddress[]> {
+  const hostname = bareHostname(url.hostname);
+  const family = isIP(hostname);
+  const addresses = family ? [{ address: hostname, family }] : await lookup(hostname + ".", { all: true });
+  if (!addresses.length || addresses.some(({ address }) => isPrivateOrLocalHost(address))) {
+    throw new Error("private or local network address not allowed");
+  }
+  return addresses;
+}
+
+export function pinnedLookup(addresses: LookupAddress[]): LookupFunction {
+  return (_hostname, options, callback) => {
+    if (options.all) callback(null, addresses);
+    else callback(null, addresses[0].address, addresses[0].family);
+  };
+}
+
+type PublicRequest = Pick<RequestInit, "method" | "headers" | "signal"> & { body?: string };
+type UrlPolicy = (url: string) => URL;
+
+async function requestPublicUrl(url: URL, init: PublicRequest, headers: Headers): Promise<IncomingMessage> {
+  const signal = init.signal ?? AbortSignal.timeout(10_000);
+  const addresses = await lookupWithAbort(resolvePublicAddresses(url), signal);
+  signal.throwIfAborted();
+  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const wireHeaders = Object.fromEntries(headers);
+  if (init.body !== undefined) wireHeaders["content-length"] = String(Buffer.byteLength(init.body));
+  return new Promise((resolve, reject) => {
+    const outbound = request(url, {
+      agent: false,
+      lookup: pinnedLookup(addresses),
+      method: init.method,
+      headers: wireHeaders,
+      signal,
+    }, resolve);
+    outbound.once("error", reject);
+    outbound.end(init.body);
+  });
+}
+
+async function lookupWithAbort<T>(lookupResult: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: () => void = () => {};
+  try {
+    return await Promise.race([
+      lookupResult,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason);
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+export async function fetchPublicUrl(
+  rawUrl: string,
+  init: PublicRequest = {},
+  policy: UrlPolicy = assertSafeExternalUrl,
+  maxRedirects = 3
+): Promise<Response> {
+  let url = policy(rawUrl);
+  const headers = new Headers(init.headers);
+  headers.set("Accept-Encoding", "identity");
+  for (let hop = 0; ; hop++) {
+    const message = await requestPublicUrl(url, init, headers);
+    const status = message.statusCode ?? 502;
+    const location = message.headers.location;
+    if (location && [301, 302, 303, 307, 308].includes(status)) {
+      message.destroy();
+      if (hop >= maxRedirects) throw new Error("too many redirects");
+      const next = policy(new URL(location, url).href);
+      if (next.origin !== url.origin) {
+        for (const name of ["Authorization", "Cookie", "Referer", "X-API-Key"]) headers.delete(name);
+      }
+      url = next;
+      continue;
+    }
+    const responseHeaders = new Headers();
+    for (const [name, value] of Object.entries(message.headers)) {
+      if (value !== undefined) responseHeaders.set(name, Array.isArray(value) ? value.join(", ") : value);
+    }
+    const noBody = init.method === "HEAD" || [204, 205, 304].includes(status);
+    if (noBody) message.resume();
+    return new Response(noBody ? null : Readable.toWeb(message) as unknown as BodyInit, {
+      status,
+      headers: responseHeaders,
+    });
+  }
 }
 
 export function extractYouTubeId(rawUrl: string): string | null {
