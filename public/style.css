@@ -1218,15 +1218,23 @@ input[type="range"] {
 
 .summary-video {
   display: flex;
+  flex-direction: column;
   gap: 10px;
-  align-items: center;
+  align-items: stretch;
   overflow-wrap: anywhere;
 }
 
+.summary-video > .grow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .summary-thumb {
-  width: 72px;
+  width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--bg-elev);
   flex-shrink: 0;
@@ -1236,6 +1244,7 @@ input[type="range"] {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
 }
 
 .summary-kv {
@@ -1628,11 +1637,7 @@ input[type="range"] {
 .live-stage-bg {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  filter: blur(18px) brightness(0.62);
-  transform: scale(1.16);
+  background: radial-gradient(circle at 50% 45%, #1d2130 0%, #07080c 82%);
   pointer-events: none;
 }
 
@@ -1648,32 +1653,18 @@ input[type="range"] {
   justify-content: center;
 }
 
-.live-stage-media {
+.live-stage-frame {
   width: 100%;
   height: 100%;
-  display: block;
-  object-fit: cover;
-  object-position: 50% 50%;
+  background: radial-gradient(circle at 50% 35%, #171a24 0%, #090a0f 78%);
 }
 
-.live-stage-916.is-blur .live-stage-media {
-  object-fit: contain;
-  object-position: 50% 50%;
-}
-
-.live-stage-placeholder {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 16px;
-  text-align: center;
-  background: radial-gradient(circle at 50% 35%, #1c1f2b 0%, #090a0f 75%);
-  color: var(--mut);
-  font-size: 12.5px;
+.live-stage-916.is-blur .live-stage-frame {
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: radial-gradient(circle at 50% 45%, #202433 0%, #0f1119 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .live-overlay-title {
@@ -2420,6 +2411,9 @@ input[type="range"] {
   }
   .summary-card {
     grid-column: 1 / -1;
+  }
+  .summary-thumb {
+    max-width: 360px;
   }
   .clip-editor-body {
     grid-template-columns: 1fr;

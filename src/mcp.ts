@@ -450,7 +450,7 @@ const MCP_TOOLS = [
   {
     name: "get_video_config_and_transcript",
     description:
-      "Fetches video metadata, active analysis_engine, settings (trim_start, trim_end, focus, min_len, max_len, mode, caption_style, show_credits, skip_transcription), and the full timestamped transcript.",
+      "Fetches video metadata, active analysis_engine, settings (trim_start, trim_end, focus, min_len, max_len, auto_render_on_ai, smart_framing, mode, caption_style, caption_position, caption_size, show_title, title_position, title_duration, title_background, show_credits, skip_transcription), queue info, warnings, and the full timestamped transcript.",
     inputSchema: {
       type: "object",
       properties: {
@@ -484,6 +484,9 @@ const MCP_TOOLS = [
           description: "Legacy parameter (prefer 'selection'): true equals selection='manual' (default) and false equals selection='ai'.",
         },
         skip_transcription: { type: "boolean", description: "If true, skips audio transcription (ideal for speech-free videos)." },
+        auto_render_on_ai: { type: "boolean", description: "If true (only applies when selection='ai'), automatically queues 9:16 renders for all selected clips when AI selection succeeds." },
+        trim_start: { type: "number", minimum: 0, description: "Optional start timestamp in seconds to restrict clip analysis/extraction." },
+        trim_end: { type: "number", exclusiveMinimum: 0, description: "Optional end timestamp in seconds (must be > trim_start) to restrict clip analysis/extraction." },
         focus: { type: "string", enum: ["viral", "humor", "podcast", "dicas", "polemicas", "custom"] },
         custom_prompt: { type: "string" },
         min_len: { type: "number", description: "Minimum clip duration in seconds (5 to 600; must be <= max_len)." },
@@ -568,16 +571,19 @@ const MCP_TOOLS = [
   {
     name: "generate_clips_with_ai",
     description:
-      "Runs automatic clip selection from the existing transcript using the server-configured AI provider or falling back to the local heuristic engine. Replaces existing clips.",
+      "Runs automatic clip selection from the existing transcript using the server-configured AI provider or falling back to the local heuristic engine. Replaces existing clips. Optionally queues renders for all clips if auto_render_on_ai=true and AI succeeds.",
     inputSchema: {
       type: "object",
       properties: {
         video_id: { type: "string", description: "Video or draft ID." },
         focus: { type: "string", enum: ["viral", "humor", "podcast", "dicas", "polemicas", "custom"] },
         custom_prompt: { type: "string" },
-        min_len: { type: "number" },
-        max_len: { type: "number" },
-        max_clips: { type: "number" },
+        trim_start: { type: "number", minimum: 0, description: "Optional start timestamp in seconds to restrict clip selection." },
+        trim_end: { type: "number", exclusiveMinimum: 0, description: "Optional end timestamp in seconds (must be > trim_start)." },
+        min_len: { type: "number", description: "Minimum clip duration in seconds (5 to 600)." },
+        max_len: { type: "number", description: "Maximum clip duration in seconds (5 to 600)." },
+        max_clips: { type: "number", description: "Maximum number of clips (integer 1 to 20)." },
+        auto_render_on_ai: { type: "boolean", description: "If true, automatically queues 9:16 renders for selected clips when AI selection succeeds." },
       },
       required: ["video_id"],
       additionalProperties: false,
@@ -620,8 +626,14 @@ const MCP_TOOLS = [
     name: "save_caption_translation",
     description: "Save translated subtitles in the requested language. Pass one text per source segment in order and the revision from get_video_config_and_transcript.",
     inputSchema: {
-      type: "object", properties: { video_id: { type: "string" }, revision: { type: "string" }, texts: { type: "array", items: { type: "string" } } },
+      type: "object",
+      properties: {
+        video_id: { type: "string" },
+        revision: { type: "string" },
+        texts: { type: "array", items: { type: "string" } },
+      },
       required: ["video_id", "revision", "texts"],
+      additionalProperties: false,
     },
   },
   {
@@ -685,10 +697,10 @@ const MCP_TOOLS = [
         description: { type: "string" },
         hashtags: { type: "string" },
         mode: { type: "string", enum: ["fill", "blur"] },
-        smart_framing: { type: "string", enum: ["off", "auto"], description: "Optional automatic face framing. Defaults to the inherited setting or off." },
+        smart_framing: { type: "string", enum: ["default", "off", "auto"], description: "Optional automatic face framing override: 'auto', 'off', or 'default' (clears per-clip override to inherit the parent video's setting)." },
         face_min_height: { type: "number", exclusiveMinimum: 0, maximum: 1, description: "Minimum face height as a fraction of the frame. Default 0.1." },
         min_segment: { type: "number", exclusiveMinimum: 0, description: "Minimum automatic layout segment duration in seconds. Default 2." },
-        crop_x: { type: "number" },
+        crop_x: { type: "number", minimum: 0, maximum: 1, description: "Horizontal crop alignment from 0.0 (left) to 1.0 (right)." },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
         caption_position: { type: "string", enum: ["auto", "bottom", "center"] },
@@ -748,6 +760,37 @@ const MCP_TOOLS = [
     },
     _meta: UI_TOOL_META,
     execution: { taskSupport: "optional" },
+  },
+  {
+    name: "render_all_clips",
+    description:
+      "Queues 9:16 vertical MP4 renders for all clips of a video (matching the UI 'Render all' action). Uses each clip's saved visual/framing settings by default, or applies optional overrides across all clips. Monitor queued renders with list_renders, get_job_status, or wait_for_job.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        video_id: { type: "string", description: "Video ID whose clips should be rendered." },
+        only_unrendered: { type: "boolean", description: "If true, skips clips that already have a queued, processing, or completed render (default: false)." },
+        mode: { type: "string", enum: ["fill", "blur"] },
+        smart_framing: { type: "string", enum: ["off", "auto"], description: "Overrides framing for all queued renders." },
+        face_min_height: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+        min_segment: { type: "number", exclusiveMinimum: 0 },
+        crop_x: { type: "number", minimum: 0, maximum: 1 },
+        captions: { type: "boolean" },
+        caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
+        caption_position: { type: "string", enum: ["auto", "bottom", "center"] },
+        caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
+        uppercase: { type: "boolean" },
+        show_title: { type: "boolean" },
+        title_position: { type: "string", enum: ["top", "center", "bottom"] },
+        title_duration: { type: "string", enum: ["always", "start"] },
+        title_background: { type: "string", enum: ["none", "dark", "accent"] },
+        show_credits: { type: "boolean" },
+        credits_text: { type: "string" },
+      },
+      required: ["video_id"],
+      additionalProperties: false,
+    },
+    _meta: UI_TOOL_META,
   },
   {
     name: "get_job_status",
@@ -991,6 +1034,7 @@ async function executeMcpTool(
             clips_count: services.listClips(v.id).length,
             error: admin ? v.error : services.sanitizeErrorForUser(v.error),
             error_detail: admin ? (v.error_detail ?? null) : null,
+            warning: admin ? (v.warning ?? null) : services.sanitizeWarningForUser(v.warning),
             options: v.options,
             created_at: v.created_at,
           };
@@ -1013,6 +1057,8 @@ async function executeMcpTool(
       };
       const p = services.getVideoProgressInfo(v, admin);
       const rawSrc = tr.source || "none";
+      const existingClips = services.listClips(v.id, sort);
+      const hasRenders = existingClips.some((c) => db.renders.where("clip_id", c.id).length > 0);
       return {
         video_id: v.id,
         title: v.title,
@@ -1025,10 +1071,11 @@ async function executeMcpTool(
         analysis_engine: services.resolveAnalysisEngine(v),
         ai_label: v.ai_label ?? null,
         has_real_media: v.has_real_media,
+        has_renders: hasRenders,
         error: admin ? v.error : services.sanitizeErrorForUser(v.error),
         error_detail: admin ? (v.error_detail ?? null) : null,
         warning: admin ? (v.warning ?? null) : services.sanitizeWarningForUser(v.warning),
-        options: { smart_framing: "off", ...v.options },
+        options: { smart_framing: "off", caption_position: "auto", ...v.options },
         smart_framing: v.options.smart_framing ?? "off",
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
@@ -1044,24 +1091,28 @@ async function executeMcpTool(
             text: s.text,
           })),
         },
-        existing_clips: services.listClips(v.id, sort),
+        existing_clips: existingClips,
       };
     }
 
     case "add_video_url": {
       const url = String(args.url || "").trim();
       services.assertSafeExternalUrl(url);
+      const admin = auth.isAdmin(uid);
       const opts = services.validateAndSanitizeAnalysisOptions(args, {
         save_as_draft: true,
         skip_transcription: false,
+        auto_render_on_ai: false,
         focus: "viral",
         custom_prompt: "",
         min_len: 30,
         max_len: 90,
         max_clips: 8,
+        smart_framing: "off",
         mode: "fill",
         captions: true,
         caption_style: "yellow",
+        caption_position: "auto",
         caption_size: "md",
         uppercase: true,
         show_title: false,
@@ -1077,11 +1128,13 @@ async function executeMcpTool(
       const meta = existing ? undefined : await services.probeUrlMetadata(url, uid);
       existing ??= services.findDownloadedVideo(url, uid);
       if (existing) {
+        const { job_id: progressJobId, ...progressRest } = services.getVideoProgressInfo(existing, admin);
         return {
           video_id: existing.id,
-          job_id: services.findLatestVideoJob(existing.id)?.id ?? null,
+          job_id: services.findLatestVideoJob(existing.id)?.id ?? progressJobId ?? null,
           reused: true,
           status: existing.status,
+          ...progressRest,
         };
       }
       const added = services.addVideoUrl(url, uid, opts, meta);
@@ -1101,6 +1154,7 @@ async function executeMcpTool(
           ...added,
           selection: selectionMode,
           save_as_draft: opts.save_as_draft,
+          auto_render_on_ai: Boolean(opts.auto_render_on_ai),
           metadata: meta,
           ...waited,
         };
@@ -1110,9 +1164,14 @@ async function executeMcpTool(
         ...added,
         selection: selectionMode,
         save_as_draft: opts.save_as_draft,
+        auto_render_on_ai: Boolean(opts.auto_render_on_ai),
         metadata: meta,
         status: "queued",
         progress: snap.progress,
+        message: snap.message,
+        queue_position: snap.queue_position,
+        queue_total: snap.queue_total,
+        queue_stage: snap.queue_stage,
         estimated_remaining_seconds: snap.estimated_remaining_seconds,
       };
     }
@@ -1160,11 +1219,50 @@ async function executeMcpTool(
       const override: AnalysisOptions = {};
       if (typeof args.focus === "string") override.focus = args.focus;
       if (typeof args.custom_prompt === "string") override.custom_prompt = args.custom_prompt;
+      if (typeof args.trim_start === "number") override.trim_start = args.trim_start;
+      if (typeof args.trim_end === "number") override.trim_end = args.trim_end;
       if (typeof args.min_len === "number") override.min_len = args.min_len;
       if (typeof args.max_len === "number") override.max_len = args.max_len;
       if (typeof args.max_clips === "number") override.max_clips = args.max_clips;
+      if (typeof args.auto_render_on_ai === "boolean") override.auto_render_on_ai = args.auto_render_on_ai;
       const result = await services.generateClipsForVideo(v.id, override);
       const admin = auth.isAdmin(uid);
+      const autoRenderRequested = args.auto_render_on_ai === true;
+      const queuedRenders: Array<Record<string, unknown>> = [];
+      if (autoRenderRequested && (result.engine === "ai" || result.engine === "gemini") && result.clips.length > 0) {
+        const refreshed = db.videos.get(v.id) || v;
+        const renderOpts: Record<string, unknown> = {
+          smart_framing: refreshed.options.smart_framing,
+          ...(refreshed.options.smart_framing !== "auto" ? { mode: refreshed.options.mode ?? "fill" } : {}),
+          captions: refreshed.options.captions,
+          caption_style: refreshed.options.caption_style,
+          caption_position: refreshed.options.caption_position,
+          caption_size: refreshed.options.caption_size,
+          uppercase: refreshed.options.uppercase,
+          show_title: refreshed.options.show_title,
+          title_position: refreshed.options.title_position,
+          title_duration: refreshed.options.title_duration,
+          title_background: refreshed.options.title_background,
+          show_credits: refreshed.options.show_credits,
+          credits_text: refreshed.options.credits_text,
+        };
+        for (const clip of result.clips) {
+          try {
+            const started = services.startRender(clip.id, uid, renderOpts);
+            const r = db.renders.get(started.render_id);
+            const rp = r ? services.getRenderProgressInfo(r, admin) : null;
+            queuedRenders.push({
+              clip_id: clip.id,
+              clip_title: clip.title,
+              ...started,
+              status: r?.status ?? "queued",
+              ...(rp ? { queue_position: rp.queue_position, queue_total: rp.queue_total, queue_stage: rp.queue_stage } : {}),
+            });
+          } catch {
+            // skip clip if media unavailable or cannot render
+          }
+        }
+      }
       return {
         ok: true,
         video_id: v.id,
@@ -1176,6 +1274,7 @@ async function executeMcpTool(
         ai_configured: isAiConfigured(uid),
         clips_count: result.clips.length,
         clips: result.clips,
+        ...(autoRenderRequested ? { auto_rendered_count: queuedRenders.length, renders: queuedRenders } : {}),
       };
     }
 
@@ -1248,7 +1347,11 @@ async function executeMcpTool(
 
     case "update_clip": {
       const c = requireOwnedClip(String(args.clip_id || ""));
-      const updated = services.updateClip(c, args as Record<string, unknown>);
+      const normalizedArgs: Record<string, unknown> = { ...args };
+      if (normalizedArgs.smart_framing === "default") {
+        normalizedArgs.smart_framing = null;
+      }
+      const updated = services.updateClip(c, normalizedArgs);
       const ownerVideo = db.videos.get(updated.video_id);
       const warnings = ownerVideo ? services.getClipDurationWarnings([updated], ownerVideo) : [];
       return { ...updated, warnings };
@@ -1311,8 +1414,96 @@ async function executeMcpTool(
       const snap = services.getJobSnapshot(started.job_id, uid, reqOrigin);
       return {
         ...started,
+        status: snap.status,
         progress: snap.progress,
+        message: snap.message,
+        queue_position: snap.queue_position,
+        queue_total: snap.queue_total,
+        queue_stage: snap.queue_stage,
         estimated_remaining_seconds: snap.estimated_remaining_seconds,
+      };
+    }
+
+    case "render_all_clips": {
+      services.assertAcceptingNewJobs();
+      const v = requireOwnedVideo(String(args.video_id || ""));
+      const admin = auth.isAdmin(uid);
+      const clips = services.listClips(v.id, "chronological");
+      if (clips.length === 0) {
+        throw new Error("no clips found for this video");
+      }
+      const onlyUnrendered = args.only_unrendered === true;
+      const overrideKeys = [
+        "mode",
+        "crop_x",
+        "smart_framing",
+        "face_min_height",
+        "min_segment",
+        "captions",
+        "caption_style",
+        "caption_position",
+        "caption_size",
+        "uppercase",
+        "show_title",
+        "title_position",
+        "title_duration",
+        "title_background",
+        "show_credits",
+        "credits_text",
+      ] as const;
+      const sharedOverrides: Record<string, unknown> = {};
+      for (const k of overrideKeys) {
+        if (args[k] !== undefined) sharedOverrides[k] = args[k];
+      }
+
+      const renders: Array<Record<string, unknown>> = [];
+      const errors: Array<{ clip_id: string; clip_title: string; error: string }> = [];
+      let skippedCount = 0;
+
+      for (const clip of clips) {
+        if (onlyUnrendered) {
+          const latest = [...db.renders.values()]
+            .filter((r) => r.clip_id === clip.id)
+            .sort((a, b) => b.created_at - a.created_at)[0];
+          if (latest && (latest.status === "queued" || latest.status === "processing" || latest.status === "completed")) {
+            skippedCount++;
+            continue;
+          }
+        }
+        try {
+          const started = services.startRender(clip.id, uid, sharedOverrides);
+          const r = db.renders.get(started.render_id);
+          const rp = r ? services.getRenderProgressInfo(r, admin) : null;
+          renders.push({
+            id: started.render_id,
+            ...started,
+            clip_id: clip.id,
+            clip_title: clip.title,
+            status: r?.status ?? "queued",
+            progress: rp?.progress ?? 10,
+            message: rp?.message ?? "queued for render",
+            queue_position: rp?.queue_position ?? null,
+            queue_total: rp?.queue_total ?? 0,
+            queue_stage: rp?.queue_stage ?? "render",
+            estimated_remaining_seconds: rp?.estimated_remaining_seconds ?? null,
+          });
+        } catch (err) {
+          errors.push({
+            clip_id: clip.id,
+            clip_title: clip.title,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      return {
+        ok: true,
+        video_id: v.id,
+        total_clips: clips.length,
+        queued_count: renders.length,
+        skipped_count: skippedCount,
+        renders,
+        ...(errors.length > 0 ? { errors } : {}),
       };
     }
 
@@ -1689,16 +1880,22 @@ function buildMcpAppHtml(): string {
     var info = [];
     if (r.duration) info.push(fmt(r.duration));
     if (r.size) info.push((r.size / 1e6).toFixed(1) + " MB");
+    var stLabel = st === "queued" && r.queue_position
+      ? "queued (" + r.queue_position + "/" + (r.queue_total || r.queue_position) + ")"
+      : st;
     var player = st === "completed" && r.public_url
       ? '<video controls playsinline preload="metadata" src="' + esc(r.public_url) + '"></video>' +
         '<button type="button" class="btn" data-open="' + esc(r.public_url) + '">Open / Download MP4 ↗</button>'
       : (st === "completed" ? '<div class="meta">Completed (configure HTTPS/CUTSO_PUBLIC_URL for inline preview)</div>' : "");
+    var warnHtml = Array.isArray(r.warnings) && r.warnings.length
+      ? '<div class="meta" style="color:var(--warn)">! ' + esc(r.warnings.join(" · ")) + "</div>"
+      : "";
     var errHtml = r.error ? '<div class="meta" style="color:var(--bad)">' + esc(r.error) + "</div>" : "";
     return '<div class="card">' +
       '<div class="row"><div class="title">' + esc(r.clip_title || ("Render " + (r.id || ""))) + '</div>' +
-      '<span class="badge ' + badgeCls(st) + '">' + esc(st) + "</span></div>" +
+      '<span class="badge ' + badgeCls(st) + '">' + esc(stLabel) + "</span></div>" +
       '<div class="meta mono">render: ' + esc(r.id || "") + (info.length ? " · " + esc(info.join(" · ")) : "") + "</div>" +
-      player + errHtml +
+      player + warnHtml + errHtml +
     "</div>";
   }
 
@@ -1712,9 +1909,10 @@ function buildMcpAppHtml(): string {
       if (item.progress == null) return "";
       var pct = Math.max(0, Math.min(100, Number(item.progress) || 0));
       var eta = item.estimated_remaining_seconds > 0 ? " · ~" + item.estimated_remaining_seconds + "s" : "";
+      var qInfo = item.queue_position ? " (queue " + item.queue_position + "/" + (item.queue_total || item.queue_position) + ")" : "";
       var msg = item.message ? esc(item.message) + " · " : "";
       return '<div style="margin-top:6px;background:#222230;border-radius:999px;height:5px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:var(--acc)"></div></div>' +
-        '<div class="meta">' + msg + pct + "%" + eta + "</div>";
+        '<div class="meta">' + msg + pct + "%" + esc(qInfo) + eta + "</div>";
     }
 
     if (Array.isArray(data.drafts) || Array.isArray(data.videos)) {
@@ -1725,13 +1923,17 @@ function buildMcpAppHtml(): string {
           ? '<div class="grid">' + list.map(function (v) {
               var st = v.status || "pending";
               var inProg = st === "queued" || st === "downloading" || st === "transcribing" || st === "selecting";
+              var stLabel = st === "queued" && v.queue_position
+                ? "queued (" + (v.queue_stage || "queue") + " " + v.queue_position + "/" + (v.queue_total || v.queue_position) + ")"
+                : st;
+              var warnLine = v.warning ? '<div class="meta" style="color:var(--warn)">! ' + esc(v.warning) + '</div>' : "";
               return '<div class="card">' +
                 '<div class="row"><div class="title">' + esc(v.title || "Untitled") + '</div>' +
-                '<span class="badge ' + badgeCls(st) + '">' + esc(st) + '</span></div>' +
+                '<span class="badge ' + badgeCls(st) + '">' + esc(stLabel) + '</span></div>' +
                 '<div class="meta">' + esc(v.author || "") + (v.duration ? " · " + fmt(v.duration) : "") +
                 (v.analysis_engine ? " · engine: " + esc(v.analysis_engine) : "") + '</div>' +
                 '<div class="meta mono">ID: ' + esc(v.video_id) + (v.clips_count != null ? " · " + v.clips_count + " clips" : "") + '</div>' +
-                (inProg ? progressBarHtml(v) : "") +
+                (inProg ? progressBarHtml(v) : "") + warnLine +
               "</div>";
             }).join("") + "</div>"
           : '<div class="empty">No items found.</div>');
@@ -1741,16 +1943,18 @@ function buildMcpAppHtml(): string {
       var vidMeta = data.video ? '<div class="meta">Video: ' + esc(data.video.title || data.video.video_id) + ' (' + esc(data.video.status) + ')</div>' : "";
       root.innerHTML = '<div class="hdr"><span class="brand">✂ Cutso · Job ' + esc(data.job_id) + '</span><span class="badge ' + badgeCls(data.completed && jst === "done" ? "completed" : jst) + '">' + esc(jst) + '</span></div>' +
         '<div class="card">' + progressBarHtml(data) + vidMeta + '</div>' + ent;
-    } else if (data.video_id && !data.transcript && !Array.isArray(data.clips) && data.progress != null) {
+    } else if (data.video_id && !data.transcript && !Array.isArray(data.clips) && !Array.isArray(data.renders) && data.progress != null) {
       root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Video") + '</span><span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + '</span></div>' +
         '<div class="card"><div class="meta mono">ID: ' + esc(data.video_id) + (data.clips_count != null ? " · " + data.clips_count + " clips" : "") + '</div>' + progressBarHtml(data) + '</div>';
     } else if (data.transcript && data.video_id) {
       var segs = (data.transcript.segments || []).slice(0, 60);
       var clips = Array.isArray(data.existing_clips) ? data.existing_clips : [];
+      var vWarn = data.warning ? '<div class="meta" style="color:var(--warn)">! ' + esc(data.warning) + '</div>' : "";
       root.innerHTML = '<div class="hdr"><span class="brand">✂ ' + esc(data.title || "Video") + '</span>' +
         '<span class="badge ' + badgeCls(data.status) + '">' + esc(data.status) + (data.analysis_engine ? " · " + esc(data.analysis_engine) : "") + '</span></div>' +
         '<div class="meta">' + esc(data.author || "") + (data.duration ? " · " + fmt(data.duration) : "") +
         " · transcript source: " + esc(data.transcript.source || "none") + " (" + (data.transcript.segments_count || 0) + " segments)</div>" +
+        vWarn +
         (segs.length ? '<div class="segs">' + segs.map(function (s) {
           return '<div class="seg"><span class="ts">' + fmt(s.start) + '</span><span>' + esc(s.text) + '</span></div>';
         }).join("") + "</div>" : "") +

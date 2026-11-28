@@ -2116,13 +2116,6 @@ const CAPTION_SIZE_PX = {
   xl: 22,
 };
 
-function videoPreviewPoster(v) {
-  if (!v) return "";
-  if (v.has_thumbnail) return fileUrl(`/api/videos/${v.id}/thumb.jpg`);
-  if (v.thumbnail_proxy_url) return fileUrl(v.thumbnail_proxy_url);
-  return "";
-}
-
 function pickSampleCaption(tr, start, end, atSec = null) {
   const fallback = I18N.t("caption_preview_sample").split(/\s+/).filter(Boolean);
   const segs = Array.isArray(tr?.segments) ? tr.segments : [];
@@ -2159,21 +2152,12 @@ function pickSampleCaption(tr, start, end, atSec = null) {
   };
 }
 
-function renderLiveStageHtml(c, v) {
-  const poster = videoPreviewPoster(v);
+function renderLiveStageHtml() {
   return `
     <div class="live-stage-916" data-live-stage>
-      ${
-        poster
-          ? `<img class="live-stage-bg" data-live-bg src="${esc(poster)}" alt="" hidden>`
-          : `<div class="live-stage-bg" data-live-bg hidden style="background:radial-gradient(circle at 50% 45%,#282c3d,#0a0b10)"></div>`
-      }
+      <div class="live-stage-bg" data-live-bg hidden></div>
       <div class="live-stage-fg">
-        ${
-          poster
-            ? `<img class="live-stage-media" data-live-img src="${esc(poster)}" alt="">`
-            : `<div class="live-stage-placeholder"><span>${I18N.ui("vertical_preview")}</span></div>`
-        }
+        <div class="live-stage-frame" data-live-frame></div>
       </div>
       <div class="live-overlay-title" data-prev-title data-no-i18n hidden></div>
       <div class="live-overlay-caption" data-prev-caption data-no-i18n hidden></div>
@@ -2620,7 +2604,7 @@ function clipCard(c, v, viewMode = "full", isModal = false) {
       <div class="clip-editor-body">
         <div class="clip-editor-media">
           <div class="seg-tabs preview-mode-tabs" data-preview-tabs hidden></div>
-          ${renderLiveStageHtml(c, v)}
+          ${renderLiveStageHtml()}
           <div class="render-pane" data-render-pane hidden></div>
           <div class="clip-render-meta" data-render-meta>
             <span class="mut">${I18N.ui("not_rendered")}</span>
@@ -2856,7 +2840,6 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
 
   const liveStage = $("[data-live-stage]", el);
   const liveBg = $("[data-live-bg]", el);
-  const liveImg = $("[data-live-img]", el);
   const prevTitleEl = $("[data-prev-title]", el);
   const prevCapEl = $("[data-prev-caption]", el);
   const prevCreditsEl = $("[data-prev-credits]", el);
@@ -2970,13 +2953,9 @@ function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null) {
 
     const effFraming = o.smart_framing || v.options?.smart_framing || "off";
     const isBlur = effFraming !== "auto" && o.mode === "blur";
-    const cropPct = effFraming === "auto" ? 50 : Math.round((Number.isFinite(o.crop_x) ? o.crop_x : 0.5) * 100);
 
     liveStage.classList.toggle("is-blur", isBlur);
     if (liveBg) liveBg.hidden = !isBlur;
-    if (liveImg) {
-      liveImg.style.objectPosition = isBlur ? "50% 50%" : `${cropPct}% 50%`;
-    }
 
     const highlightHex = CAPTION_STYLE_HEX[o.caption_style] || CAPTION_STYLE_HEX.yellow;
 
