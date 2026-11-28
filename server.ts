@@ -21,7 +21,6 @@ import {
   deleteServerCookies,
   deleteUserCookies,
   getServerCookiesInfo,
-  getUserCookiesFilePath,
   getYouTubeAccessInfo,
   saveServerCookies,
   saveUserCookies,
@@ -51,9 +50,40 @@ loadStore();
 
 const app = express();
 app.set("trust proxy", true);
+app.disable("x-powered-by");
 app.set("json escape", true);
-app.use((_req, res, next) => {
+
+const frameAncestors = new Set(["'self'"]);
+for (const value of (process.env.CUTSO_FRAME_ANCESTORS ?? "").split(",")) {
+  try {
+    const origin = new URL(value.trim());
+    if (origin.protocol === "https:" && /^[a-z0-9.-]+$/.test(origin.hostname) && origin.pathname === "/" && !origin.search && !origin.hash &&
+        !origin.username && !origin.password) {
+      frameAncestors.add(origin.origin);
+    }
+  } catch {
+    // Only valid, explicit HTTPS origins can embed the workspace.
+  }
+}
+const contentSecurityPolicy = [
+  "default-src 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' https: data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "form-action 'self'",
+  `frame-ancestors ${[...frameAncestors].join(" ")}`,
+].join("; ");
+
+app.use((req, res, next) => {
+  res.setHeader("Content-Security-Policy", contentSecurityPolicy);
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=31536000");
   next();
 });
 app.use(express.json());
@@ -270,26 +300,19 @@ app.get("/api/config", async (req, res) => {
       : undefined;
   const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
   const uid = auth.readToken(bearerToken || cookieToken);
-  const admin = uid !== null && auth.isAdmin(uid);
-  const aiInfo = uid !== null ? getUserAiPublicInfo(uid, admin) : null;
-  const [whisperAvail, ytAccess] = uid !== null
-    ? await Promise.all([hasWhisper(), getYouTubeAccessInfo(uid, admin)])
-    : [false, null];
-  res.json({
+  const config = {
     registration_open: auth.registrationOpen(),
-    max_reel_seconds: null,
     maintenance_mode: services.isMaintenanceMode(),
-    ...(uid !== null
-      ? {
-          gemini_configured: Boolean(aiInfo?.configured),
-          ai: aiInfo,
-          whisper_available: whisperAvail,
-          cookies_configured: Boolean(getUserCookiesFilePath(uid)),
-          youtube_ready: Boolean(ytAccess?.configured),
-          pot_active: Boolean(ytAccess?.pot_active),
-        }
-      : {}),
-    ...(admin ? { whisper_model: whisperInfo().model } : {}),
+  };
+  if (uid === null) {
+    res.json(config);
+    return;
+  }
+  const youtube = await getYouTubeAccessInfo(uid);
+  res.json({
+    ...config,
+    ai_configured: isAiConfigured(uid),
+    youtube_ready: youtube.configured,
   });
 });
 
@@ -442,7 +465,7 @@ app.get("/api/videos/thumb-proxy", currentUser, async (req: AuthedRequest, res) 
     return;
   }
   res.setHeader("Cache-Control", "private, max-age=300");
-  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
   res.type(img.contentType).send(img.buf);
 });
 
@@ -818,7 +841,8 @@ app.get("/api/jobs/:jobId", currentUser, (req: AuthedRequest, res) => {
 
 // ---------- accounts and scheduling ----------
 
-app.get("/api/providers", (_req, res) => {
+app.get("/api/providers", currentUser, (_req, res) => {
+  noStore(res);
   res.json(describeProviders());
 });
 
@@ -1361,21 +1385,27 @@ app.use((req: Request, res: Response) => {
 });
 
 // Error handler for helper throws (e.g. ownVideo/ownClip 404) and unexpected errors
-app.use((err: Error & { status?: number }, req: Request, res: Response, _next: NextFunction) => {
-  const status = err.status || 500;
+app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;
+  const detail = err.type === "entity.parse.failed" ? "Invalid request body." :
+    status >= 500 ? "Unexpected server error." : err.message || "Invalid request.";
   if (!req.path.startsWith("/api/") && !req.path.startsWith("/mcp") && wantsHtmlError(req)) {
     res.status(status).type("html").send(
       renderErrorPage({
         status,
         kind: status === 404 ? "not_found" : "server_error",
         title: status === 404 ? "Page not found" : "Something went wrong",
-        message: err.message || "Unexpected server error.",
+        message: detail,
         path: req.path,
       })
     );
     return;
   }
-  res.status(status).json({ detail: err.message || "internal error" });
+  res.status(status).json({ detail });
 });
 
 await services.resumeInterruptedJobsOnBoot();

@@ -1690,7 +1690,7 @@ async function executeMcpTool(
     }
 
     default:
-      throw new Error(`Unknown tool: ${name}`);
+      throw new Error("Unknown tool.");
   }
 }
 
@@ -2620,7 +2620,7 @@ export function mountMcpRoutes(app: Express): void {
     res.status(400).json({
       jsonrpc: "2.0",
       id,
-      error: { code: -32601, message: `Unsupported method: ${method}` },
+      error: { code: -32601, message: "Unsupported method." },
     });
   });
 }

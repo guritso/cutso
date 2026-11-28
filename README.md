@@ -102,6 +102,8 @@ and the pip and npm download caches.
    - `GEMINI_API_KEY=<optional>` (clip selection only)
    - `CUTSO_ALLOW_REGISTRATION=1` (switch to `0` after creating your account)
 
+Cutso sends HSTS for HTTPS requests. Configure the TLS-terminating reverse proxy to forward `X-Forwarded-Proto: https`. The web UI allows same-origin framing by default. To embed it elsewhere, list the exact HTTPS origins in `CUTSO_FRAME_ANCESTORS`.
+
 The image installs `ffmpeg`, `yt-dlp` and `faster-whisper`, and bundles the Whisper model (build arg `WHISPER_MODEL`, default `small`). The build needs internet access to download it. Plan for roughly 2 GB of RAM while transcribing. `yt-dlp` breaks when YouTube changes; rebuild the image regularly to get a fresh version.
 
 The optional YouTube PO token provider needs access to the same loopback interface as Cutso's media proxy. Docker Compose shares Cutso's network namespace with the provider and binds both services' media endpoints to loopback.

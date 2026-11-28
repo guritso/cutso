@@ -103,10 +103,9 @@ export function viewConfigure() {
 
   function render() {
     const focusObj = FOCUS_OPTS.find((x) => x.id === cfgState.focus) || FOCUS_OPTS[0];
-    const aiReady = Boolean(state.cfg.ai?.configured || state.cfg.gemini_configured);
+    const aiReady = Boolean(state.cfg.ai_configured);
 
-    const youtubeReady =
-      state.cfg.youtube_ready !== undefined ? state.cfg.youtube_ready : state.cfg.cookies_configured !== false;
+    const youtubeReady = state.cfg.youtube_ready !== false;
     const isYtUrl = d.kind === "url" && /(?:youtube\.com|youtu\.be)/i.test(d.url || "");
     const showCookieAlert = isYtUrl && youtubeReady === false;
     const cookieAlertHtml = showCookieAlert

@@ -23,11 +23,11 @@ async function startServer(directory: string, env: NodeJS.ProcessEnv = {}) {
     const port = line.match(/Cutso listening on http:\/\/0\.0\.0\.0:(\d+)/)?.[1];
     if (port) {
       return {
-        async request(route: string, method = "GET", token = "", body?: object, headers?: Record<string, string>) {
+        async request(route: string, method = "GET", token = "", body?: object | string, headers?: Record<string, string>) {
           return fetch(`http://127.0.0.1:${port}${route}`, {
             method,
             headers: { ...(token ? { authorization: "Bearer " + token } : {}), "content-type": "application/json", ...headers },
-            body: body ? JSON.stringify(body) : undefined,
+            body: typeof body === "string" ? body : body ? JSON.stringify(body) : undefined,
           });
         },
         async stop() {
@@ -591,4 +591,71 @@ test("settings reject markup and media endpoints reject unapproved URL destinati
   });
   assert.equal((await mcp.json()).result.isError, true);
   assert.equal((await server.request("/api/admin/overview", "GET", token)).status, 401);
+});
+
+test("production bootstrap limits disclosure and HTTP responses enforce security headers", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-production-http-"));
+  const server = await startServer(directory, {
+    CUTSO_FRAME_ANCESTORS: "https://embed.example.test/, https://*.example.test, http://insecure.example.test",
+    CUTSO_POT_PROVIDER_URL: "",
+    CUTSO_MAINTENANCE: "0",
+  });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const anonymous = await server.request("/api/config");
+  assert.deepEqual(await anonymous.json(), { registration_open: true, maintenance_mode: false });
+  assert.match(anonymous.headers.get("cache-control") ?? "", /no-store/);
+  assert.equal(anonymous.headers.get("strict-transport-security"), null);
+  assert.equal((await server.request("/api/providers")).status, 401);
+
+  const signup = await server.request("/api/auth/register", "POST", "", {
+    email: "production@example.test", password: "test-password",
+  });
+  const { token } = await signup.json();
+  const config = await server.request("/api/config", "GET", token);
+  const { ai_configured, youtube_ready, ...publicConfig } = await config.json();
+  assert.equal(typeof ai_configured, "boolean");
+  assert.equal(typeof youtube_ready, "boolean");
+  assert.deepEqual(publicConfig, { registration_open: true, maintenance_mode: false });
+
+  const providerResponse = await server.request("/api/providers", "GET", token);
+  assert.equal(providerResponse.status, 200);
+  assert.match(providerResponse.headers.get("cache-control") ?? "", /no-store/);
+  const providers = await providerResponse.json();
+  const postiz = providers.find((provider: { id: string }) => provider.id === "postiz");
+  assert.ok(postiz.fields.some((field: { help: string }) => field.help.includes("https://postiz.example.com/")));
+
+  for (const route of ["/", "/api/config", "/api/providers", "/missing-page"]) {
+    const response = await server.request(route, "GET", "", undefined, {
+      accept: "text/html", "x-forwarded-proto": "https",
+    });
+    assert.equal(response.headers.get("x-powered-by"), null);
+    assert.equal(response.headers.get("x-frame-options"), "SAMEORIGIN");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
+    const policy = response.headers.get("content-security-policy") ?? "";
+    assert.match(policy, /script-src 'self';/);
+    assert.match(policy, /frame-ancestors 'self' https:\/\/embed\.example\.test$/);
+    if (route === "/missing-page") {
+      assert.equal(response.status, 404);
+      assert.match(await response.text(), /<script src="\/error-page\.js"><\/script>/);
+    }
+  }
+
+  const marker = "private-test-marker";
+  const invalidJson = await server.request("/api/auth/register", "POST", "", marker);
+  assert.equal(invalidJson.status, 400);
+  assert.deepEqual(await invalidJson.json(), { detail: "Invalid request body." });
+  const mcp = await (await server.request("/api/settings/mcp/tokens", "POST", token, { label: "Parser test" })).json();
+  const invalidMcpOption = await server.request("/mcp", "POST", mcp.token, {
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "add_video_url", arguments: { url: "https://www.youtube.com/watch?v=abcdefghijk", selection: marker },
+    },
+  });
+  const errorBody = await invalidMcpOption.text();
+  assert.match(errorBody, /Selection must be manual or ai\./);
+  assert.ok(!errorBody.includes(marker));
 });

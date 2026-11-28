@@ -3233,7 +3233,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.selection !== undefined && raw.selection !== null) {
     const sel = String(raw.selection);
     if (sel !== "manual" && sel !== "ai") {
-      throw new Error(`invalid selection: "${sel}" (use "manual" or "ai")`);
+      throw new Error("Selection must be manual or ai.");
     }
     if (raw.save_as_draft !== undefined && raw.save_as_draft !== null) {
       const wantDraft = Boolean(raw.save_as_draft);
@@ -3260,7 +3260,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.focus !== undefined && raw.focus !== null) {
     const focus = String(raw.focus);
     if (!["viral", "humor", "podcast", "dicas", "polemicas", "custom"].includes(focus)) {
-      throw new Error(`invalid focus: "${focus}" (use viral, humor, podcast, dicas, polemicas, or custom)`);
+      throw new Error("Choose a supported clip focus.");
     }
     out.focus = focus;
   }
@@ -3289,7 +3289,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.min_len !== undefined && raw.min_len !== null) {
     const ml = Number(raw.min_len);
     if (!Number.isFinite(ml) || ml < 5 || ml > 600) {
-      throw new Error(`invalid parameter: min_len must be between 5 and 600 seconds (got: ${raw.min_len})`);
+      throw new Error("Minimum clip length must be between 5 and 600 seconds.");
     }
     out.min_len = ml;
   }
@@ -3297,7 +3297,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.max_len !== undefined && raw.max_len !== null) {
     const mx = Number(raw.max_len);
     if (!Number.isFinite(mx) || mx < 5 || mx > 600) {
-      throw new Error(`invalid parameter: max_len must be between 5 and 600 seconds (got: ${raw.max_len})`);
+      throw new Error("Maximum clip length must be between 5 and 600 seconds.");
     }
     out.max_len = mx;
   }
@@ -3311,7 +3311,7 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.max_clips !== undefined && raw.max_clips !== null) {
     const mc = Number(raw.max_clips);
     if (!Number.isFinite(mc) || !Number.isInteger(mc) || mc < 1 || mc > 20) {
-      throw new Error(`invalid parameter: max_clips must be an integer between 1 and 20 (got: ${raw.max_clips})`);
+      throw new Error("Maximum clip count must be a whole number between 1 and 20.");
     }
     out.max_clips = mc;
   }
@@ -4320,7 +4320,7 @@ function normalizeLanguage(raw?: string): string | undefined {
   const v = String(raw ?? "").trim().toLowerCase();
   if (!v || v === "auto") return undefined;
   if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(v)) {
-    throw new Error(`invalid language: "${raw}" (use auto, pt, en, es...)`);
+    throw new Error("Choose a supported transcription language.");
   }
   return v.split("-")[0];
 }
@@ -4782,14 +4782,14 @@ export function sanitizeClipOptions(
   if (raw.mode !== undefined && raw.mode !== null) {
     const mode = String(raw.mode);
     if (!["fill", "blur"].includes(mode)) {
-      throw new Error(`invalid mode: "${mode}" (use fill or blur)`);
+      throw new Error("Framing mode must be fill or blur.");
     }
     out.mode = mode as "fill" | "blur";
   }
   if (raw.caption_style !== undefined && raw.caption_style !== null) {
     const cs = String(raw.caption_style);
     if (!["yellow", "white", "violet"].includes(cs)) {
-      throw new Error(`invalid caption_style: "${cs}" (use yellow, white, or violet)`);
+      throw new Error("Choose a supported caption style.");
     }
     out.caption_style = cs as "yellow" | "white" | "violet";
   }
@@ -4801,28 +4801,28 @@ export function sanitizeClipOptions(
   if (raw.caption_size !== undefined && raw.caption_size !== null) {
     const csz = String(raw.caption_size);
     if (!["sm", "md", "lg", "xl"].includes(csz)) {
-      throw new Error(`invalid caption_size: "${csz}" (use sm, md, lg, or xl)`);
+      throw new Error("Choose a supported caption size.");
     }
     out.caption_size = csz as "sm" | "md" | "lg" | "xl";
   }
   if (raw.title_position !== undefined && raw.title_position !== null) {
     const tp = String(raw.title_position);
     if (!["top", "center", "bottom"].includes(tp)) {
-      throw new Error(`invalid title_position: "${tp}" (use top, center, or bottom)`);
+      throw new Error("Choose a supported title position.");
     }
     out.title_position = tp as "top" | "center" | "bottom";
   }
   if (raw.title_duration !== undefined && raw.title_duration !== null) {
     const td = String(raw.title_duration);
     if (!["always", "start"].includes(td)) {
-      throw new Error(`invalid title_duration: "${td}" (use always or start)`);
+      throw new Error("Choose a supported title duration.");
     }
     out.title_duration = td as "always" | "start";
   }
   if (raw.title_background !== undefined && raw.title_background !== null) {
     const tb = String(raw.title_background);
     if (!["none", "dark", "accent"].includes(tb)) {
-      throw new Error(`invalid title_background: "${tb}" (use none, dark, or accent)`);
+      throw new Error("Choose a supported title background.");
     }
     out.title_background = tb as "none" | "dark" | "accent";
   }

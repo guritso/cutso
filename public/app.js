@@ -84,6 +84,6 @@ fetch("/api/config", { credentials: "same-origin", cache: "no-store" })
     void route();
   })
   .catch(() => {
-    state.cfg = { registration_open: true, max_reel_seconds: null, gemini_configured: false };
+    state.cfg = { registration_open: true };
     void route();
   });

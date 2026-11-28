@@ -417,7 +417,7 @@ const postizFields: ProviderField[] = [
     key: "base_url",
     label: "API URL",
     secret: false,
-    help: "ex.: https://app.guritso.qzz.io/api/public/v1",
+    help: "ex.: https://postiz.example.com/api/public/v1",
   },
   { key: "api_key", label: "API key", secret: true, help: "" },
 ];
