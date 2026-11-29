@@ -70,7 +70,8 @@ const tables = {
      size REAL,
      duration REAL,
      warnings TEXT,
-     created_at REAL NOT NULL`, { json: "warnings", optional: "warnings" }),
+     downloaded_at REAL,
+     created_at REAL NOT NULL`, { json: "warnings", optional: "warnings downloaded_at" }),
   accounts: new Table<string, Account>("accounts", "id",
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
@@ -398,7 +399,7 @@ function initializeDatabase(file: string): void {
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
         backfillYouTubeIds();
         expireLegacyOAuthTokens();
-        connection.exec("PRAGMA user_version = 10");
+        connection.exec("PRAGMA user_version = 11");
       });
     } finally {
       connection.close();
@@ -411,6 +412,11 @@ function initializeDatabase(file: string): void {
   } finally {
     fs.unlinkSync(temporary);
   }
+}
+
+export function recordRenderDownload(renderId: string): void {
+  sql().prepare("UPDATE renders SET downloaded_at = ? WHERE id = ? AND downloaded_at IS NULL")
+    .run(now(), renderId);
 }
 
 export function loadStore(): void {
@@ -435,7 +441,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -489,6 +495,10 @@ export function loadStore(): void {
           CREATE INDEX oauth_client_registration_expiry ON oauth_clients(registration_expires_at)
             WHERE registration_expires_at IS NOT NULL;
           PRAGMA user_version = 10;`);
+      }
+      if (Number(version) < 11) {
+        connection.exec(`ALTER TABLE renders ADD COLUMN downloaded_at REAL;
+          PRAGMA user_version = 11;`);
       }
       pruneExpiredOAuthClients(now());
       connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");

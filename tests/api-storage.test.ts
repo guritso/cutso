@@ -168,6 +168,54 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
   assert.equal(recovered.get(publishId)?.error, null);
 });
 
+test("the exports filter includes downloads, published posts and scheduled posts", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-exports-"));
+  const server = await startServer(directory);
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const { id, token } = await (await server.request("/api/auth/register", "POST", "", {
+    email: "exports@example.test", password: "test-password",
+  })).json();
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  try {
+    const file = path.join(directory, "renders", "test.mp4");
+    fs.writeFileSync(file, "test media");
+    connection.prepare("INSERT INTO videos (id,user_id,has_real_media,options,status,created_at) VALUES ('v',?,0,'{}','ready',1)").run(id);
+    connection.exec(`INSERT INTO clips (id,video_id,title,description,hashtags,start,end,score,reason,created_at)
+      VALUES ('c','v','Export','','',0,2,8,'',1)`);
+    const saveRender = connection.prepare(
+      "INSERT INTO renders (id,clip_id,path,options,status,created_at) VALUES (?,'c',?,'{}','completed',?)"
+    );
+    const savePost = connection.prepare(`INSERT INTO posts
+      (id,user_id,render_id,account_id,provider,network,title,description,scheduled_at,status,created_at)
+      VALUES (?,?,?,'account','webhook','webhook','','',?,?,1)`);
+    for (const [index, status] of ["download", "published", "scheduled", "failed", "unused"].entries()) {
+      saveRender.run(status, file, index);
+      if (status !== "download" && status !== "unused") {
+        savePost.run(status, id, status, Date.now() / 1000 + 3600, status);
+      }
+    }
+    const list = async (query = "") => {
+      const response = await server.request("/api/renders" + query, "GET", token);
+      assert.equal(response.status, 200);
+      return (await response.json()).map((render: { id: string }) => render.id);
+    };
+    assert.deepEqual(await list(), ["unused", "failed", "scheduled", "published", "download"]);
+    const fileRoute = "/api/renders/download/file";
+    assert.equal(await (await server.request(fileRoute, "GET", token)).text(), "test media");
+    assert.equal((await server.request(fileRoute + "?download=true", "HEAD", token)).status, 200);
+    assert.deepEqual(await list("?scope=used"), ["scheduled", "published"]);
+    const attachment = await server.request(fileRoute + "?download=true", "GET", token);
+    assert.match(attachment.headers.get("content-disposition") || "", /^attachment/);
+    assert.equal(await attachment.text(), "test media");
+    assert.deepEqual(await list("?scope=used"), ["scheduled", "published", "download"]);
+  } finally {
+    connection.close();
+  }
+});
+
 test("REST and MCP persist edits, enforce access and report write failures", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-api-"));
   let server = await startServer(directory);
@@ -421,6 +469,7 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       ALTER TABLE oauth_clients DROP COLUMN automatic_registration;
       ALTER TABLE oauth_clients DROP COLUMN registration_expires_at;
       ALTER TABLE site_settings DROP COLUMN oauth_registration;
+      ALTER TABLE renders DROP COLUMN downloaded_at;
       PRAGMA user_version = 4;
     `);
   } finally {

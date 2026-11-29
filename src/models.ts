@@ -167,6 +167,7 @@ export interface Render {
   error: string | null;
   size: number | null;
   duration: number | null;
+  downloaded_at?: number;
   created_at: number;
 }
 

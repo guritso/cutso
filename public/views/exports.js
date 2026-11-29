@@ -15,40 +15,46 @@ let refreshId = 0;
 export async function viewExports() {
   renderShell("exports", I18N.ui("exports"));
   const app = $("#app");
-  if (!app.querySelector("[data-exports-grid]")) {
-    app.innerHTML = renderLoadingSkeleton("exports");
+  if (!app.querySelector("[data-exports-all]")) {
+    app.innerHTML = `
+      <div class="section-bar clip-toolbar">
+        <h2 class="section-title"></h2>
+        <label class="row">
+          <input type="checkbox" data-exports-all>
+          <span>${I18N.ui("exports_show_all")}</span>
+        </label>
+      </div>
+      <div data-exports-empty>${renderLoadingSkeleton("exports")}</div>
+      <div class="clips-grid" data-exports-grid hidden></div>
+    `;
+    app.querySelector("[data-exports-all]").onchange = () => {
+      void refreshExports().catch((error) => toast(I18N.error(error)));
+    };
   }
   await refreshExports();
 }
 
 async function refreshExports() {
   if (location.hash !== "#/exports") return;
+  const app = $("#app");
+  const filter = app.querySelector("[data-exports-all]");
+  if (!filter) return;
   clearTimeout(state.poll);
   const id = ++refreshId;
-  const rs = await api("/renders");
-  if (id !== refreshId || location.hash !== "#/exports") return;
+  const showAll = filter.checked;
+  const rs = await api(showAll ? "/renders" : "/renders?scope=used");
+  if (id !== refreshId || !filter.isConnected || location.hash !== "#/exports") return;
 
-  const app = $("#app");
-  if (!rs.length) {
-    app.innerHTML = renderEmptyState({
-      icon: ICONS.film,
-      title: I18N.ui("no_videos_exported_yet"),
-      description: I18N.ui("open_a_project_in_cut_video_and_click_render_9"),
-      actionHtml: `<a class="btn" href="#/">${I18N.ui("go_to_cut_video")}</a>`,
-    });
-    return;
-  }
-
-  let grid = app.querySelector("[data-exports-grid]");
-  if (!grid) {
-    app.innerHTML = `
-      <div class="section-bar clip-toolbar">
-        <h2 class="section-title"></h2>
-      </div>
-      <div class="clips-grid" data-exports-grid></div>
-    `;
-    grid = app.querySelector("[data-exports-grid]");
-  }
+  const grid = app.querySelector("[data-exports-grid]");
+  const empty = app.querySelector("[data-exports-empty]");
+  grid.hidden = !rs.length;
+  empty.hidden = Boolean(rs.length);
+  empty.innerHTML = rs.length ? "" : renderEmptyState({
+    icon: ICONS.film,
+    title: I18N.ui(showAll ? "no_videos_exported_yet" : "exports_no_used_renders"),
+    description: I18N.ui(showAll ? "open_a_project_in_cut_video_and_click_render_9" : "exports_show_all_hint"),
+    actionHtml: showAll ? `<a class="btn" href="#/">${I18N.ui("go_to_cut_video")}</a>` : "",
+  });
   const heading = app.querySelector(".section-title");
   const headingText = I18N.ui("rendered_videos_count", { count: rs.length });
   if (heading.textContent !== headingText) heading.textContent = headingText;

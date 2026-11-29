@@ -45,7 +45,7 @@ import { describeProviders, getProvider, resolvePostChannels } from "./src/provi
 import { getTikTokPostingOptions, setTikTokPostPrivacy } from "./src/scheduleNChill.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Account, type Clip, type Post, type Render, type User, type Video } from "./src/store.js";
+import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, recordRenderDownload, transaction, type Account, type Clip, type Post, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
@@ -771,8 +771,15 @@ app.get("/api/clips/:clipId/renders", currentUser, (req: AuthedRequest, res) => 
 
 app.get("/api/renders", currentUser, (req: AuthedRequest, res) => {
   const admin = auth.isAdmin(req.uid!);
+  const usedOnly = req.query.scope === "used";
+  const postedRenderIds = usedOnly
+    ? new Set(db.posts.where("user_id", req.uid!)
+      .filter((post) => post.status === "published" || post.status === "scheduled")
+      .map((post) => post.render_id))
+    : new Set<string>();
   const rows = [...db.renders.values()]
     .map((r) => {
+      if (usedOnly && (r.status !== "completed" || (!r.downloaded_at && !postedRenderIds.has(r.id)))) return null;
       const clip = db.clips.get(r.clip_id);
       const video = clip ? db.videos.get(clip.video_id) : undefined;
       if (!clip || !video || video.user_id !== req.uid) return null;
@@ -788,7 +795,7 @@ app.get("/api/renders", currentUser, (req: AuthedRequest, res) => {
   res.json(rows);
 });
 
-app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) => {
+app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res, next) => {
   const r = ownRender(String(req.params.renderId), req.uid!);
   if (r.status !== "completed" || !r.path || !fs.existsSync(r.path)) {
     res.status(404).json({ detail: "render is not ready yet" });
@@ -797,7 +804,15 @@ app.get("/api/renders/:renderId/file", currentUser, (req: AuthedRequest, res) =>
   const c = db.clips.get(r.clip_id);
   const name = ((c?.title || "clip").replace(/\//g, "-").slice(0, 60)) + ".mp4";
   if (req.query.download === "true") {
-    res.download(path.resolve(r.path), name);
+    res.download(path.resolve(r.path), name, (error) => {
+      if (error) return next(error);
+      if (req.method !== "GET" || ![200, 206].includes(res.statusCode) || r.downloaded_at) return;
+      try {
+        recordRenderDownload(r.id);
+      } catch (error) {
+        console.error("Could not record render download", error);
+      }
+    });
     return;
   }
   res.type("video/mp4").sendFile(path.resolve(r.path));
