@@ -1,4 +1,4 @@
-"""Instrument the pinned PyAutoFlip saliency writer to report output-frame ranges."""
+"""Instrument the pinned PyAutoFlip saliency writer to report progress and split-screen frame ranges."""
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -13,9 +13,18 @@ source = source.replace(marker, """                        if result is not None
 """ + marker)
 start = source.index("    def _process_scenes_saliency(")
 end = source.index("        return total_frames_processed", start)
-source = source[:end] + """        import json
+body = source[start:end]
+body = body.replace("        total_frames_processed = 0", "        split_ranges = []\n        total_frames_processed = 0", 1)
+body += """        import json
         with open("cutso-layout.json", "w") as layout:
             json.dump(split_ranges, layout)
-""" + source[end:]
-source = source[:start] + source[start:].replace("        total_frames_processed = 0", "        split_ranges = []\n        total_frames_processed = 0", 1)
-processor.write_text(source)
+"""
+# Report progress on stdout independently of tqdm's terminal formatting.
+for marker, event in [
+    ("            rel_crop_windows = saliency_cropper.process_scene", 'print("cutso_analyzing", flush=True)'),
+    ("                current_frame = batch_end", 'print(f"cutso_frames={total_frames_processed}", flush=True)'),
+]:
+    assert body.count(marker) == 1
+    indent = marker[:len(marker) - len(marker.lstrip())]
+    body = body.replace(marker, indent + event + "\n" + marker)
+processor.write_text(source[:start] + body + source[end:])

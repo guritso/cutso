@@ -5154,7 +5154,7 @@ async function getOrAnalyzeLayout(
   const current = db.clips.get(clip.id);
   if (current?.layout_key === key && current.layout?.length) return current.layout;
 
-  setJob(job, 15, "analisando enquadramento");
+  setJob(job, 15, "analyzing framing");
   const analysisId = `${clip.id}:${key}`;
   const pending = activeFraming.get(analysisId);
   if (pending) {
@@ -5250,7 +5250,11 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
         if (engine === "builtin") {
           layout = await getOrAnalyzeLayout(clip, video.path, faceMinHeight, minSegment, job, workerSignal);
         } else {
-          reframed = await reframeExternally(engine, video.path, clip.start, clip.end - clip.start, workerSignal);
+          reframed = await reframeExternally(engine, video.path, clip.start, clip.end - clip.start, workerSignal, (progress, message) => {
+            if (!workerSignal?.aborted && (progress > job.progress || message !== job.message)) {
+              setJob(job, progress, message);
+            }
+          });
         }
       } catch (error) {
         if (workerSignal?.aborted) throw error;
@@ -5258,9 +5262,10 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
         const reason = detail.code === "ENOENT" ? detail.message.split("\n")[0] : lastLine(detail.stderr || "") || detail.message.split("\n")[0];
         warnings.push(`smart_framing unavailable: ${reason}`);
       }
-      if (job.message !== "rendering") setJob(job, 15, "rendering");
+      if (job.message !== "rendering") setJob(job, reframed ? 75 : job.progress, "rendering");
     }
     r.warnings = warnings;
+    const renderStartProgress = job.progress;
     const info = await renderClip({
       videoPath: video.path,
       reframedVideoPath: reframed?.file,
@@ -5287,7 +5292,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       maxSeconds,
       signal: workerSignal,
       onProgress: (pct) => {
-        const mapped = 15 + Math.round(pct * 0.8);
+        const mapped = renderStartProgress + Math.round(pct * (95 - renderStartProgress) / 100);
         if (!workerSignal?.aborted && mapped > job.progress) {
           setJob(job, mapped, "rendering");
         }

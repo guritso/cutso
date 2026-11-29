@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import { createInterface } from "node:readline";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,10 +108,15 @@ export async function analyzeFraming(
   return buildLayout(JSON.parse(stdout) as FaceSamples, duration, minSegment);
 }
 
-function runFramingEngine(command: string, args: string[], cwd: string, signal?: AbortSignal): Promise<void> {
+function runFramingEngine(
+  command: string, args: string[], cwd: string, signal?: AbortSignal, onLine?: (line: string) => void
+): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (!signal?.aborted) onLine?.(line);
+    });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr = (stderr + chunk).slice(-4096);
@@ -139,23 +145,37 @@ export async function reframeExternally(
   videoPath: string,
   start: number,
   duration: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (progress: number, message: string) => void
 ): Promise<{ splitRanges: number[][]; file: string; cleanup: () => Promise<void> }> {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cutso-framing-"));
   const cleanup = () => fs.rm(directory, { recursive: true, force: true });
   const input = path.join(directory, "input.mp4");
   const output = path.join(directory, "output.mp4");
   try {
+    onProgress?.(15, "preparing framing input");
     await runFramingEngine("ffmpeg", [
-      "-nostdin", "-v", "error", "-ss", start.toFixed(3), ...LOCAL_MEDIA_INPUT, "-i", path.resolve(videoPath),
-      "-t", duration.toFixed(3), "-map", "0:v:0", "-map", "0:a:0?", "-vf", "fps=30",
+      "-nostdin", "-v", "error", "-nostats", "-progress", "pipe:1", "-ss", start.toFixed(3), ...LOCAL_MEDIA_INPUT, "-i", path.resolve(videoPath),
+      "-t", duration.toFixed(3), "-map", "0:v:0", "-an", "-vf", "fps=30",
       "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
-      "-c:a", "aac", input,
-    ], directory, signal);
+      input,
+    ], directory, signal, (line) => {
+      const match = /^out_time_us=(\d+)$/.exec(line);
+      if (match) onProgress?.(15 + Math.min(10, Math.floor(Number(match[1]) / (duration * 1e6) * 10)), "preparing framing input");
+    });
     if (engine === "pyautoflip") {
+      onProgress?.(25, "starting smart framing");
+      let progress = 25;
       await runFramingEngine(process.env.CUTSO_PYAUTOFLIP_BIN || "pyautoflip", [
         "reframe", "-i", input, "-o", output, "--aspect-ratio", "9:16", "--method", "saliency",
-      ], directory, signal);
+      ], directory, signal, (line) => {
+        if (line === "cutso_analyzing") onProgress?.(progress, "analyzing framing");
+        const match = /^cutso_frames=(\d+)$/.exec(line);
+        if (match) {
+          progress = 25 + Math.min(49, Math.floor(Number(match[1]) / (duration * 30) * 50));
+          onProgress?.(progress, "reframing video");
+        }
+      });
     }
     const { stdout } = await execFileAsync("ffprobe", [
       "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration",

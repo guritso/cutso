@@ -317,6 +317,6 @@ export function renderRenderStage(renderObj, variant = "grid") {
     <div class="${baseCls} active">
       <span class="status-text warn"><span>${esc(statusText(renderObj.status))}</span> <span aria-hidden="true">·</span> <span class="num">${rPct}%</span></span>
       <div class="bar stage-progress-bar"><i style="width:${rPct}%"></i></div>
-      <div class="mut stage-sub-note">${I18N.ui("generating_9_16_preview")}</div>
+      <div class="mut stage-sub-note">${esc(I18N.message(renderObj.message) || I18N.ui("generating_9_16_preview"))}</div>
     </div>`;
 }

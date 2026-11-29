@@ -741,6 +741,10 @@ window.CutsoCatalogs = {
     "rendered_video_deleted": "Rendered video deleted",
     "rendered_videos_count": "Rendered videos ({count})",
     "rendering": "Rendering...",
+    "preparing_framing_input": "preparing framing input",
+    "starting_smart_framing": "starting smart framing",
+    "analyzing_framing": "analyzing framing",
+    "reframing_video": "reframing video",
     "rendering_2": "rendering",
     "rendering_started": "Rendering started",
     "renders_started_count": {
@@ -1764,6 +1768,10 @@ window.CutsoCatalogs = {
     "rendered_video_deleted": "Vídeo renderizado excluído",
     "rendered_videos_count": "Vídeos renderizados ({count})",
     "rendering": "Renderizando...",
+    "preparing_framing_input": "preparando vídeo para enquadramento",
+    "starting_smart_framing": "iniciando enquadramento automático",
+    "analyzing_framing": "analisando enquadramento",
+    "reframing_video": "reenquadrando vídeo",
     "rendering_2": "renderizando",
     "rendering_started": "Renderização iniciada",
     "renders_started_count": {
@@ -2787,6 +2795,10 @@ window.CutsoCatalogs = {
     "rendered_video_deleted": "Video renderizado eliminado",
     "rendered_videos_count": "Videos renderizados ({count})",
     "rendering": "Renderizando...",
+    "preparing_framing_input": "preparando el vídeo para el encuadre",
+    "starting_smart_framing": "iniciando el encuadre automático",
+    "analyzing_framing": "analizando el encuadre",
+    "reframing_video": "reencuadrando el vídeo",
     "rendering_2": "renderizando",
     "rendering_started": "Renderización iniciada",
     "renders_started_count": {
