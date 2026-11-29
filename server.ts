@@ -1483,6 +1483,9 @@ app.get("/v/:videoId", (req, res) => {
 });
 
 // Static frontend
+app.get("/favicon.ico", (_req, res) => {
+  res.redirect("/favicon.svg");
+});
 app.use(express.static(path.join(process.cwd(), "public")));
 
 // 404 catch-all (styled Cutso HTML page for browsers, JSON for API/clients)
