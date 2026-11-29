@@ -895,7 +895,7 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
     user_id: req.uid!,
     provider: p.id,
     network: resolvedNetwork,
-    label: String(label || "").trim() || (p.id === "postiz" ? "Postso" : p.name),
+    label: String(label || "").trim() || (p.id === "postiz" ? "Postiz" : p.name),
     credentials: JSON.stringify(credsObj),
     channels: syncedChannels,
     created_at: now(),

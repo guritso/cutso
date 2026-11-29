@@ -55,6 +55,7 @@ export const SHORT_NAMES = {
   mastodon: "Mastodon",
   linkedin_page: "LinkedIn Page",
   pinterest: "Pinterest",
+  postiz: "Postiz",
   "schedule-n-chill": "Schedule & Chill",
 };
 

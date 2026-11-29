@@ -437,7 +437,7 @@ async function syncPostizIntegrations(
   rawApiKey: string
 ): Promise<{ baseUrl: string; channels: PublishingChannel[] }> {
   const apiKey = rawApiKey.trim();
-  if (!apiKey) throw new Error("enter the Postso API key");
+  if (!apiKey) throw new Error("enter the Postiz API key");
   const clean = rawBaseUrl.trim().replace(/\/+$/, "");
   assertSafeExternalUrl(clean);
 
@@ -445,7 +445,7 @@ async function syncPostizIntegrations(
     ? [clean]
     : [clean, `${clean}/api/public/v1`];
 
-  let lastErr = "could not connect to Postso";
+  let lastErr = "could not connect to Postiz";
   for (const base of candidates) {
     assertSafeExternalUrl(base);
     const res = await fetch(`${base}/integrations`, {
@@ -457,10 +457,10 @@ async function syncPostizIntegrations(
       continue;
     }
     if (res.status === 401 || res.status === 403) {
-      throw new Error("Invalid Postso API key or missing permission");
+      throw new Error("Invalid Postiz API key or missing permission");
     }
     if (!res.ok) {
-      lastErr = `Postso (${res.status}): ${(await res.text()).slice(0, 200)}`;
+      lastErr = `Postiz (${res.status}): ${(await res.text()).slice(0, 200)}`;
       throw new Error(lastErr);
     }
     const raw = (await res.json()) as unknown;
@@ -488,7 +488,7 @@ async function syncPostizIntegrations(
       });
     }
     if (channels.length === 0) {
-      throw new Error("No connected networks found in this Postso workspace");
+      throw new Error("No connected networks found in this Postiz workspace");
     }
     return { baseUrl: base, channels };
   }
@@ -592,7 +592,7 @@ export function buildPostizSettings(
 
 const PostizProvider: Provider = {
   id: "postiz",
-  name: "Postso / Postiz (completo)",
+  name: "Postiz",
   kind: "external",
   networks: [
     "facebook",
@@ -604,7 +604,7 @@ const PostizProvider: Provider = {
     "threads",
   ],
   fields: postizFields,
-  notes: "Connect Postso once with its URL and API key to sync all your networks.",
+  notes: "Connect Postiz once with its URL and API key to sync all your networks.",
   validateCredentials(creds) {
     defaultValidate(postizFields, creds);
     assertSafeExternalUrl(String(creds.base_url || ""));
@@ -625,7 +625,7 @@ const PostizProvider: Provider = {
           ? [{ id: creds.integration_id, identifier: network || "youtube" }]
           : [];
     if (targets.length === 0) {
-      throw new Error("no Postso channel selected to publish");
+      throw new Error("no Postiz channel selected to publish");
     }
 
     const buf = fs.readFileSync(videoPath);
@@ -641,11 +641,11 @@ const PostizProvider: Provider = {
       body: fd,
     });
     if (!upRes.ok) {
-      throw new Error("Postso (upload): " + (await upRes.text()).slice(0, 600));
+      throw new Error("Postiz (upload): " + (await upRes.text()).slice(0, 600));
     }
     const media = (await upRes.json()) as { id?: string; path?: string };
     if (!media?.id || !media?.path) {
-      throw new Error("Postso (upload): response missing media id/path");
+      throw new Error("Postiz (upload): response missing media id/path");
     }
     const postRes = await fetch(`${base}/posts`, {
       method: "POST",
@@ -674,7 +674,7 @@ const PostizProvider: Provider = {
       }),
     });
     if (!postRes.ok) {
-      throw new Error("Postso (post): " + (await postRes.text()).slice(0, 600));
+      throw new Error("Postiz (post): " + (await postRes.text()).slice(0, 600));
     }
     const bodyText = await postRes.text();
     let parsedId = bodyText.slice(0, 80);
@@ -692,7 +692,7 @@ const PostizProvider: Provider = {
     return {
       id: parsedId,
       url: "",
-      note: `Postso (${targets.map((t) => t.identifier).join(", ")})`,
+      note: `Postiz (${targets.map((t) => t.identifier).join(", ")})`,
     };
   },
 };
