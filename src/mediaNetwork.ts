@@ -8,20 +8,6 @@ const videoHosts = [
   "facebook.com", "fb.watch", "x.com", "twitter.com", "reddit.com", "redd.it",
 ];
 
-const mediaHosts = [
-  ...videoHosts,
-  "googlevideo.com", "ytimg.com", "vimeocdn.com", "ttvnw.net", "jtvnw.net", "twitchcdn.net",
-  "kickcdn.com", "live-video.net", "dmcdn.net", "tiktokcdn.com", "tiktokcdn-us.com",
-  "fbcdn.net", "cdninstagram.com", "twimg.com", "redditmedia.com",
-];
-
-// yt-dlp downloads its JavaScript solver from GitHub. The PO token provider uses
-// Google's BotGuard endpoints through the same proxy.
-const downloaderDependencies = new Set([
-  "github.com", "api.github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com",
-  "jnn-pa.googleapis.com", "www.gstatic.com",
-]);
-
 function matchesHost(host: string, domains: string[]): boolean {
   return domains.some((domain) => host === domain || host.endsWith("." + domain));
 }
@@ -50,17 +36,9 @@ export function assertVideoSourceUrl(rawUrl: string): URL {
   return url;
 }
 
-function assertMediaDestination(rawUrl: string): URL {
-  const url = assertHttpsMediaUrl(rawUrl);
-  const host = url.hostname.replace(/\.$/, "");
-  if (!matchesHost(host, mediaHosts) && !isConfiguredHost(host)) {
-    throw new Error("This video host is not supported.");
-  }
-  return url;
-}
-
 export function fetchMediaUrl(url: string, init?: Parameters<typeof fetchPublicUrl>[1]): Promise<Response> {
-  return fetchPublicUrl(url, init, assertMediaDestination);
+  // Sources are checked at ingestion. Providers can return media on other public hosts.
+  return fetchPublicUrl(url, init, assertHttpsMediaUrl);
 }
 
 let proxyUrl: Promise<string> | undefined;
@@ -74,14 +52,14 @@ export function getMediaProxyUrl(): Promise<string> {
       (client as Socket).setTimeout(30_000, () => client.destroy());
       try {
         const authority = req.url ?? "";
-        if (!/^[a-z0-9.-]+:443$/i.test(authority)) throw new Error("Invalid media proxy destination");
-        const rawUrl = `https://${authority}`;
-        const dependency = downloaderDependencies.has(new URL(rawUrl).hostname);
-        const url = dependency ? assertHttpsMediaUrl(rawUrl) : assertMediaDestination(rawUrl);
+        if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\]):443$/i.test(authority)) {
+          throw new Error("Invalid media proxy destination");
+        }
+        const url = assertHttpsMediaUrl(`https://${authority}`);
         const addresses = await resolvePublicAddresses(url);
         if (client.destroyed) return;
         const upstream = connect({
-          host: url.hostname,
+          host: url.hostname.replace(/^\[|\]$/g, ""),
           port: 443,
           lookup: pinnedLookup(addresses),
           autoSelectFamily: true,

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import dns from "node:dns/promises";
 import https from "node:https";
 import { EventEmitter } from "node:events";
-import { IncomingMessage } from "node:http";
+import { IncomingMessage, request } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
-import { Socket } from "node:net";
+import net, { Socket, type LookupFunction } from "node:net";
 import { test } from "node:test";
-import { assertVideoSourceUrl, fetchMediaUrl } from "../src/mediaNetwork.js";
+import { assertVideoSourceUrl, fetchMediaUrl, getMediaProxyUrl } from "../src/mediaNetwork.js";
 import { isPrivateOrLocalHost } from "../src/net.js";
 
 test("media URL policy accepts approved HTTPS hosts and blocks special-use addresses", () => {
@@ -34,6 +34,7 @@ test("media redirects independently validate DNS and reuse only the checked addr
   const connected: string[] = [];
   const first = "8.8.8.8";
   const redirected = "1.1.1.1";
+  let redirectUrl = "https://new-cdn.example.test/video.m3u8";
   let blockRedirect = false;
   t.mock.method(dns, "lookup", async (hostname: string) => {
     queried.push(hostname);
@@ -51,7 +52,7 @@ test("media redirects independently validate DNS and reuse only the checked addr
       const message = new IncomingMessage(new Socket());
       if (url.hostname === "www.youtube.com") {
         message.statusCode = 302;
-        message.headers.location = "https://www.youtu.be/redirected";
+        message.headers.location = redirectUrl;
       } else {
         message.statusCode = 200;
         message.headers["content-type"] = "video/mp4";
@@ -67,11 +68,64 @@ test("media redirects independently validate DNS and reuse only the checked addr
   });
 
   const url = "https://www.youtube.com/video.mp4";
+  assert.throws(() => assertVideoSourceUrl(redirectUrl), /video host is not supported/);
   const response = await fetchMediaUrl(url, { method: "HEAD" });
   assert.equal(response.status, 200);
-  assert.deepEqual(queried, ["www.youtube.com.", "www.youtu.be."]);
+  assert.deepEqual(queried, ["www.youtube.com.", "new-cdn.example.test."]);
   assert.deepEqual(connected, [first, redirected]);
   blockRedirect = true;
   await assert.rejects(fetchMediaUrl(url, { method: "HEAD" }), /private or local network address/);
   assert.deepEqual(connected, [first, redirected, first]);
+
+  for (const invalid of ["http://new-cdn.example.test/video.m3u8", "https://new-cdn.example.test:8443/video.m3u8"]) {
+    redirectUrl = invalid;
+    const lookupCount = queried.length;
+    await assert.rejects(fetchMediaUrl(url, { method: "HEAD" }), /Video URLs must use HTTPS on port 443/);
+    assert.deepEqual(queried.slice(lookupCount), ["www.youtube.com."]);
+  }
+});
+
+test("the downloader proxy permits public CDN destinations and denies private DNS results before connecting", async (t) => {
+  const addresses = new Map([
+    ["cdn.example.test.", [{ address: "1.1.1.1", family: 4 }]],
+    ["mixed.example.test.", [{ address: "1.1.1.1", family: 4 }, { address: "10.0.0.1", family: 4 }]],
+  ]);
+  const connections: Array<[string, string]> = [];
+  t.mock.method(dns, "lookup", async (hostname: string) => addresses.get(hostname) ?? []);
+  t.mock.method(net, "connect", (options: { host: string; lookup: LookupFunction }) => {
+    options.lookup(options.host, {}, (error, address) => {
+      assert.equal(error, null);
+      assert.equal(typeof address, "string");
+      connections.push([options.host, address]);
+    });
+    const socket = new Socket();
+    process.nextTick(() => socket.emit("connect"));
+    return socket;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const proxy = await getMediaProxyUrl();
+  function tunnelStatus(authority: string): Promise<number | undefined> {
+    return new Promise((resolve, reject) => {
+      const outbound = request(proxy, { method: "CONNECT", path: authority, signal: AbortSignal.timeout(3000) });
+      outbound.on("connect", (response, socket) => {
+        socket.destroy();
+        resolve(response.statusCode);
+      });
+      outbound.on("error", reject);
+      outbound.end();
+    });
+  }
+  assert.equal(await tunnelStatus("cdn.example.test:443"), 200);
+  assert.equal(await tunnelStatus("[2606:4700:4700::1111]:443"), 200);
+  assert.equal(await tunnelStatus("mixed.example.test:443"), 403);
+  assert.equal(await tunnelStatus("cdn.example.test:8443"), 403);
+  assert.deepEqual(connections, [
+    ["cdn.example.test", "1.1.1.1"],
+    ["2606:4700:4700::1111", "2606:4700:4700::1111"],
+  ]);
 });

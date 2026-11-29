@@ -15,7 +15,7 @@ The web interface is available in **Português (Brasil)** and **English** — us
 - **YouTube & link support**: `yt-dlp` (with per-user `cookies.txt` uploaded in the web UI or `CUTSO_COOKIES`) plus HTTPS and oEmbed fallbacks. Failures are logged and shown to the user.
 - **Built-in MCP server (`/mcp`)**: Streamable HTTP Model Context Protocol server with token management and session tracking in **Settings**. Supports a **Draft → MCP** workflow where Claude or another MCP client inspects drafts and transcripts, writes clips, renders MP4s and schedules posts.
 
-Video imports accept HTTPS on port 443 from supported platforms. For self-hosted files and platform CDNs outside the built-in list, add the trusted hostnames to `CUTSO_VIDEO_HOSTS` as a comma-separated list. Use exact hostnames for shared CDNs. Uploading a file remains available for other sources and for live sources that require FFmpeg to fetch the stream.
+Video imports accept HTTPS on port 443 from supported platforms. For self-hosted files or other trusted sources, add the initial link's hostname to `CUTSO_VIDEO_HOSTS` as a comma-separated list. Redirects, playlists, and media CDNs may use other HTTPS hosts. Cutso resolves and checks each destination, blocks private and reserved addresses, and connects to the checked IP. Uploading a file remains available for other sources and for live sources that require FFmpeg to fetch the stream.
 
 ## Local development
 
