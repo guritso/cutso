@@ -3,8 +3,13 @@ import { $, esc, fmt, I18N, toLocalDateKey } from "../core/format.js";
 import { SHORT_NAMES } from "../core/icons.js";
 import { openBackdropModal } from "./modal.js";
 
-function renderChannelPicker(hostEl, acc) {
-  const channels = acc?.channels || [];
+function renderChannelPicker(hostEl, accounts, showAll) {
+  const channels = accounts.flatMap((account) => {
+    const entries = account.channels?.length ? account.channels : showAll
+      ? [{ id: "", identifier: account.network || account.provider, name: account.label }]
+      : [];
+    return entries.map((channel) => ({ ...channel, account }));
+  });
   if (!channels.length) {
     hostEl.innerHTML = "";
     hostEl.hidden = true;
@@ -24,8 +29,8 @@ function renderChannelPicker(hostEl, acc) {
         .map(
           (ch) => `
         <label class="schedule-channel-option">
-          <input type="checkbox" value="${esc(ch.id)}" checked>
-          <span><strong>${esc(SHORT_NAMES[ch.identifier] || ch.identifier)}</strong> <span aria-hidden="true">·</span> <span class="mut">${esc(ch.name)}</span></span>
+          <input type="checkbox" value="${esc(ch.id)}" data-account-id="${esc(ch.account.id)}" checked>
+          <span><strong>${esc(SHORT_NAMES[ch.identifier] || ch.identifier)}</strong> <span aria-hidden="true">·</span> <span class="mut">${esc(ch.name)}${showAll ? ` · ${esc(SHORT_NAMES[ch.account.provider] || ch.account.provider)}` : ""}</span></span>
         </label>`
         )
         .join("")}
@@ -34,11 +39,6 @@ function renderChannelPicker(hostEl, acc) {
   const allBoxes = () => [...hostEl.querySelectorAll('input[type="checkbox"]')];
   $("[data-ch-all]", hostEl).onclick = () => allBoxes().forEach((b) => (b.checked = true));
   $("[data-ch-none]", hostEl).onclick = () => allBoxes().forEach((b) => (b.checked = false));
-}
-
-function getSelectedChannelIds(hostEl, acc) {
-  if (!acc?.channels?.length) return undefined;
-  return [...hostEl.querySelectorAll('input[type="checkbox"]:checked')].map((b) => b.value);
 }
 
 export async function openScheduleModal({
@@ -105,6 +105,7 @@ export async function openScheduleModal({
               )})</option>`
           )
           .join("")}
+        ${accs.length > 1 ? `<option value="all">${I18N.ui("all_publishing_accounts")}</option>` : ""}
       </select>
       <div id="schedChannels" hidden></div>
       <label class="field-label" for="schedTitleInput">${I18N.ui("title")}</label>
@@ -133,8 +134,8 @@ export async function openScheduleModal({
   const nowBtn = $("#schedNowBtn", backdrop);
 
   const syncPicker = () => {
-    const acc = accs.find((a) => a.id === accSelect.value);
-    renderChannelPicker(channelsHost, acc);
+    const showAll = accSelect.value === "all";
+    renderChannelPicker(channelsHost, showAll ? accs : accs.filter((a) => a.id === accSelect.value), showAll);
   };
   accSelect.onchange = syncPicker;
   syncPicker();
@@ -151,18 +152,26 @@ export async function openScheduleModal({
     errEl.textContent = "";
     submitBtn.disabled = nowBtn.disabled = true;
     try {
-      const acc = accs.find((a) => a.id === accSelect.value);
-      const channel_ids = getSelectedChannelIds(channelsHost, acc);
-      if (channel_ids?.length === 0) throw new Error("Select at least one connected channel.");
+      const selected = new Map();
+      for (const checkbox of channelsHost.querySelectorAll('input[type="checkbox"]:checked')) {
+        const accountId = checkbox.dataset.accountId;
+        if (!selected.has(accountId)) selected.set(accountId, []);
+        if (checkbox.value) selected.get(accountId).push(checkbox.value);
+      }
+      if (channelsHost.hidden) selected.set(accSelect.value, []);
+      if (!selected.size) throw new Error("Select at least one connected channel.");
+      const targets = [...selected].map(([account_id, ids]) => ({
+        account_id,
+        ...(ids.length ? { channel_ids: ids } : {}),
+      }));
       await api("/posts", {
         method: "POST",
         body: {
           render_id: renderSelect ? renderSelect.value : renderId,
-          account_id: accSelect.value,
+          targets,
           title: titleInput.value,
           description: descInput.value,
           scheduled_at: when,
-          ...(channel_ids ? { channel_ids } : {}),
         },
       });
       close(true);

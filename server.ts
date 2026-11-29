@@ -44,7 +44,7 @@ import { getOAuthRegistrationPolicy, saveOAuthRegistrationPolicy } from "./src/o
 import { describeProviders, getProvider, resolvePostChannels } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Account, type Clip, type Render, type User, type Video } from "./src/store.js";
+import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Account, type Clip, type Post, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
@@ -938,42 +938,54 @@ app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) =>
 });
 
 app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
-  const { render_id, account_id, title, description, scheduled_at, channel_ids } = req.body || {};
+  const { render_id, account_id, title, description, scheduled_at, channel_ids, targets } = req.body || {};
   const r = ownRender(String(render_id || ""), req.uid!);
   if (r.status !== "completed") {
     res.status(400).json({ detail: "render the clip before scheduling" });
     return;
   }
-  const acc = db.accounts.get(String(account_id || ""));
-  if (!acc || acc.user_id !== req.uid) {
-    res.status(404).json({ detail: "account not found" });
-    return;
-  }
-
-  const target = resolvePostChannels(acc, channel_ids);
-  if (!target) {
+  const requested = targets === undefined ? [{ account_id, channel_ids }] : targets;
+  if (!Array.isArray(requested) || !requested.length) {
     res.status(400).json({ detail: "Select at least one connected channel." });
     return;
   }
-
-  const when = typeof scheduled_at === "number" && !Number.isNaN(scheduled_at) ? scheduled_at : now();
-  const pid = newId();
-  db.posts.set(pid, {
-    id: pid,
-    user_id: req.uid!,
-    render_id: r.id,
-    account_id: acc.id,
-    provider: acc.provider,
-    ...target,
-    title: String(title || ""),
-    description: String(description || ""),
-    scheduled_at: when,
-    status: "scheduled",
-    result: null,
-    error: null,
-    created_at: now(),
+  const when = Number.isFinite(scheduled_at) ? scheduled_at : now();
+  const posts: Post[] = [];
+  const seen = new Set<string>();
+  for (const selection of requested) {
+    const acc = db.accounts.get(String(selection?.account_id || ""));
+    if (!acc || acc.user_id !== req.uid) {
+      res.status(404).json({ detail: "account not found" });
+      return;
+    }
+    const target = resolvePostChannels(acc, selection.channel_ids);
+    if (!target || seen.has(acc.id) || (targets !== undefined && Array.isArray(selection.channel_ids) && !selection.channel_ids.length)) {
+      res.status(400).json({ detail: "Select at least one connected channel." });
+      return;
+    }
+    seen.add(acc.id);
+    posts.push({
+      id: newId(),
+      user_id: req.uid!,
+      render_id: r.id,
+      account_id: acc.id,
+      provider: acc.provider,
+      ...target,
+      title: String(title || ""),
+      description: String(description || ""),
+      scheduled_at: when,
+      status: "scheduled",
+      result: null,
+      error: null,
+      created_at: now(),
+    });
+  }
+  transaction(() => {
+    for (const post of posts) db.posts.set(post.id, post);
   });
-  res.json({ id: pid, scheduled_at: when });
+  res.json(targets === undefined
+    ? { id: posts[0].id, scheduled_at: when }
+    : { ids: posts.map((post) => post.id), scheduled_at: when });
 });
 
 app.get("/api/posts", currentUser, (req: AuthedRequest, res) => {

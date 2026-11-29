@@ -120,6 +120,19 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
   assert.equal(saved.status, "scheduled");
   assert.deepEqual(saved.channels, [{ id: "2", identifier: "linkedin", name: "Work" }]);
 
+  connection.prepare(`INSERT INTO accounts (id, user_id, provider, label, credentials, created_at)
+    VALUES ('other-account', ?, 'webhook', 'Other', '{}', 1)`).run(userId);
+  const targets = [{ account_id: id, channel_ids: ["2"] }, { account_id: "other-account" }];
+  const batch = { ...post, account_id: undefined, targets };
+  const invalidBatch = await server.request("/api/posts", "POST", token, {
+    ...batch, targets: [targets[0], { account_id: "missing-account" }],
+  });
+  assert.equal(invalidBatch.status, 404);
+  assert.equal(connection.prepare("SELECT count(*) AS count FROM posts").get()?.count, 1);
+  const scheduledBatch = await server.request("/api/posts", "POST", token, batch);
+  assert.equal(scheduledBatch.status, 200);
+  assert.equal((await scheduledBatch.json()).ids.length, 2);
+
   const publish = await server.request("/api/posts", "POST", token, { ...post, scheduled_at: null, channel_ids: ["2"] });
   assert.equal(publish.status, 200);
   const { id: publishId } = await publish.json();
