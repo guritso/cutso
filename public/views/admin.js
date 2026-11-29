@@ -174,13 +174,12 @@ export async function viewAdmin() {
             </header>
             <select class="field" name="engine" aria-label="${I18N.ui("smart_framing_engine")}">
               ${Object.entries({
-                builtin: I18N.ui("smart_framing_builtin"),
-                "autocrop-vertical": "Autocrop-vertical",
                 pyautoflip: "PyAutoFlip",
+                builtin: I18N.ui("smart_framing_builtin"),
               })
                 .map(
                   ([engine, label]) =>
-                    `<option value="${engine}" ${(data.smart_framing_engine || "builtin") === engine ? "selected" : ""}>${label}</option>`
+                    `<option value="${engine}" ${(data.smart_framing_engine || "pyautoflip") === engine ? "selected" : ""}>${label}</option>`
                 )
                 .join("")}
             </select>

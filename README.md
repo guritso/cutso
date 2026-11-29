@@ -9,7 +9,7 @@ Self-hosted tool for turning long-form videos into 9:16 vertical clips with word
 - **Video input**: HTTPS URLs via `yt-dlp` (YouTube, Twitch, Kick, Vimeo, TikTok, Instagram, X, Bilibili, etc.) or direct file upload.
 - **Transcription**: Local CPU transcription via [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) with word-level timestamps and an editable transcript.
 - **Clip selection**: Local heuristic scoring (EN/PT) or AI selection via Gemini, OpenAI, Anthropic, OpenRouter, or any OpenAI-compatible endpoint (configured in Settings or Administration).
-- **Rendering & framing**: 1080×1920 MP4 output via `ffmpeg` + `libass` (captions, title overlay, credits) with manual crop/blur or smart framing (OpenCV, [Autocrop-vertical](https://github.com/kamilstanuch/Autocrop-vertical), [PyAutoFlip](https://github.com/AhmedHisham1/pyautoflip)).
+- **Rendering & framing**: 1080×1920 MP4 output via `ffmpeg` + `libass` (captions, title overlay, credits) with manual crop/blur or smart framing (OpenCV, [PyAutoFlip](https://github.com/AhmedHisham1/pyautoflip)).
 - **Publishing**: Direct publishing and scheduling to YouTube Shorts, Instagram Reels, Facebook Reels, TikTok, Postiz, Schedule & Chill, and webhooks.
 - **MCP server (`/mcp`)**: Streamable HTTP endpoint with Bearer token and OAuth 2.1 (PKCE) auth for managing drafts, transcripts, clips, renders, and posts.
 

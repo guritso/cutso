@@ -5246,7 +5246,7 @@ async function processRenderJob(renderId: string, jobId: string, workerSignal?: 
       const faceMinHeight = opts.face_min_height ?? clip.options?.face_min_height ?? video.options.face_min_height ?? DEFAULT_FACE_MIN_HEIGHT;
       const minSegment = opts.min_segment ?? clip.options?.min_segment ?? video.options.min_segment ?? DEFAULT_MIN_SEGMENT;
       try {
-        const engine = db.siteSettings.smart_framing_engine ?? "builtin";
+        const engine = db.siteSettings.smart_framing_engine ?? "pyautoflip";
         if (engine === "builtin") {
           layout = await getOrAnalyzeLayout(clip, video.path, faceMinHeight, minSegment, job, workerSignal);
         } else {

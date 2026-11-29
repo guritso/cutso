@@ -1237,7 +1237,7 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequ
     },
     pot: await checkPotProvider(),
     server_cookies: getServerCookiesInfo(),
-    smart_framing_engine: db.siteSettings.smart_framing_engine ?? "builtin",
+    smart_framing_engine: db.siteSettings.smart_framing_engine ?? "pyautoflip",
     oauth_registration: getOAuthRegistrationPolicy(),
     concurrency: services.getConcurrencySettings(),
     default_ai: getAdminDefaultAiPublicInfo(),
@@ -1270,7 +1270,7 @@ app.put("/api/admin/oauth", currentUser, requireAdmin, (req: AuthedRequest, res)
 app.put("/api/admin/smart-framing", currentUser, requireAdmin, (req: AuthedRequest, res) => {
   noStore(res);
   const engine = req.body?.engine;
-  if (engine !== "builtin" && engine !== "autocrop-vertical" && engine !== "pyautoflip") {
+  if (engine !== "builtin" && engine !== "pyautoflip") {
     res.status(400).json({ code: "invalid_smart_framing_engine", detail: "Invalid smart framing engine." });
     return;
   }

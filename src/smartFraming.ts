@@ -141,10 +141,6 @@ export async function reframeExternally(
   duration: number,
   signal?: AbortSignal
 ): Promise<{ splitRanges: number[][]; file: string; cleanup: () => Promise<void> }> {
-  const script = process.env.CUTSO_AUTOCROP_SCRIPT;
-  if (engine === "autocrop-vertical" && !script) {
-    throw new Error("Set CUTSO_AUTOCROP_SCRIPT to the Autocrop-vertical main.py path.");
-  }
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "cutso-framing-"));
   const cleanup = () => fs.rm(directory, { recursive: true, force: true });
   const input = path.join(directory, "input.mp4");
@@ -156,11 +152,7 @@ export async function reframeExternally(
       "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p",
       "-c:a", "aac", input,
     ], directory, signal);
-    if (engine === "autocrop-vertical") {
-      await runFramingEngine(process.env.CUTSO_AUTOCROP_PYTHON || PYTHON_BIN, [
-        path.resolve(script!), "-i", input, "-o", output, "--ratio", "9:16",
-      ], directory, signal);
-    } else {
+    if (engine === "pyautoflip") {
       await runFramingEngine(process.env.CUTSO_PYAUTOFLIP_BIN || "pyautoflip", [
         "reframe", "-i", input, "-o", output, "--aspect-ratio", "9:16", "--method", "saliency",
       ], directory, signal);
@@ -175,10 +167,8 @@ export async function reframeExternally(
       throw new Error("The framing engine returned an invalid video shape or duration.");
     }
     let splitRanges: number[][] = [];
-    if (engine === "pyautoflip") {
-      const layout = await fs.readFile(path.join(directory, "cutso-layout.json"), "utf8").catch(() => "");
-      if (layout) splitRanges = JSON.parse(layout);
-    }
+    const layout = await fs.readFile(path.join(directory, "cutso-layout.json"), "utf8").catch(() => "");
+    if (layout) splitRanges = JSON.parse(layout);
     return { file: output, splitRanges, cleanup };
   } catch (error) {
     await cleanup();

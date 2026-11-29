@@ -30,7 +30,7 @@ export interface ServerDefaultAiConfig {
   updated_at: number;
 }
 
-export type SmartFramingEngine = "builtin" | "autocrop-vertical" | "pyautoflip";
+export type SmartFramingEngine = "builtin" | "pyautoflip";
 
 export type OAuthRegistrationMode = "disabled" | "allowlist" | "public_https";
 

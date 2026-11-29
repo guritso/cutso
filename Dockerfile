@@ -38,21 +38,13 @@ RUN --mount=type=cache,target=/root/.cache/pip if [ "${CUTSO_INSTALL_OPENCV}" = 
       && /opt/venv/bin/python -c "import cv2; print(cv2.__version__)"; \
     fi
 
-# Package both admin-selectable framing engines with CPU-only PyTorch.
+# Package PyAutoFlip framing engine with CPU-only PyTorch.
 RUN --mount=type=cache,target=/root/.cache/pip /usr/bin/python3 -m venv /opt/framing \
  && /opt/framing/bin/pip install --upgrade pip \
- && /opt/framing/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0 torchvision==0.26.0
-ARG AUTOCROP_REV=e02663944597b89b63c7fbfda3ed7166954f5724
-ENV CUTSO_AUTOCROP_SCRIPT=/opt/autocrop/main.py \
-    CUTSO_AUTOCROP_PYTHON=/opt/framing/bin/python \
-    CUTSO_PYAUTOFLIP_BIN=/opt/framing/bin/pyautoflip
-RUN --mount=type=cache,target=/root/.cache/pip mkdir -p /opt/autocrop \
- && for file in main.py requirements.txt; do \
-      curl -fsSL --retry 3 "https://raw.githubusercontent.com/kamilstanuch/Autocrop-vertical/${AUTOCROP_REV}/${file}" -o "/opt/autocrop/${file}" || exit 1; \
-    done \
- && /opt/framing/bin/pip install -r /opt/autocrop/requirements.txt pyautoflip==0.2.1 \
- && "$CUTSO_AUTOCROP_PYTHON" "$CUTSO_AUTOCROP_SCRIPT" --help >/dev/null \
- && "$CUTSO_PYAUTOFLIP_BIN" reframe --help >/dev/null
+ && /opt/framing/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch==2.11.0 torchvision==0.26.0 \
+ && /opt/framing/bin/pip install pyautoflip==0.2.1
+ENV CUTSO_PYAUTOFLIP_BIN=/opt/framing/bin/pyautoflip
+RUN "$CUTSO_PYAUTOFLIP_BIN" reframe --help >/dev/null
 
 RUN --mount=type=bind,source=scripts/enable_pyautoflip_layout.py,target=/tmp/layout.py /opt/framing/bin/python /tmp/layout.py
 COPY --from=pyautoflip-model /opt/buffalo_s /root/.insightface/models/buffalo_s

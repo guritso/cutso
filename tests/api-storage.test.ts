@@ -234,11 +234,14 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
   const admin = accounts.find((account) => account.role === "admin");
   const user = accounts.find((account) => account.role === "user");
   assert.equal((await server.request("/api/admin/overview", "GET", user.token)).status, 403);
-  assert.equal((await server.request("/api/admin/overview", "GET", admin.token)).status, 200);
+  const initialOverview = await server.request("/api/admin/overview", "GET", admin.token);
+  assert.equal(initialOverview.status, 200);
+  assert.equal((await initialOverview.json()).smart_framing_engine, "pyautoflip");
   const framingPath = "/api/admin/smart-framing";
   assert.equal((await server.request(framingPath, "PUT", user.token, { engine: "pyautoflip" })).status, 403);
   assert.equal((await server.request(framingPath, "PUT", admin.token, { engine: "unknown" })).status, 400);
-  for (const engine of ["autocrop-vertical", "pyautoflip"]) {
+  assert.equal((await server.request(framingPath, "PUT", admin.token, { engine: "autocrop-vertical" })).status, 400);
+  for (const engine of ["builtin", "pyautoflip"]) {
     const response = await server.request(framingPath, "PUT", admin.token, { engine });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { engine });
