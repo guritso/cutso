@@ -1,7 +1,6 @@
 import { api, copyText, toast } from "../core/api.js";
 import { $, esc, fmtDate, I18N } from "../core/format.js";
 import { ICONS, iconLabel } from "../core/icons.js";
-import { state } from "../core/state.js";
 import { renderAiCardHtml, renderAiDialogHtml, wireAiConfig } from "../components/ai-config.js";
 import { renderCookiesCardHtml, wireCookiesCard } from "../components/cookies-card.js";
 import { renderMaintBanner, renderShell } from "../components/shell.js";
@@ -15,9 +14,8 @@ export async function viewSettings(freshToken = null) {
     app.innerHTML = renderLoadingSkeleton("settings");
   }
 
-  const [mcp, cookies, ai] = await Promise.all([
+  const [mcp, ai] = await Promise.all([
     api("/settings/mcp"),
-    api("/settings/cookies"),
     api("/settings/ai"),
   ]);
   if (location.hash !== "#/settings") return;
@@ -44,8 +42,6 @@ export async function viewSettings(freshToken = null) {
       <div class="settings-column">
         ${renderCookiesCardHtml({
           scope: "user",
-          cookies,
-          editorOpen: state.cookieEditorOpen,
           idPrefix: "userCookie",
         })}
         ${renderAiCardHtml({
@@ -206,12 +202,7 @@ export async function viewSettings(freshToken = null) {
     root: app,
     endpoint: "/settings/cookies",
     idPrefix: "userCookie",
-    setOpen: (val) => {
-      state.cookieEditorOpen = val;
-    },
-    saveSuccessKey: "cookies_updated_on_server",
-    removeSuccessKey: "cookies_removed",
-    onReload: (keepToken) => viewSettings(keepToken ? freshToken : null),
+    scope: "user",
   });
 
   wireAiConfig({
@@ -222,6 +213,6 @@ export async function viewSettings(freshToken = null) {
     idPrefix: "settingsAi",
     saveSuccessKey: "ai_configured_on_server",
     removeSuccessKey: "ai_configuration_removed",
-    onReload: (keepToken) => viewSettings(keepToken ? freshToken : null),
+    onReload: () => viewSettings(freshToken),
   });
 }

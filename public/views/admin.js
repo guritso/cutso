@@ -369,9 +369,7 @@ export async function viewAdmin() {
     root: app,
     endpoint: "/admin/cookies",
     idPrefix: "adminCookie",
-    saveSuccessKey: "global_cookies_updated_on_server",
-    removeSuccessKey: "global_cookies_removed",
-    onReload: () => refreshAdmin(),
+    onUpdated: () => refreshAdmin(),
   });
 
   wireAiConfig({

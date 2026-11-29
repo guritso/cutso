@@ -3645,6 +3645,31 @@ input[type="range"] {
   gap: 10px;
 }
 
+[data-cookie-form] {
+  display: grid;
+  gap: 10px;
+}
+
+[data-cookie-form] label {
+  display: grid;
+  gap: 4px;
+}
+
+[data-cookie-list] {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+[data-cookie-form][hidden], [data-cookie-add][hidden] {
+  display: none;
+}
+
+[data-cookie-list] .cookie-row + .cookie-row {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
 .cookie-row {
   display: flex;
   align-items: center;

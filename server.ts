@@ -18,12 +18,16 @@ import {
 import { COOKIES_FILE, PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import {
   checkPotProvider,
+  addCookieEntry,
+  listCookieEntries,
+  removeCookieEntry,
   deleteServerCookies,
   deleteUserCookies,
   getServerCookiesInfo,
   getYouTubeAccessInfo,
   saveServerCookies,
   saveUserCookies,
+  updatePlatformCookies,
 } from "./src/cookies.js";
 import { renderErrorPage, wantsHtmlError } from "./src/errorPage.js";
 import {
@@ -314,7 +318,7 @@ app.get("/api/config", async (req, res) => {
   res.json({
     ...config,
     ai_configured: isAiConfigured(uid),
-    youtube_ready: youtube.configured,
+    youtube_ready: youtube.youtube_configured,
   });
 });
 
@@ -1076,6 +1080,54 @@ app.delete("/api/settings/cookies", currentUser, async (req: AuthedRequest, res)
   deleteUserCookies(req.uid!);
   res.json({ ok: true, ...(await getYouTubeAccessInfo(req.uid!, auth.isAdmin(req.uid))) });
 });
+
+for (const scope of ["settings", "admin"]) {
+  const base = `/api/${scope}/cookies/entries`;
+  const guards = scope === "admin" ? [currentUser, requireAdmin] : [currentUser];
+  const owner = (req: AuthedRequest) => scope === "admin" ? "server" as const : req.uid!;
+
+  app.get(base, ...guards, (req: AuthedRequest, res) => {
+    noStore(res);
+    res.json({ entries: listCookieEntries(owner(req)) });
+  });
+
+  app.post(base, ...guards, (req: AuthedRequest, res) => {
+    noStore(res);
+    try {
+      addCookieEntry(owner(req), String(req.body?.name || ""), String(req.body?.cookies || ""));
+      res.status(201).json({ entries: listCookieEntries(owner(req)) });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : "Invalid cookies" });
+    }
+  });
+
+  app.delete(base + "/:id", ...guards, (req: AuthedRequest, res) => {
+    noStore(res);
+    removeCookieEntry(owner(req), String(req.params.id));
+    res.json({ entries: listCookieEntries(owner(req)) });
+  });
+}
+
+app.route("/api/settings/cookies/:platform")
+  .all(currentUser)
+  .put((req: AuthedRequest, res) => {
+    noStore(res);
+    try {
+      updatePlatformCookies(req.uid!, String(req.params.platform), String(req.body?.cookies || ""));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : "Invalid cookies" });
+    }
+  })
+  .delete((req: AuthedRequest, res) => {
+    noStore(res);
+    try {
+      updatePlatformCookies(req.uid!, String(req.params.platform), null);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : "Invalid cookies" });
+    }
+  });
 
 app.get("/api/settings/ai", currentUser, (req: AuthedRequest, res) => {
   noStore(res);

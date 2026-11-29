@@ -1,5 +1,7 @@
 import { onCommit } from "./database.js";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { COOKIES_FILE, DATA_DIR, POT_PROVIDER_URL, ensureDirs } from "./config.js";
 import { db, now } from "./store.js";
@@ -95,12 +97,12 @@ function parseCookieInput(rawText: string): { netscape: string; parsed: ParsedCo
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!trimmed || (trimmed.startsWith("#") && !trimmed.startsWith("#HttpOnly_"))) continue;
 
     // Netscape tab-separated 7-column format
     const cols = trimmed.split("\t");
     if (cols.length >= 7) {
-      const domain = cols[0].trim();
+      const domain = cols[0].trim().replace(/^#HttpOnly_/, "");
       const name = cols[5].trim();
       const value = cols.slice(6).join("\t").trim();
       if (domain && name) {
@@ -135,6 +137,110 @@ function parseCookieInput(rawText: string): { netscape: string; parsed: ParsedCo
   }
 
   return { netscape: netscapeLines.join("\n") + "\n", parsed };
+}
+
+const platformDomains = {
+  youtube: ["youtube.com", "youtube-nocookie.com", "youtu.be", "google.com"],
+  douyin: ["douyin.com"],
+  xigua: ["ixigua.com"],
+};
+type CookiePlatform = keyof typeof platformDomains;
+
+function cookiePlatform(line: string): CookiePlatform | undefined {
+  const fields = line.split("\t");
+  if (fields.length < 7) return undefined;
+  const domain = fields[0].replace(/^#HttpOnly_/, "").replace(/^\./, "").toLowerCase();
+  return (Object.keys(platformDomains) as CookiePlatform[]).find((platform) =>
+    platformDomains[platform].some((allowed) => domain === allowed || domain.endsWith("." + allowed))
+  );
+}
+
+interface CookieEntry {
+  id: string;
+  name: string;
+  lines: string[];
+}
+
+const entryMarker = "# Cutso cookie entry ";
+
+function readCookieEntries(owner: number | "server"): CookieEntry[] {
+  const file = owner === "server" ? serverCookiesPath() : userCookiesPath(owner);
+  if (!fs.existsSync(file)) return [];
+  const entries: CookieEntry[] = [];
+  let current: CookieEntry = { id: "legacy", name: "cookies.txt", lines: [] };
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    if (line.startsWith(entryMarker)) {
+      if (current.lines.length) entries.push(current);
+      const { id, name } = JSON.parse(line.slice(entryMarker.length));
+      current = { id, name, lines: [] };
+    } else if (line.split("\t").length >= 7 && (!line.startsWith("#") || line.startsWith("#HttpOnly_"))) {
+      current.lines.push(line);
+    }
+  }
+  if (current.lines.length) entries.push(current);
+  return entries;
+}
+
+export function listCookieEntries(owner: number | "server") {
+  return readCookieEntries(owner).reverse().map(({ id, name }) => ({ id, name }));
+}
+
+function writeCookieEntries(owner: number | "server", entries: CookieEntry[]) {
+  if (!entries.length) return owner === "server" ? deleteServerCookies() : deleteUserCookies(owner);
+  const lines = ["# Netscape HTTP Cookie File"];
+  const domains = new Set<string>();
+  let count = 0;
+  for (const { id, name, lines: cookies } of entries) {
+    lines.push(entryMarker + JSON.stringify({ id, name }));
+    for (const line of cookies) {
+      lines.push(line);
+      domains.add(line.split("\t", 1)[0].replace(/^#HttpOnly_/, "").replace(/^\./, ""));
+      count++;
+    }
+  }
+  const file = owner === "server" ? serverCookiesPath() : userCookiesPath(owner);
+  const temp = file + "." + randomUUID();
+  try {
+    fs.writeFileSync(temp, lines.join("\n") + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+  const meta = { cookie_count: count, domains: [...domains].slice(0, 12), updated_at: now() };
+  if (owner === "server") db.settings.set(1, { ...db.siteSettings, server_cookies: meta });
+  else db.userCookies.set(owner, { user_id: owner, ...meta });
+}
+
+export function addCookieEntry(owner: number | "server", name: string, raw: string) {
+  const label = name.trim();
+  if (!label || label.length > 100 || /[\x00-\x1f\x7f]/.test(label)) throw new Error("Invalid cookie name");
+  const lines = parseCookieInput(raw).netscape.split("\n").filter(line => cookiePlatform(line));
+  if (!lines.length) throw new Error("No matching cookies found for this platform");
+  const entries = readCookieEntries(owner);
+  entries.push({ id: randomUUID(), name: label, lines });
+  writeCookieEntries(owner, entries);
+}
+
+export function removeCookieEntry(owner: number | "server", id: string) {
+  const entries = readCookieEntries(owner);
+  const retained = entries.filter(entry => entry.id !== id);
+  if (entries.length !== retained.length) writeCookieEntries(owner, retained);
+}
+
+function platformCookieLines(platform: string, raw: string): string[] {
+  const lines = parseCookieInput(raw).netscape.split("\n").filter(line => cookiePlatform(line) === platform);
+  if (!lines.length) throw new Error("No matching cookies found for this platform");
+  return lines;
+}
+
+export function updatePlatformCookies(userId: number, platform: string, raw: string | null): void {
+  if (!Object.hasOwn(platformDomains, platform)) throw new Error("Unknown cookie platform");
+  const incoming = raw === null ? [] : platformCookieLines(platform, raw);
+  const entries = readCookieEntries(userId)
+    .map(entry => ({ ...entry, lines: entry.lines.filter(line => cookiePlatform(line) !== platform) }))
+    .filter(entry => entry.lines.length);
+  if (incoming.length) entries.push({ id: randomUUID(), name: platform, lines: incoming });
+  writeCookieEntries(userId, entries);
 }
 
 export function saveUserCookies(
@@ -175,7 +281,7 @@ export interface ServerCookiesInfo {
 }
 
 export function saveServerCookies(rawText: string): ServerCookiesInfo {
-  const { netscape, parsed } = parseCookieInput(rawText);
+  const { netscape, parsed } = parseCookieInput(platformCookieLines("youtube", rawText).join("\n"));
   const file = serverCookiesPath();
   fs.writeFileSync(file, netscape, { encoding: "utf-8", mode: 0o600 });
 
@@ -301,6 +407,7 @@ export async function getYouTubeAccessInfo(userId: number, includeServerDetails 
     checkPotProvider(),
     Promise.resolve(getUserCookiesInfo(userId, includeServerDetails)),
   ]);
+  const personal = new Set(readCookieEntries(userId).flatMap(entry => entry.lines.map(cookiePlatform)));
   const potActive = pot.available;
   let source: "pot" | "pot+web" | "web" | "env" | "server" | "none" = cookies.source;
   if (potActive) {
@@ -308,6 +415,8 @@ export async function getYouTubeAccessInfo(userId: number, includeServerDetails 
   }
   return {
     configured: potActive || cookies.configured,
+    personal_platforms: [...personal].filter(Boolean),
+    youtube_configured: potActive || Boolean(getMediaCookies("youtube.com", userId)),
     user_configured: cookies.user_configured,
     source,
     pot_configured: pot.configured,
@@ -319,57 +428,58 @@ export async function getYouTubeAccessInfo(userId: number, includeServerDetails 
   };
 }
 
-export function getUserCookiesFilePath(userId?: number): string | null {
-  if (typeof userId === "number") {
-    try {
-      const p = userCookiesPath(userId);
-      if (fs.existsSync(p)) return p;
-    } catch {
-      // ignore
+export function getMediaCookies(hostname: string, userId?: number): string | undefined {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  const isYouTube = /(?:^|\.)(?:youtube(?:-nocookie)?\.com|youtu\.be)$/.test(host);
+  const platform = /(?:^|\.)(douyin\.com|ixigua\.com)$/.exec(host)?.[1];
+  const selected = isYouTube ? "youtube" : platform === "ixigua.com" ? "xigua" : platform ? "douyin" : undefined;
+  if (!selected) return undefined;
+
+  const owners: Array<number | "server"> = userId === undefined ? ["server"] : [userId, "server"];
+  for (const owner of owners) {
+    for (const entry of readCookieEntries(owner).reverse()) {
+      if (owner === "server" && entry.id === "legacy" && !isYouTube) continue;
+      const lines = entry.lines.filter(line => cookiePlatform(line) === selected);
+      if (lines.length) return "# Netscape HTTP Cookie File\n" + lines.join("\n") + "\n";
     }
   }
+  if (isYouTube && COOKIES_FILE) {
+    try {
+      const lines = fs.readFileSync(COOKIES_FILE, "utf-8").split(/\r?\n/).filter(line => cookiePlatform(line) === selected);
+      if (lines.length) return "# Netscape HTTP Cookie File\n" + lines.join("\n") + "\n";
+    } catch {
+      // The optional environment file may be unavailable.
+    }
+  }
+  return undefined;
+}
+
+export async function withMediaCookieFile<T>(cookies: string | undefined, run: (path?: string) => Promise<T>): Promise<T> {
+  if (!cookies) return run();
+  const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), "cutso-media-cookies-"));
   try {
-    const sp = serverCookiesPath();
-    if (fs.existsSync(sp)) return sp;
-  } catch {
-    // ignore
+    const file = path.join(directory, "cookies.txt");
+    await fs.promises.writeFile(file, cookies, { mode: 0o600 });
+    return await run(file);
+  } finally {
+    await fs.promises.rm(directory, { recursive: true, force: true });
   }
-  if (COOKIES_FILE && fs.existsSync(COOKIES_FILE)) {
-    return path.resolve(COOKIES_FILE);
-  }
-  return null;
 }
 
 export const youtubeConsentCookies = "SOCS=CAI; CONSENT=YES+cb";
 
 export function getYouTubeCookieHeader(userId?: number): string {
-  const fileToRead = getUserCookiesFilePath(userId);
-  if (!fileToRead) return youtubeConsentCookies;
+  const cookies = getMediaCookies("youtube.com", userId);
+  if (!cookies) return youtubeConsentCookies;
   const pairs = new Map<string, string>([
-    ["SOCS", "CAI"],
-    ["CONSENT", "YES+cb"],
+    ["SOCS", "CAI"], ["CONSENT", "YES+cb"],
   ]);
-
-  if (fileToRead) {
-    try {
-      const raw = fs.readFileSync(fileToRead, "utf-8");
-      for (const line of raw.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith("#")) continue;
-        const cols = trimmed.split("\t");
-        if (cols.length >= 7) {
-          const dom = cols[0].toLowerCase();
-          if (dom.includes("youtube.com") || dom.includes("google.com")) {
-            const name = cols[5].trim();
-            const val = cols.slice(6).join("\t").trim();
-            if (name) pairs.set(name, val);
-          }
-        }
-      }
-    } catch {
-      // ignore read errors
+  for (const line of cookies.split("\n")) {
+    const fields = line.split("\t");
+    const domain = fields[0].replace(/^#HttpOnly_/, "");
+    if (fields.length >= 7 && fields[5] && /(?:^|\.)(?:youtube|google)\.com$/i.test(domain)) {
+      pairs.set(fields[5], fields.slice(6).join("\t"));
     }
   }
-
   return [...pairs.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
 }

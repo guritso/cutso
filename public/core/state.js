@@ -8,7 +8,6 @@ export const state = {
   poll: null,
   maintPoll: null,
   pendingDraft: null,
-  cookieEditorOpen: false,
   adminViewRequest: 0,
   renderedAdminView: 0,
   openLogs: new Set(),

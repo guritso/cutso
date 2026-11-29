@@ -29,6 +29,31 @@ test("media URL policy accepts approved HTTPS hosts and blocks special-use addre
   assert.equal(isPrivateOrLocalHost("2606:4700:4700::1111"), false);
 });
 
+test("Chinese video platforms and their official share links are accepted as sources", () => {
+  for (const url of [
+    "https://www.bilibili.com/video/BV13x41117TL",
+    "https://b23.tv/example",
+    "https://www.bilibili.tv/en/video/123",
+    "https://www.douyin.com/video/6961737553342991651",
+    "https://v.douyin.com/example/",
+    "https://www.ixigua.com/6996881461559165471",
+    "https://v.qq.com/x/page/q326831cny0.html",
+    "https://w.mgtv.com/b/427837/15588271.html",
+    "https://m.weibo.cn/status/4189191225395228",
+    "https://www.acfun.cn/v/ac35457073",
+  ]) {
+    assert.equal(assertVideoSourceUrl(url).href, url);
+  }
+  for (const url of [
+    "https://weixin.qq.com/video/123",
+    "https://www.bilibili.com.example.test/video/BV13x41117TL",
+    "https://fake-douyin.com/video/6961737553342991651",
+    "http://b23.tv/example",
+  ]) {
+    assert.throws(() => assertVideoSourceUrl(url));
+  }
+});
+
 test("media redirects independently validate DNS and reuse only the checked addresses", async (t) => {
   const queried: string[] = [];
   const connected: string[] = [];

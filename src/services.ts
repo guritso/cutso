@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { isAiConfigured, resolveAiConfig, selectClipsWithAI, truncateClean } from "./ai.js";
 import { getSecret, isAdmin, publicRenderUrl } from "./auth.js";
 import { RENDERS_DIR, VIDEOS_DIR, ensureDirs } from "./config.js";
-import { checkPotProvider, getUserCookiesFilePath, getYouTubeCookieHeader, youtubeConsentCookies } from "./cookies.js";
+import { checkPotProvider, getMediaCookies, getYouTubeCookieHeader, withMediaCookieFile, youtubeConsentCookies } from "./cookies.js";
 import { lastLine, log } from "./log.js";
 import { LOCAL_MEDIA_INPUT } from "./mediaInput.js";
 import { assertVideoSourceUrl, fetchMediaUrl, getMediaProxyUrl, isPlatformVideoUrl, ytDlpEnv } from "./mediaNetwork.js";
@@ -832,18 +832,28 @@ async function hasYtDlp(): Promise<boolean> {
   return ytDlpAvailableCache;
 }
 
-async function buildYtDlpBaseArgs(
-  userId?: number,
+function ytDlpVideoUrl(url: string): string {
+  const parsed = new URL(url);
+  if (/(?:^|\.)ixigua\.com\.?$/i.test(parsed.hostname) && /^\/(?:video\/)?\d+$/.test(parsed.pathname)) {
+    // The Xigua extractor expects a separator after the video ID.
+    parsed.pathname += "/";
+    return parsed.href;
+  }
+  return url;
+}
+
+async function withYtDlpArgs<T>(
+  cookies: string | undefined,
   opts: {
     quiet?: boolean;
-    useCookies?: boolean;
     extractorArgs?: string;
     potUrl?: string;
     ipv4?: boolean;
     verbose?: boolean;
     impersonate?: string;
-  } = {}
-): Promise<string[]> {
+  },
+  run: (args: string[]) => Promise<T>
+): Promise<T> {
   const args = [
     "--ignore-config",
     "--proxy", await getMediaProxyUrl(),
@@ -866,13 +876,10 @@ async function buildYtDlpBaseArgs(
     args.push("--extractor-args", `youtubepot-bgutilhttp:base_url=${opts.potUrl}`);
   }
   if (opts.extractorArgs) args.push("--extractor-args", opts.extractorArgs);
-  if (opts.useCookies !== false) {
-    const cookiesPath = getUserCookiesFilePath(userId);
-    if (cookiesPath) {
-      args.push("--cookies", cookiesPath);
-    }
-  }
-  return args;
+  return withMediaCookieFile(cookies, (file) => {
+    if (file) args.push("--cookies", file);
+    return run(args);
+  });
 }
 
 export class UnsupportedVideoUrlError extends Error {
@@ -888,8 +895,7 @@ const DIRECT_VIDEO_FILE_RE = /\.(mp4|mov|webm|mkv|m4v)$/i;
 const NON_VIDEO_EXT_RE =
   /\.(?:jpe?g|png|gif|webp|svg|ico|bmp|pdf|zip|rar|7z|tar|gz|txt|csv|json|xml|css|js|mjs|woff2?|ttf|eot|exe|dmg|apk|ipa)$/i;
 
-const PORTAL_ROOT_HOSTS_RE =
-  /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|reddit\.com|vimeo\.com|dailymotion\.com|rumble\.com|github\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|yahoo\.com)$/i;
+const NON_MEDIA_PORTAL_ROOTS_RE = /^(?:www\.|m\.)?(?:github\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|yahoo\.com)$/i;
 
 const SEARCH_ENGINE_HOSTS_RE = /^(?:www\.)?(?:google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.com)$/i;
 
@@ -906,7 +912,7 @@ export function assertValidVideoCandidateUrl(rawUrl: string): URL {
     parsed.pathname === "/" &&
     !parsed.search &&
     !parsed.hash &&
-    PORTAL_ROOT_HOSTS_RE.test(host)
+    (isPlatformVideoUrl(parsed) || NON_MEDIA_PORTAL_ROOTS_RE.test(host))
   ) {
     throw new UnsupportedVideoUrlError("Paste the direct link to a video, livestream, or media file.");
   }
@@ -1106,10 +1112,12 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
   if (!(await hasYtDlp())) {
     return { probe: null, error: "yt-dlp is not installed on the server" };
   }
-  const isYouTube = isYouTubeHost(assertVideoSourceUrl(url).hostname);
+  const { hostname } = assertVideoSourceUrl(url);
+  const isYouTube = isYouTubeHost(hostname);
   const pot = isYouTube ? await checkPotProvider() : undefined;
   const potUrl = pot?.available ? pot.url : undefined;
-  const hasCookies = isYouTube && Boolean(getUserCookiesFilePath(userId));
+  const cookies = getMediaCookies(hostname, userId);
+  const hasCookies = Boolean(cookies);
 
   const attempts: Array<{
     useCookies: boolean;
@@ -1125,31 +1133,20 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
           ...(hasCookies ? [{ useCookies: true, potUrl, ipv4: true }] : []),
         ]
       : [{ useCookies: true }]
-    : [{ useCookies: false }, { useCookies: false, impersonate: "chrome" }];
+    : [{ useCookies: hasCookies }, { useCookies: hasCookies, impersonate: "chrome" }];
 
   let lastErr = "";
   for (let i = 0; i < attempts.length; i++) {
     const att = attempts[i];
     try {
-      const args = [
-        "--dump-single-json",
-        "--no-download",
-        ...await buildYtDlpBaseArgs(userId, {
-          quiet: true,
-          useCookies: att.useCookies,
-          potUrl: att.potUrl,
-          ipv4: att.ipv4,
-          extractorArgs: att.extractorArgs,
-          impersonate: att.impersonate,
-        }),
-        "--",
-        url,
-      ];
-      const { stdout } = await execFileAsync("yt-dlp", args, {
+      const { stdout } = await withYtDlpArgs(att.useCookies ? cookies : undefined, {
+        quiet: true, potUrl: att.potUrl, ipv4: att.ipv4,
+        extractorArgs: att.extractorArgs, impersonate: att.impersonate,
+      }, (baseArgs) => execFileAsync("yt-dlp", ["--dump-single-json", "--no-download", ...baseArgs, "--", ytDlpVideoUrl(url)], {
         env: ytDlpEnv(),
         timeout: 25000,
         maxBuffer: 10 * 1024 * 1024,
-      });
+      }));
       const info = JSON.parse(stdout) as {
         _type?: string;
         title?: string;
@@ -3064,10 +3061,12 @@ async function downloadSubsWithYtDlp(
 ): Promise<Transcript | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
   if (!(await hasYtDlp())) return null;
-  const isYouTube = isYouTubeHost(assertVideoSourceUrl(url).hostname);
+  const { hostname } = assertVideoSourceUrl(url);
+  const isYouTube = isYouTubeHost(hostname);
   const pot = isYouTube ? await checkPotProvider() : undefined;
   const potUrl = pot?.available ? pot.url : undefined;
-  const hasCookies = isYouTube && Boolean(getUserCookiesFilePath(userId));
+  const cookies = getMediaCookies(hostname, userId);
+  const hasCookies = Boolean(cookies);
   const strategies: Array<{ useCookies: boolean; extractorArgs?: string; potUrl?: string; ipv4?: boolean }> = potUrl
     ? [{ useCookies: false, potUrl }]
     : [{ useCookies: hasCookies }];
@@ -3108,14 +3107,10 @@ async function downloadSubsWithYtDlp(
     for (const strat of strategies) {
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
       cleanupSubs();
-      const baseArgs = await buildYtDlpBaseArgs(userId, {
-        useCookies: strat.useCookies,
-        extractorArgs: strat.extractorArgs,
-        potUrl: strat.potUrl,
-        ipv4: strat.ipv4,
-      });
       try {
-        await execFileAsync(
+        await withYtDlpArgs(strat.useCookies ? cookies : undefined, {
+          extractorArgs: strat.extractorArgs, potUrl: strat.potUrl, ipv4: strat.ipv4,
+        }, (baseArgs) => execFileAsync(
           "yt-dlp",
           [
             "--skip-download",
@@ -3129,10 +3124,10 @@ async function downloadSubsWithYtDlp(
             "-o",
             outTpl,
             "--",
-            url,
+            ytDlpVideoUrl(url),
           ],
           { env: ytDlpEnv(), timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
-        );
+        ));
       } catch (err) {
         if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
           throw new ShutdownInterruptedError();
@@ -3151,7 +3146,7 @@ async function downloadSubsWithYtDlp(
         });
       for (const f of files) {
         const tr = parseSubtitleFileToTranscript(path.join(subtitleDir, f), fallbackDuration);
-        if (tr && tr.segments.length > 0) return { ...tr, shareable: !baseArgs.includes("--cookies") };
+        if (tr && tr.segments.length > 0) return { ...tr, shareable: !(strat.useCookies && hasCookies) };
       }
     }
     return null;
@@ -3185,8 +3180,11 @@ export function translateDownloadError(raw: string, isYouTube = true): string {
   if (/members-only|Join this channel/i.test(txt)) {
     return "Members-only video — configure cookies.txt from an account with access.";
   }
+  if (!isYouTube && /\[(Douyin|Ixigua)\].*cookies.*needed/i.test(txt)) {
+    return "This video source needs fresh cookies. Upload a Netscape cookies.txt file in Settings > Cookies.";
+  }
   if (/Sign in to confirm your age|age-restricted|confirm your age/i.test(txt)) {
-    return "Age-restricted video — configure cookies.txt in Settings > YouTube Cookies.";
+    return "Age-restricted video — configure cookies.txt in Settings > Cookies.";
   }
   if (/Sign in to confirm|not a bot|Use --cookies/i.test(txt)) {
     return "YouTube required sign-in/anti-bot verification — configure or update your cookies.txt in Settings.";
@@ -3518,7 +3516,8 @@ async function downloadMediaWithYtDlp(
     : isTwitchOrKick ? 3600 : 600;
   const pot = isYouTube ? await checkPotProvider() : undefined;
   const potUrl = pot?.available ? pot.url : undefined;
-  const hasCookies = isYouTube && Boolean(getUserCookiesFilePath(userId));
+  const cookies = getMediaCookies(hostname, userId);
+  const hasCookies = Boolean(cookies);
 
   const strategies: Array<{
     useCookies: boolean;
@@ -3529,9 +3528,9 @@ async function downloadMediaWithYtDlp(
     label: string;
   }> = potUrl
     ? [{ useCookies: false, potUrl, label: "pot-token" }]
-    : [{ useCookies: false, label: "default" }];
+    : [{ useCookies: !isYouTube && hasCookies, label: "default" }];
 
-  if (!potUrl && hasCookies) {
+  if (isYouTube && !potUrl && hasCookies) {
     strategies.push({ useCookies: true, label: "cookies-fallback" });
   }
   if (isYouTube) {
@@ -3564,7 +3563,7 @@ async function downloadMediaWithYtDlp(
       label: "youtube-android_vr-fallback",
     });
   } else {
-    strategies.push({ useCookies: false, impersonate: "chrome", label: "impersonate-chrome" });
+    strategies.push({ useCookies: hasCookies, impersonate: "chrome", label: "impersonate-chrome" });
   }
 
   let lastReason = "unknown error";
@@ -3574,22 +3573,17 @@ async function downloadMediaWithYtDlp(
       throw new ShutdownInterruptedError();
     }
     const strat = strategies[i];
-    const baseArgs = await buildYtDlpBaseArgs(userId, {
-      useCookies: strat.useCookies,
-      extractorArgs: strat.extractorArgs,
-      potUrl: strat.potUrl,
-      ipv4: strat.ipv4,
-      impersonate: strat.impersonate,
-      verbose: Boolean(strat.potUrl),
-    });
-    const usingCookies = baseArgs.includes("--cookies");
+    const usingCookies = strat.useCookies && hasCookies;
     onLog?.(
       `yt-dlp: starting download (${strat.label}, <=1080p, max ${maxFileSize}, timeout=${timeoutSec}s, pot=${strat.potUrl ? "yes" : "no"}, cookies=${usingCookies ? "yes" : "no"}${strat.ipv4 ? ", ipv4" : ""})`
     );
     try {
       fs.rmSync(destPath, { force: true });
       cleanupPartialVideoFiles(path.dirname(destPath));
-      const result = await runYtDlpWithProgress(
+      const result = await withYtDlpArgs(usingCookies ? cookies : undefined, {
+        extractorArgs: strat.extractorArgs, potUrl: strat.potUrl, ipv4: strat.ipv4,
+        impersonate: strat.impersonate, verbose: Boolean(strat.potUrl),
+      }, (baseArgs) => runYtDlpWithProgress(
         [
           "-f",
           formatSelector,
@@ -3607,12 +3601,12 @@ async function downloadMediaWithYtDlp(
           "-o",
           destPath,
           "--",
-          url,
+          ytDlpVideoUrl(url),
         ],
         timeoutSec * 1000,
         workerSignal,
         onProgress
-      );
+      ));
       if (!result.failure && fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
         const sizeMb = (fs.statSync(destPath).size / 1_048_576).toFixed(1);
         onLog?.(`yt-dlp: downloaded ${sizeMb} MB (${strat.label})`);

@@ -6,6 +6,8 @@ const videoHosts = [
   "youtube.com", "youtu.be", "youtube-nocookie.com", "twitch.tv", "kick.com",
   "vimeo.com", "dailymotion.com", "dai.ly", "rumble.com", "tiktok.com", "instagram.com",
   "facebook.com", "fb.watch", "x.com", "twitter.com", "reddit.com", "redd.it",
+  "bilibili.com", "b23.tv", "bilibili.tv", "biliintl.com", "douyin.com", "ixigua.com",
+  "v.qq.com", "mgtv.com", "weibo.com", "m.weibo.cn", "acfun.cn",
 ];
 
 function matchesHost(host: string, domains: string[]): boolean {

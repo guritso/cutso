@@ -17,6 +17,8 @@ The web interface is available in **Português (Brasil)** and **English** — us
 
 Video imports accept HTTPS on port 443 from supported platforms. For self-hosted files or other trusted sources, add the initial link's hostname to `CUTSO_VIDEO_HOSTS` as a comma-separated list. Redirects, playlists, and media CDNs may use other HTTPS hosts. Cutso resolves and checks each destination, blocks private and reserved addresses, and connects to the checked IP. Uploading a file remains available for other sources and for live sources that require FFmpeg to fetch the stream.
 
+The built-in Chinese video sources include Bilibili (including `b23.tv` links), AcFun, Tencent Video, Mango TV, Weibo, Douyin, and Xigua. Paste an HTTPS link to the specific video. Douyin and Xigua may require a fresh Netscape `cookies.txt` export from your browser. Upload it in **Settings → Cookies → Edit → Add**. Give the export a name and save it. Each entry can be removed independently. For each platform, Cutso uses the newest matching entry. Admins can manage named entries under **Admin → Global cookies**. For YouTube, Douyin and Xigua, the newest matching global entry is used when the user has no personal entry for that platform. Cutso only passes the matching platform's cookies to yt-dlp for each video.
+
 ## Local development
 
 Requirements: Node.js 26 LTS, `ffmpeg` (with `libass`), `python3` with `faster-whisper`, and `yt-dlp` for external URLs.

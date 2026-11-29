@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,6 +15,16 @@ test("URL jobs reuse eligible media and preserve download failure details", asyn
   t.mock.method(globalThis, "fetch", async (url: string) => {
     if (url === "https://pot.example.test/ping") return new Response("ok");
     return new Response(null, { headers: { "content-type": "text/html" } });
+  });
+  const lookup = dns.lookup;
+  t.mock.method(dns, "lookup", (hostname: string, options: { all: true }) => {
+    if (hostname === "www.douyin.com." || hostname === "www.ixigua.com.") return Promise.reject(new Error("Fixture metadata comes from yt-dlp"));
+    return lookup(hostname, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
   });
   process.env.CUTSO_DATA = directory;
   process.env.CUTSO_MAINTENANCE = "0";
@@ -33,7 +45,31 @@ if (!args.includes("--version")) {
   assert.ok(proxy.port);
   assert.ok(args.includes("ffmpeg_i:-protocol_whitelist pipe"));
 }
-if (args.includes("--version")) {
+if (url.includes("douyin.com")) {
+  const cookieIndex = args.indexOf("--cookies");
+  if (cookieIndex === -1) {
+    console.error("ERROR: [Douyin] Fresh cookies (not necessarily logged in) are needed");
+    process.exit(1);
+  }
+  const assert = require("node:assert/strict");
+  const file = args[cookieIndex + 1];
+  const contents = fs.readFileSync(file, "utf8");
+  assert.ok(contents.includes("#HttpOnly_.douyin.com"));
+  assert.ok(contents.includes("verification_fixture"));
+  assert.ok(!contents.includes("youtube.com"));
+  assert.ok(!contents.includes("fake-douyin.com"));
+  fs.appendFileSync(process.env.CUTSO_DATA + "/cookie-fixtures", JSON.stringify(file) + String.fromCharCode(10));
+  if (args.includes("--dump-single-json")) {
+    console.log(JSON.stringify({ title: "示例视频", duration: 19, formats: [{}] }));
+  } else {
+    fs.writeFileSync(args[args.indexOf("-o") + 1], Buffer.alloc(4096, 42));
+  }
+} else if (url.includes("ixigua.com")) {
+  const assert = require("node:assert/strict");
+  assert.equal(url, "https://www.ixigua.com/123456/");
+  assert.ok(!args.includes("--cookies"));
+  console.log(JSON.stringify({ title: "Xigua sample", duration: 19, formats: [{}] }));
+} else if (args.includes("--version")) {
   console.log("test-version");
 } else if (args.includes("--dump-single-json")) {
   console.log(JSON.stringify({ title: "Test VOD", duration: 8940, formats: [{}] }));
@@ -62,7 +98,7 @@ if (args.includes("--version")) {
 }
 `, { mode: 0o755 });
 
-  const { addVideoUrl, cancelQueueItem, findDownloadedVideo, getAdminQueue } = await import("../src/services.js");
+  const { addVideoUrl, cancelQueueItem, findDownloadedVideo, getAdminQueue, probeUrlMetadata } = await import("../src/services.js");
   const { register } = await import("../src/auth.js");
   const { db, loadStore } = await import("../src/store.js");
   const { VIDEOS_DIR } = await import("../src/config.js");
@@ -129,6 +165,51 @@ console.log(JSON.stringify({ format: { duration: "8940" }, streams: [{ codec_typ
     }
     assert.fail("Video draft did not finish");
   }
+
+  assert.equal((await probeUrlMetadata("https://www.ixigua.com/123456", userId)).title, "Xigua sample");
+  const douyin = "https://www.douyin.com/video/123456";
+  const { getMediaCookies, saveUserCookies, updatePlatformCookies, getYouTubeAccessInfo, addCookieEntry, listCookieEntries, removeCookieEntry } = await import("../src/cookies.js");
+  await assert.rejects(probeUrlMetadata(douyin, userId), /needs fresh cookies/);
+  const cookieLine = (domain: string, name: string) => [domain, "TRUE", "/", "TRUE", "0", name, "fixture"].join("\t");
+  saveUserCookies(userId, [
+    cookieLine("#HttpOnly_.douyin.com", "verification_fixture"),
+    cookieLine(".fake-douyin.com", "other_fixture"),
+  ].join("\n"));
+  assert.equal(getMediaCookies("youtube.com", userId), undefined);
+  updatePlatformCookies(userId, "youtube", cookieLine(".youtube.com", "youtube_fixture"));
+  updatePlatformCookies(userId, "xigua", cookieLine(".ixigua.com", "xigua_fixture"));
+  assert.deepEqual((await getYouTubeAccessInfo(userId)).personal_platforms.sort(), ["douyin", "xigua", "youtube"]);
+  assert.throws(() => updatePlatformCookies(userId, "douyin", cookieLine(".ixigua.com", "wrong")), /No matching/);
+  updatePlatformCookies(userId, "xigua", null);
+  assert.equal(getMediaCookies("ixigua.com", userId), undefined);
+  assert.match(getMediaCookies("youtube.com", userId)!, /youtube_fixture/);
+  const existing = listCookieEntries(userId);
+  assert.ok(existing.some(entry => entry.id === "legacy"));
+  addCookieEntry(userId, "Second account", cookieLine(".douyin.com", "second_account"));
+  const [newEntry] = listCookieEntries(userId);
+  assert.deepEqual(Object.keys(newEntry).sort(), ["id", "name"]);
+  assert.equal(newEntry.name, "Second account");
+  assert.match(getMediaCookies("douyin.com", userId)!, /second_account/);
+  assert.doesNotMatch(getMediaCookies("douyin.com", userId)!, /verification_fixture/);
+  removeCookieEntry(otherUser, newEntry.id);
+  assert.equal(listCookieEntries(userId)[0].id, newEntry.id);
+  removeCookieEntry(userId, newEntry.id);
+  addCookieEntry("server", "Global A", cookieLine(".douyin.com", "global_a"));
+  addCookieEntry("server", "Global B", cookieLine(".douyin.com", "global_b"));
+  const [secondGlobal, firstGlobal] = listCookieEntries("server");
+  assert.match(getMediaCookies("douyin.com", otherUser)!, /global_b/);
+  assert.match(getMediaCookies("douyin.com", userId)!, /verification_fixture/);
+  removeCookieEntry("server", secondGlobal.id);
+  assert.match(getMediaCookies("douyin.com", otherUser)!, /global_a/);
+  removeCookieEntry("server", firstGlobal.id);
+  assert.equal(getMediaCookies("douyin.com", otherUser), undefined);
+  assert.deepEqual(listCookieEntries(userId), existing);
+  assert.equal((await probeUrlMetadata(douyin, userId)).title, "示例视频");
+  const douyinDraft = await saveDraft(userId, douyin, { skip_transcription: true });
+  assert.equal(douyinDraft.shareable_source, false);
+  const cookieFiles = fs.readFileSync(path.join(directory, "cookie-fixtures"), "utf8").trim().split("\n");
+  assert.equal(cookieFiles.length, 2);
+  for (const file of cookieFiles) assert.equal(fs.existsSync(JSON.parse(file)), false);
 
   const source = await saveDraft(userId, url, { trim_end: 120, skip_transcription: true });
   for (const equivalent of [
