@@ -553,6 +553,8 @@ export function buildPostizSettings(
         stitch: true,
         comment: true,
         autoAddMusic: "no",
+        brand_content_toggle: false,
+        brand_organic_toggle: false,
         content_posting_method: "DIRECT_POST",
       };
     case "x":
