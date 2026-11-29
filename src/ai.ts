@@ -3,8 +3,6 @@ import { assertSafeExternalUrl, fetchPublicUrl } from "./net.js";
 import type { SelectedClip } from "./select.js";
 import { db, now, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
 
-const ENV_GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-4-hydrogen";
-
 export interface AiProviderDescriptor {
   id: AiProviderId;
   name: string;
@@ -63,7 +61,7 @@ export interface ResolvedAiConfig {
   api_key: string;
   model: string;
   base_url?: string;
-  source: "web" | "server" | "env";
+  source: "web" | "server";
   updated_at?: number;
 }
 
@@ -86,16 +84,6 @@ export function getServerDefaultAiConfig(): ResolvedAiConfig | null {
       base_url: panelCfg.base_url?.trim() || undefined,
       source: "server",
       updated_at: panelCfg.updated_at,
-    };
-  }
-  const envKey = process.env.GEMINI_API_KEY?.trim();
-  if (envKey) {
-    return {
-      provider: "gemini",
-      provider_name: "Google Gemini",
-      api_key: envKey,
-      model: ENV_GEMINI_MODEL,
-      source: "env",
     };
   }
   return null;
@@ -144,7 +132,7 @@ export function getUserAiPublicInfo(userId?: number, includeServerDetails = fals
       providers: AI_PROVIDERS,
     };
   }
-  if ((cfg.source === "env" || cfg.source === "server") && !includeServerDetails) {
+  if (cfg.source === "server" && !includeServerDetails) {
     return {
       configured: true,
       source: "server" as const,
@@ -165,7 +153,7 @@ export function getUserAiPublicInfo(userId?: number, includeServerDetails = fals
     provider_name: cfg.provider_name,
     model: cfg.model,
     base_url: cfg.base_url || "",
-    api_key_hint: cfg.source === "env" ? ".env" : maskSecret(cfg.api_key),
+    api_key_hint: maskSecret(cfg.api_key),
     engine_label: `${cfg.provider_name} · ${cfg.model}`,
     updated_at: cfg.updated_at ?? null,
     providers: AI_PROVIDERS,
@@ -195,7 +183,7 @@ export function getAdminDefaultAiPublicInfo() {
     provider_name: cfg.provider_name,
     model: cfg.model,
     base_url: cfg.base_url || "",
-    api_key_hint: cfg.source === "env" ? ".env" : maskSecret(cfg.api_key),
+    api_key_hint: maskSecret(cfg.api_key),
     engine_label: `${cfg.provider_name} · ${cfg.model}`,
     updated_at: cfg.updated_at ?? null,
     providers: AI_PROVIDERS,

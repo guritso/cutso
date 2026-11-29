@@ -27,8 +27,7 @@ export function renderAiCardHtml({ scope = "user", ai, idPrefix = "settingsAi" }
         : "configure_gemini_openai_claude_openrouter_or_compatible_api"
     )}`;
   } else if (isAdminScope) {
-    const statusKey = ai.source === "env" ? "active_via_env" : "active_in_panel";
-    summaryHtml = `<span class="status-text ok">${I18N.ui(statusKey)}</span> <span aria-hidden="true">·</span> <strong>${esc(ai.provider_name)}</strong>${
+    summaryHtml = `<span class="status-text ok">${I18N.ui("active_in_panel")}</span> <span aria-hidden="true">·</span> <strong>${esc(ai.provider_name)}</strong>${
       ai.model ? ` <span aria-hidden="true">·</span> <span class="mono">${esc(ai.model)}</span>` : ""
     }${ai.api_key_hint ? ` <span aria-hidden="true">·</span> <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
   } else if (ai.source === "server") {
@@ -43,7 +42,7 @@ export function renderAiCardHtml({ scope = "user", ai, idPrefix = "settingsAi" }
 
   const showQuickTest = isAdminScope ? ai.configured : ai.configured && ai.source !== "server";
   const editLabel = isAdminScope
-    ? (ai.source === "env" ? I18N.ui("override_in_panel") : I18N.ui("change"))
+    ? I18N.ui("change")
     : (ai.source === "web" ? I18N.ui("change") : I18N.ui("use_my_key"));
   const showDelete = isAdminScope ? ai.source === "server" : ai.configured && ai.source === "web";
 

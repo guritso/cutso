@@ -1219,7 +1219,6 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequ
     concurrency: services.getConcurrencySettings(),
     default_ai: getAdminDefaultAiPublicInfo(),
     env_defaults: {
-      gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       cookies_configured: Boolean(COOKIES_FILE && fs.existsSync(COOKIES_FILE)),
     },
   });
