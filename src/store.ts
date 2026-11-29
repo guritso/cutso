@@ -161,7 +161,12 @@ const tables = {
      token_endpoint_auth_method TEXT NOT NULL,
      client_secret_hash TEXT,
      created_at REAL NOT NULL,
-     scope TEXT`, { json: "redirect_uris", optional: "scope" }),
+     scope TEXT,
+     automatic_registration INTEGER,
+     registration_expires_at REAL`, {
+      json: "redirect_uris", boolean: "automatic_registration",
+      optional: "scope automatic_registration registration_expires_at",
+    }),
   oauthRefreshTokens: new Table<string, OAuthRefreshToken>("oauth_refresh_tokens", "id",
     `id TEXT PRIMARY KEY,
      token_hash TEXT NOT NULL,
@@ -173,8 +178,13 @@ const tables = {
      created_at REAL NOT NULL,
      expires_at REAL NOT NULL`),
   settings: new Table<number, SiteSettings>("site_settings", "id",
-    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT, smart_framing_engine TEXT",
-    { json: "server_cookies concurrency default_ai", boolean: "allow_registration", optional: "server_cookies concurrency default_ai", externalKey: true }),
+    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT, smart_framing_engine TEXT, oauth_registration TEXT",
+    {
+      json: "server_cookies concurrency default_ai oauth_registration",
+      boolean: "allow_registration",
+      optional: "server_cookies concurrency default_ai oauth_registration",
+      externalKey: true,
+    }),
   revocations: new Table<string, { expires_at: number }>("revoked_tokens", "token_hash",
     "token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL", { externalKey: true }),
 };
@@ -204,6 +214,10 @@ export function newId(): string {
 
 export function now(): number {
   return Date.now() / 1000;
+}
+
+export function pruneExpiredOAuthClients(timestamp: number): void {
+  sql().prepare("DELETE FROM oauth_clients WHERE registration_expires_at <= ?").run(timestamp);
 }
 
 export function pruneExpiredSessions(timestamp: number): void {
@@ -290,6 +304,7 @@ function createSchema(): void {
     CREATE INDEX revoked_tokens_expiration ON revoked_tokens(expires_at);
     CREATE INDEX mcp_tokens_hash ON mcp_tokens(token_hash);
     CREATE INDEX refresh_tokens_hash ON oauth_refresh_tokens(token_hash);
+    CREATE INDEX oauth_client_registration_expiry ON oauth_clients(registration_expires_at) WHERE registration_expires_at IS NOT NULL;
   `);
   createUserRoleGuards();
   tables.settings.set(1, { allow_registration: true });
@@ -383,7 +398,7 @@ function initializeDatabase(file: string): void {
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
         backfillYouTubeIds();
         expireLegacyOAuthTokens();
-        connection.exec("PRAGMA user_version = 9");
+        connection.exec("PRAGMA user_version = 10");
       });
     } finally {
       connection.close();
@@ -420,7 +435,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -467,6 +482,15 @@ export function loadStore(): void {
         expireLegacyOAuthTokens();
         connection.exec("PRAGMA user_version = 9");
       }
+      if (Number(version) < 10) {
+        connection.exec(`ALTER TABLE site_settings ADD COLUMN oauth_registration TEXT;
+          ALTER TABLE oauth_clients ADD COLUMN automatic_registration INTEGER;
+          ALTER TABLE oauth_clients ADD COLUMN registration_expires_at REAL;
+          CREATE INDEX oauth_client_registration_expiry ON oauth_clients(registration_expires_at)
+            WHERE registration_expires_at IS NOT NULL;
+          PRAGMA user_version = 10;`);
+      }
+      pruneExpiredOAuthClients(now());
       connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");
       connection.exec("CREATE INDEX IF NOT EXISTS videos_youtube_id ON videos(youtube_id)");
       pruneExpiredSessions(now());

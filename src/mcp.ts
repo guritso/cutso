@@ -4,7 +4,6 @@ import type { Express, Request, Response } from "express";
 import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
-import { isTrustedOAuthClient } from "./oauthPolicy.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
@@ -220,7 +219,7 @@ function authenticateMcpRequest(req: Request): McpAuthContext | null {
   for (const tok of db.mcpTokens.where("token_hash", hash)) {
     if (safeEqual(tok.token_hash, hash)) {
       if ((tok.expires_at !== undefined && tok.expires_at <= now()) ||
-          (tok.oauth_client_id && !isTrustedOAuthClient(db.oauthClients.get(tok.oauth_client_id)))) return null;
+          (tok.oauth_client_id && !db.oauthClients.has(tok.oauth_client_id))) return null;
       tok.last_used_at = now();
       db.mcpTokens.update(tok);
       return {

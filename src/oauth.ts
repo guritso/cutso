@@ -2,10 +2,12 @@ import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { getRequestOrigin } from "./auth.js";
 import { HAS_EXPLICIT_PUBLIC_URL, PUBLIC_URL } from "./config.js";
-import { DEFAULT_OAUTH_SCOPE, isTrustedOAuthClient, isTrustedOAuthRedirectUri, OFFLINE_SCOPE, oauthOfflineAccessEnabled } from "./oauthPolicy.js";
+import {
+  DEFAULT_OAUTH_SCOPE, getOAuthRegistrationPolicy, isOAuthRedirectAllowed, OFFLINE_SCOPE, oauthOfflineAccessEnabled,
+} from "./oauthPolicy.js";
 import { renderErrorPage, wantsHtmlError } from "./errorPage.js";
 import { createMcpToken, revokeMcpToken } from "./mcp.js";
-import { db, newId, now, transaction } from "./store.js";
+import { db, newId, now, pruneExpiredOAuthClients, transaction } from "./store.js";
 
 interface OAuthAuthCode {
   code: string;
@@ -19,6 +21,16 @@ interface OAuthAuthCode {
 }
 
 const oauthCodes = new Map<string, OAuthAuthCode>();
+
+const REGISTRATION_TTL_SEC = 24 * 60 * 60;
+const REGISTRATION_WINDOW_SEC = 60;
+const REGISTRATION_ATTEMPT_LIMIT = 60;
+let automaticRegistrationAttempts: number[] = [];
+
+function getOAuthClient(clientId: string) {
+  const client = db.oauthClients.get(clientId);
+  return client?.registration_expires_at !== undefined && client.registration_expires_at <= now() ? undefined : client;
+}
 
 const AUTH_CODE_TTL_SEC = 300;
 const ACCESS_TOKEN_TTL_SEC = 60 * 60;
@@ -90,9 +102,10 @@ export function validateAuthorizeRequest(
   if (!client_id || client_id.length > 512) {
     throw new Error("Missing or invalid client_id");
   }
-  const client = db.oauthClients.get(client_id);
+  const client = getOAuthClient(client_id);
   if (!client) throw new Error("OAuth client is not registered");
-  if (!isTrustedOAuthClient(client) || !client.redirect_uris.includes(redirect_uri)) {
+  if (!client.redirect_uris.includes(redirect_uri) ||
+      !isOAuthRedirectAllowed(redirect_uri, Boolean(client.automatic_registration), getOAuthRegistrationPolicy())) {
     throw new Error("Invalid or unapproved OAuth redirect URI.");
   }
   if (!PKCE_CHALLENGE.test(code_challenge) || code_challenge_method !== "S256") {
@@ -260,11 +273,12 @@ export function mountOAuthRoutes(app: Express): void {
     app.get(p, (req: Request, res: Response) => {
       setPublicOAuthCors(res);
       const origin = HAS_EXPLICIT_PUBLIC_URL ? PUBLIC_URL : getRequestOrigin(req);
+      res.setHeader("Cache-Control", "no-store");
       res.json({
         issuer: origin,
         authorization_endpoint: `${origin}/authorize`,
         token_endpoint: `${origin}/token`,
-        ...(configuredRegistrationToken() ? { registration_endpoint: `${origin}/register` } : {}),
+        ...(configuredRegistrationToken() || getOAuthRegistrationPolicy().mode !== "disabled" ? { registration_endpoint: `${origin}/register` } : {}),
         response_types_supported: ["code"],
         response_modes_supported: ["query"],
         grant_types_supported: oauthOfflineAccessEnabled() ? ["authorization_code", "refresh_token"] : ["authorization_code"],
@@ -276,25 +290,38 @@ export function mountOAuthRoutes(app: Express): void {
     });
   }
 
-  // RFC 7591 protected dynamic client registration.
+  // RFC 7591 dynamic client registration.
   app.options(["/register", "/token"], (req, res) => {
     if (allowOAuthRequest(req, res)) res.status(204).end();
   });
 
   app.post("/register", (req: Request, res: Response) => {
     if (!allowOAuthRequest(req, res)) return;
+    const policy = getOAuthRegistrationPolicy();
     const token = configuredRegistrationToken();
     const provided = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1] ?? "";
-    if (!token || !safeEqual(provided, token)) {
+    const automatic = req.headers.authorization === undefined && policy.mode !== "disabled";
+    if (!automatic && (!token || !safeEqual(provided, token))) {
       res.setHeader("WWW-Authenticate", "Bearer");
       res.status(401).json({ error: "invalid_token" });
       return;
     }
 
+    if (automatic) {
+      const ts = now();
+      automaticRegistrationAttempts = automaticRegistrationAttempts.filter((attempt) => attempt > ts - REGISTRATION_WINDOW_SEC);
+      if (automaticRegistrationAttempts.length >= REGISTRATION_ATTEMPT_LIMIT) {
+        res.setHeader("Retry-After", String(Math.ceil(automaticRegistrationAttempts[0] + REGISTRATION_WINDOW_SEC - ts)));
+        res.status(429).json({ error: "slow_down" });
+        return;
+      }
+      automaticRegistrationAttempts.push(ts);
+    }
+
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris as unknown[] : [];
     if (!redirectUris.length || redirectUris.length > 10 ||
-        !redirectUris.every((uri): uri is string => typeof uri === "string" && isTrustedOAuthRedirectUri(uri))) {
+        !redirectUris.every((uri): uri is string => typeof uri === "string" && isOAuthRedirectAllowed(uri, automatic, policy))) {
       res.status(400).json({ error: "invalid_redirect_uri", error_description: "Provide an approved OAuth redirect URI." });
       return;
     }
@@ -328,14 +355,18 @@ export function mountOAuthRoutes(app: Express): void {
       secretHash = sha256Hex(plainSecret);
     }
 
-    db.oauthClients.set(clientId, {
-      client_id: clientId,
-      client_name: clientName,
-      redirect_uris: redirectUris,
-      scope,
-      token_endpoint_auth_method: authMethod,
-      client_secret_hash: secretHash,
-      created_at: createdAt,
+    transaction(() => {
+      if (automatic) pruneExpiredOAuthClients(now());
+      db.oauthClients.set(clientId, {
+        client_id: clientId,
+        client_name: clientName,
+        redirect_uris: redirectUris,
+        scope,
+        token_endpoint_auth_method: authMethod,
+        client_secret_hash: secretHash,
+        created_at: createdAt,
+        ...(automatic ? { automatic_registration: true, registration_expires_at: now() + REGISTRATION_TTL_SEC } : {}),
+      });
     });
 
     res.status(201).json({
@@ -417,8 +448,8 @@ export function mountOAuthRoutes(app: Express): void {
     const grantType = String(req.body?.grant_type || "").trim();
     const { clientId, clientSecret } = parseClientAuth(req);
 
-    const registeredClient = clientId ? db.oauthClients.get(clientId) : undefined;
-    if (!registeredClient || !isTrustedOAuthClient(registeredClient) ||
+    const registeredClient = clientId ? getOAuthClient(clientId) : undefined;
+    if (!registeredClient ||
         (registeredClient.client_secret_hash && !safeEqual(sha256Hex(clientSecret), registeredClient.client_secret_hash))) {
       res.status(401).json({ error: "invalid_client" });
       return;
@@ -438,7 +469,7 @@ export function mountOAuthRoutes(app: Express): void {
         });
         return;
       }
-      if (rec.client_id !== clientId || rec.redirect_uri !== redirectUri || !isTrustedOAuthRedirectUri(redirectUri)) {
+      if (rec.client_id !== clientId || rec.redirect_uri !== redirectUri || !registeredClient.redirect_uris.includes(redirectUri)) {
         res.status(400).json({
           error: "invalid_grant",
           error_description: "client_id or redirect_uri mismatch.",
@@ -451,7 +482,14 @@ export function mountOAuthRoutes(app: Express): void {
         return;
       }
 
-      const { access, refreshPlain } = transaction(() => {
+      const issued = transaction(() => {
+        // Codes carry a consent decision made under the policy in effect when approved.
+        const client = getOAuthClient(clientId);
+        if (!client) return null;
+        if (client.registration_expires_at !== undefined) {
+          delete client.registration_expires_at;
+          db.oauthClients.update(client);
+        }
         const tokenLabel = `OAuth: ${rec.client_name}`.slice(0, 60);
         const access = createMcpToken(rec.user_id, tokenLabel, {
           clientId, scope: rec.scope, expiresAt: now() + ACCESS_TOKEN_TTL_SEC,
@@ -475,6 +513,11 @@ export function mountOAuthRoutes(app: Express): void {
         return { access, refreshPlain };
       });
 
+      if (!issued) {
+        res.status(401).json({ error: "invalid_client" });
+        return;
+      }
+      const { access, refreshPlain } = issued;
       oauthCodes.delete(code);
       res.json({
         access_token: access.token,

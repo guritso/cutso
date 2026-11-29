@@ -26,6 +26,7 @@ async function startServer(directory: string, env: NodeJS.ProcessEnv = {}) {
         async request(route: string, method = "GET", token = "", body?: object | string, headers?: Record<string, string>) {
           return fetch(`http://127.0.0.1:${port}${route}`, {
             method,
+            redirect: "manual",
             headers: { ...(token ? { authorization: "Bearer " + token } : {}), "content-type": "application/json", ...headers },
             body: typeof body === "string" ? body : body ? JSON.stringify(body) : undefined,
           });
@@ -289,6 +290,10 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       ALTER TABLE mcp_tokens DROP COLUMN oauth_client_id;
       ALTER TABLE mcp_tokens DROP COLUMN oauth_scope;
       ALTER TABLE oauth_clients DROP COLUMN scope;
+      DROP INDEX oauth_client_registration_expiry;
+      ALTER TABLE oauth_clients DROP COLUMN automatic_registration;
+      ALTER TABLE oauth_clients DROP COLUMN registration_expires_at;
+      ALTER TABLE site_settings DROP COLUMN oauth_registration;
       PRAGMA user_version = 4;
     `);
   } finally {
@@ -658,4 +663,166 @@ test("production bootstrap limits disclosure and HTTP responses enforce security
   const errorBody = await invalidMcpOption.text();
   assert.match(errorBody, /Selection must be manual or ai\./);
   assert.ok(!errorBody.includes(marker));
+});
+
+test("admin OAuth policy controls discovery and new grants while preserving previously authorized access", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-oauth-policy-"));
+  const origin = "https://cutso.example.test";
+  const approvedCallback = "https://approved.example.test/callback";
+  const publicCallback = "https://client.example.test/oauth/callback";
+  const config = {
+    CUTSO_PUBLIC_URL: origin,
+    CUTSO_OAUTH_REDIRECT_URIS: approvedCallback,
+    CUTSO_OAUTH_REGISTRATION_TOKEN: "",
+    CUTSO_OAUTH_ALLOW_OFFLINE_ACCESS: "1",
+  };
+  let server = await startServer(directory, config);
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const signUp = async (name: string) => {
+    const response = await server.request("/api/auth/register", "POST", "", {
+      email: name + "@example.test", password: "test-password",
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).token;
+  };
+  const admin = await signUp("admin");
+  const user = await signUp("user");
+  const discovery = async () => (await server.request("/.well-known/oauth-authorization-server")).json();
+  const overview = async () => (await server.request("/api/admin/overview", "GET", admin)).json();
+  const policy = (mode: string, uris: string[], token = admin) =>
+    server.request("/api/admin/oauth", "PUT", token, { mode, redirect_uris: uris });
+  const register = (redirectUri: string, props = {}) => server.request("/register", "POST", "", {
+    client_name: "Dynamic MCP Client", redirect_uris: [redirectUri], ...props,
+  });
+
+  assert.deepEqual((await overview()).oauth_registration, { mode: "disabled", redirect_uris: [approvedCallback] });
+  assert.equal((await discovery()).registration_endpoint, undefined);
+  assert.equal((await register(approvedCallback)).status, 401);
+  assert.equal((await policy("public_https", [], user)).status, 403);
+  assert.equal((await policy("public_https", ["https://example.test/callback#fragment"])).status, 400);
+  assert.equal((await policy("unknown", [])).status, 400);
+
+  const allowlist = await policy("allowlist", [approvedCallback, approvedCallback]);
+  assert.deepEqual(await allowlist.json(), { mode: "allowlist", redirect_uris: [approvedCallback] });
+  assert.equal((await discovery()).registration_endpoint, origin + "/register");
+  assert.equal((await register(approvedCallback)).status, 201);
+  assert.equal((await register(approvedCallback + "/other")).status, 400);
+  assert.equal((await register(publicCallback)).status, 400);
+
+  assert.equal((await policy("public_https", [])).status, 200);
+  for (const invalid of [
+    "http://client.example.test/callback", "https://localhost/callback",
+    "https://10.1.2.3/callback", "https://user@client.example.test/callback",
+    "https://client.example.test/callback#fragment",
+  ]) {
+    assert.equal((await register(invalid)).status, 400, invalid);
+  }
+  const registration = await register(publicCallback, {
+    grant_types: ["authorization_code", "refresh_token"], scope: "mcp:resources offline_access",
+  });
+  assert.equal(registration.status, 201);
+  const client = await registration.json();
+  const verifier = "a".repeat(43);
+  const authorization = {
+    response_type: "code", redirect_uri: publicCallback, client_id: client.client_id,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256", scope: client.scope, state: "client-state",
+  };
+  const exchange = {
+    client_id: client.client_id, grant_type: "authorization_code", redirect_uri: publicCallback, code_verifier: verifier,
+  };
+
+  const landing = await server.request("/authorize?" + new URLSearchParams(authorization));
+  assert.equal(landing.status, 302);
+  assert.match(landing.headers.get("location") ?? "", /^\/#\/oauth\?/);
+  assert.equal((await server.request("/mcp", "GET", client.client_id)).status, 401);
+  assert.equal((await server.request("/token", "POST", "", { ...exchange, code: "missing" })).status, 400);
+  assert.equal((await server.request("/api/oauth/approve", "POST", "", authorization)).status, 401);
+  assert.equal((await server.request("/api/oauth/approve", "POST", user, {
+    ...authorization, redirect_uri: publicCallback + "/other",
+  })).status, 400);
+
+  const denied = await server.request("/api/oauth/deny", "POST", user, authorization);
+  const rejectedCallback = new URL((await denied.json()).redirect_to);
+  assert.equal(rejectedCallback.searchParams.get("error"), "access_denied");
+  assert.equal(rejectedCallback.searchParams.get("code"), null);
+
+  const consent = await server.request("/api/oauth/approve", "POST", user, authorization);
+  const redirect = new URL((await consent.json()).redirect_to);
+  assert.equal(redirect.origin, new URL(publicCallback).origin);
+  assert.equal(redirect.searchParams.get("state"), "client-state");
+  const code = redirect.searchParams.get("code");
+  assert.ok(code);
+  assert.equal((await server.request("/token", "POST", "", {
+    ...exchange, code, code_verifier: "b".repeat(43),
+  })).status, 400);
+  const exchangeResponse = await server.request("/token", "POST", "", new URLSearchParams({ ...exchange, code }).toString(), {
+    "content-type": "application/x-www-form-urlencoded",
+  });
+  assert.equal(exchangeResponse.status, 200);
+  const grant = await exchangeResponse.json();
+  assert.ok(grant.refresh_token);
+
+  assert.equal((await policy("disabled", [])).status, 200);
+  assert.equal((await discovery()).registration_endpoint, undefined);
+  assert.equal((await server.request("/api/oauth/approve", "POST", admin, authorization)).status, 400);
+  assert.equal((await server.request("/mcp", "GET", grant.access_token)).status, 200);
+  const rotated = await server.request("/token", "POST", "", {
+    grant_type: "refresh_token", client_id: client.client_id, refresh_token: grant.refresh_token,
+  });
+  assert.equal(rotated.status, 200);
+  const refreshed = await rotated.json();
+
+  await server.stop();
+  server = await startServer(directory, { ...config, CUTSO_OAUTH_REDIRECT_URIS: publicCallback });
+  assert.deepEqual((await overview()).oauth_registration, { mode: "disabled", redirect_uris: [] });
+  assert.equal((await server.request("/mcp", "GET", refreshed.access_token)).status, 200);
+  const savedTokens = await (await server.request("/api/settings/mcp", "GET", user)).json();
+  const currentToken = savedTokens.tokens.find((token: { label: string }) => token.label === "OAuth: Dynamic MCP Client");
+  assert.ok(currentToken);
+  assert.equal((await server.request("/api/settings/mcp/tokens/" + currentToken.id, "DELETE", user)).status, 200);
+  assert.equal((await server.request("/mcp", "GET", refreshed.access_token)).status, 401);
+});
+
+test("automatic OAuth registration expires unused clients and limits registration attempts", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-oauth-limits-"));
+  const callback = "https://client.example.test/callback";
+  const registrationToken = "test-manual-registration-secret-with-entropy";
+  const server = await startServer(directory, {
+    CUTSO_OAUTH_REDIRECT_URIS: callback,
+    CUTSO_OAUTH_REGISTRATION_TOKEN: registrationToken,
+  });
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  t.after(async () => {
+    connection.close();
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const account = await server.request("/api/auth/register", "POST", "", {
+    email: "admin@example.test", password: "test-password",
+  });
+  const { token } = await account.json();
+  assert.equal((await server.request("/api/admin/oauth", "PUT", token, {
+    mode: "allowlist", redirect_uris: [callback],
+  })).status, 200);
+  const register = (secret = "", uri = callback) => server.request("/register", "POST", secret, { redirect_uris: [uri] });
+  const { client_id: pendingId } = await (await register()).json();
+  const expiry = connection.prepare("SELECT registration_expires_at AS expiry FROM oauth_clients WHERE client_id = ?")
+    .get(pendingId)?.expiry;
+  assert.ok(Number(expiry) > Date.now() / 1000 + 86_390);
+  connection.prepare("UPDATE oauth_clients SET registration_expires_at = 1 WHERE client_id = ?").run(pendingId);
+  const expired = await server.request("/token", "POST", "", { client_id: pendingId, grant_type: "authorization_code" });
+  assert.equal(expired.status, 401);
+  assert.equal((await register()).status, 201);
+  assert.equal(connection.prepare("SELECT client_id FROM oauth_clients WHERE client_id = ?").get(pendingId), undefined);
+  for (let i = 2; i < 60; i++) {
+    assert.equal((await register("", callback + "/other")).status, 400);
+  }
+  const limited = await register();
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get("retry-after")) > 0);
+  assert.equal((await register(registrationToken)).status, 201);
 });

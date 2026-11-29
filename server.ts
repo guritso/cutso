@@ -40,6 +40,7 @@ import {
   mountOAuthRoutes,
   validateAuthorizeRequest,
 } from "./src/oauth.js";
+import { getOAuthRegistrationPolicy, saveOAuthRegistrationPolicy } from "./src/oauthPolicy.js";
 import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
@@ -1126,6 +1127,7 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequ
     pot: await checkPotProvider(),
     server_cookies: getServerCookiesInfo(),
     smart_framing_engine: db.siteSettings.smart_framing_engine ?? "builtin",
+    oauth_registration: getOAuthRegistrationPolicy(),
     concurrency: services.getConcurrencySettings(),
     default_ai: getAdminDefaultAiPublicInfo(),
     env_defaults: {
@@ -1143,6 +1145,16 @@ app.get("/api/admin/queue", currentUser, requireAdmin, (req: AuthedRequest, res)
     query("search").trim().slice(0, 254).toLowerCase(), query("stage"), query("status"),
     Number.isSafeInteger(page) && page > 0 ? page : 1
   ));
+});
+
+app.put("/api/admin/oauth", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const policy = saveOAuthRegistrationPolicy(req.body?.mode, req.body?.redirect_uris);
+  if (!policy) {
+    res.status(400).json({ code: "invalid_oauth_registration_policy", detail: "Invalid OAuth registration policy or callback URLs." });
+    return;
+  }
+  res.json(policy);
 });
 
 app.put("/api/admin/smart-framing", currentUser, requireAdmin, (req: AuthedRequest, res) => {

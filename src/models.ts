@@ -32,12 +32,20 @@ export interface ServerDefaultAiConfig {
 
 export type SmartFramingEngine = "builtin" | "autocrop-vertical" | "pyautoflip";
 
+export type OAuthRegistrationMode = "disabled" | "allowlist" | "public_https";
+
+export interface OAuthRegistrationPolicy {
+  mode: OAuthRegistrationMode;
+  redirect_uris: string[];
+}
+
 export interface SiteSettings {
   allow_registration: boolean;
   server_cookies?: ServerCookieMeta | null;
   concurrency?: ConcurrencySettings | null;
   default_ai?: ServerDefaultAiConfig | null;
   smart_framing_engine?: SmartFramingEngine | null;
+  oauth_registration?: OAuthRegistrationPolicy;
 }
 
 export interface SmartFramingOptions {
@@ -276,6 +284,8 @@ export interface OAuthClient {
   client_secret_hash: string | null;
   created_at: number;
   scope?: string;
+  automatic_registration?: boolean;
+  registration_expires_at?: number;
 }
 
 export interface OAuthRefreshToken {

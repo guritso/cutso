@@ -137,7 +137,11 @@ To upgrade from JSON:
 
 Connect any Streamable HTTP MCP client to `https://your-domain.com/mcp` with `Authorization: Bearer <token>` (tokens are created in **Settings** or via `CUTSO_MCP_TOKEN`).
 
-OAuth requires a registered client and S256 PKCE. Set `CUTSO_PUBLIC_URL` to the frontend origin, `CUTSO_OAUTH_REDIRECT_URIS` to the exact approved callback URLs, and `CUTSO_OAUTH_REGISTRATION_TOKEN` to a random secret of at least 32 characters. Provision the client with an authenticated `POST /register` and configure it with the returned client ID. Keep the registration secret on the provisioning side. OAuth access tokens expire after one hour. To enable refresh tokens, set `CUTSO_OAUTH_ALLOW_OFFLINE_ACCESS=1`, register the client with the `refresh_token` grant and `offline_access` scope, and request `offline_access` at consent. Reconnect existing OAuth clients after upgrading. The migration expires legacy access tokens associated with a refresh token or labeled with the old `OAuth: ` prefix.
+OAuth requires a registered client and S256 PKCE. Set `CUTSO_PUBLIC_URL` to the frontend origin. In **Administration → OAuth for MCP**, enter one exact callback URL per line and choose whether automatic registration is off, limited to approved callback URLs, or available to any app with a public HTTPS callback. Each user signs in and approves access to their own account. Changes take effect immediately and apply to new authorizations. Previously authorized users keep their existing access and any refresh grants until expiry or revocation.
+
+Automatic registration starts off. `CUTSO_OAUTH_REDIRECT_URIS` supplies the initial callback list until it is first saved in Administration. For manual provisioning, set `CUTSO_OAUTH_REGISTRATION_TOKEN` to a random secret of at least 32 characters, call `POST /register` with that token, and configure the client with the returned ID. Keep the registration secret on the provisioning side.
+
+OAuth access tokens expire after one hour. To enable refresh tokens, set `CUTSO_OAUTH_ALLOW_OFFLINE_ACCESS=1`, register the client with the `refresh_token` grant and `offline_access` scope, and request `offline_access` at consent.
 
 | Tool | Purpose |
 |---|---|

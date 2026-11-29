@@ -26,6 +26,7 @@ export async function viewOAuthConsent() {
     return;
   }
 
+  const scopes = new Set(info.scope.split(" "));
   const rawParams = Object.fromEntries(new URLSearchParams(query).entries());
   app.innerHTML = `
     <div class="auth-wrap">
@@ -42,13 +43,16 @@ export async function viewOAuthConsent() {
         <div class="card oauth-meta-card">
           <div class="oauth-meta-row"><strong>${I18N.ui("client")}</strong> ${esc(info.client_name)} <span class="mut mono">(${esc(info.client_id)})</span></div>
           <div class="oauth-meta-row"><strong>${I18N.ui("callback_host")}</strong> <span class="mono">${esc(info.redirect_host)}</span></div>
-          <div><strong>${I18N.ui("scopes")}</strong> <span class="mono">${esc(info.scope)}</span></div>
+          <div class="oauth-meta-row"><strong>${I18N.ui("scopes")}</strong> <span class="mono">${esc(info.scope)}</span></div>
+          <div>${scopes.has("offline_access") ? I18N.ui("oauth_access_can_be_renewed") : I18N.ui("oauth_access_cannot_be_renewed")}</div>
         </div>
 
         <ul class="mut oauth-scope-list">
-          <li>${I18N.ui("list_drafts_videos_configurations_and_transcripts")}</li>
-          <li>${I18N.ui("save_ai_selected_clips_and_trigger_9_16_renders")}</li>
-          <li>${I18N.ui("schedule_or_publish_rendered_clips_to_connected_accounts")}</li>
+          ${scopes.has("mcp:resources") ? `<li>${I18N.ui("oauth_view_video_and_draft_lists")}</li>` : ""}
+          ${scopes.has("mcp:tools") ? `
+            <li>${I18N.ui("list_drafts_videos_configurations_and_transcripts")}</li>
+            <li>${I18N.ui("save_ai_selected_clips_and_trigger_9_16_renders")}</li>
+            <li>${I18N.ui("schedule_or_publish_rendered_clips_to_connected_accounts")}</li>` : ""}
         </ul>
 
         <div class="row">

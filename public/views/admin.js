@@ -38,6 +38,7 @@ export async function viewAdmin() {
   if (data.system) state.sysStatus = data.system;
   renderMaintBanner();
 
+  const oauth = data.oauth_registration;
   const reg = data.registration || { open: true, env_locked: false };
   const whisper = data.whisper || {};
   const pot = data.pot || {};
@@ -171,6 +172,28 @@ export async function viewAdmin() {
             idPrefix: "adminCookie",
           })}
 
+          <form class="compact-card" id="oauthRegistrationForm">
+            <div class="cookie-row cookie-row-spaced">
+              <div>
+                <h2 class="card-heading-sm">${I18N.ui("oauth_admin_title")}</h2>
+                <div class="mut card-sub-sm">${I18N.ui("oauth_admin_description")}</div>
+              </div>
+              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+            </div>
+            <label class="field-label" for="oauthRegistrationMode">${I18N.ui("oauth_registration_mode")}</label>
+            <select class="field" name="mode" id="oauthRegistrationMode">
+              ${Object.entries({
+                disabled: I18N.ui("oauth_registration_disabled"),
+                allowlist: I18N.ui("oauth_registration_allowlist"),
+                public_https: I18N.ui("oauth_registration_public_https"),
+              }).map(([mode, label]) => `<option value="${mode}" ${oauth.mode === mode ? "selected" : ""}>${label}</option>`).join("")}
+            </select>
+            <label class="field-label" for="oauthRedirectUris">${I18N.ui("oauth_callback_urls")}</label>
+            <textarea class="field mono" name="redirect_uris" id="oauthRedirectUris" rows="4"
+              aria-describedby="oauthCallbackHelp">${esc(oauth.redirect_uris.join("\n"))}</textarea>
+            <div class="mut card-sub-sm" id="oauthCallbackHelp">${I18N.ui("oauth_callback_urls_help")}</div>
+          </form>
+
           <div class="compact-card">
             <div class="cookie-row cookie-row-spaced">
               <div>
@@ -256,6 +279,28 @@ export async function viewAdmin() {
         body: { engine: framingForm.elements.engine.value },
       });
       toast(I18N.ui("profile_saved"));
+    } catch (error) {
+      toast(I18N.error(error));
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const oauthForm = $("#oauthRegistrationForm");
+  oauthForm.onsubmit = async (event) => {
+    event.preventDefault();
+    const button = $('button[type="submit"]', oauthForm);
+    button.disabled = true;
+    try {
+      const saved = await api("/admin/oauth", {
+        method: "PUT",
+        body: {
+          mode: oauthForm.elements.mode.value,
+          redirect_uris: oauthForm.elements.redirect_uris.value.split(/\r?\n/).map((uri) => uri.trim()).filter(Boolean),
+        },
+      });
+      oauthForm.elements.redirect_uris.value = saved.redirect_uris.join("\n");
+      toast(I18N.ui("oauth_registration_saved"));
     } catch (error) {
       toast(I18N.error(error));
     } finally {
