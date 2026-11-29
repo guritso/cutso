@@ -4198,6 +4198,32 @@ input[type="range"] {
   gap: 10px;
 }
 
+.cfg-alert-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cfg-alert-dismiss {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cfg-alert-dismiss:hover {
+  background: rgba(245, 158, 11, 0.12);
+}
+
 .cfg-alert-detail {
   margin-top: 4px;
 }

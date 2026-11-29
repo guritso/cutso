@@ -34,6 +34,12 @@ export function viewConfigure() {
   const d = state.pendingDraft;
   renderShell("home", I18N.ui("configure_generate_clips"), "#/");
 
+  const youtubeAlertKey = `cutso_youtube_access_dismissed:${state.me.id}`;
+  let youtubeAlertDismissed = false;
+  try {
+    youtubeAlertDismissed = localStorage.getItem(youtubeAlertKey) === "1";
+  } catch {}
+
   const initialDur = Math.max(5, Math.round(d.duration || 180));
   const savedPrefs = loadConfigurePrefs();
   const hasSavedDur = Boolean(savedPrefs?.durPreset);
@@ -107,12 +113,15 @@ export function viewConfigure() {
 
     const youtubeReady = state.cfg.youtube_ready !== false;
     const isYtUrl = d.kind === "url" && /(?:youtube\.com|youtu\.be)/i.test(d.url || "");
-    const showCookieAlert = isYtUrl && youtubeReady === false;
+    const showCookieAlert = isYtUrl && youtubeReady === false && !youtubeAlertDismissed;
     const cookieAlertHtml = showCookieAlert
       ? `<div class="warn-box cfg-alert-row">
-           <div>
-             <strong>${I18N.ui("youtube_access_not_configured")}</strong>
-             <div class="cfg-alert-detail">${I18N.ui("without_an_active_server_po_token_or")} <span class="mono">cookies.txt</span>${I18N.ui("downloads_or_automatic_duration_detection_may_be_blocked_by_youtube")}</div>
+           <div class="cfg-alert-header">
+             <div>
+               <strong>${I18N.ui("youtube_access_not_configured")}</strong>
+               <div class="cfg-alert-detail">${I18N.ui("without_an_active_server_po_token_or")} <span class="mono">cookies.txt</span>${I18N.ui("downloads_or_automatic_duration_detection_may_be_blocked_by_youtube")}</div>
+             </div>
+             <button type="button" id="dismissYoutubeAlert" class="cfg-alert-dismiss" aria-label="${I18N.ui("close")}" title="${I18N.ui("close")}"><span aria-hidden="true">×</span></button>
            </div>
            <a class="btn sm" href="#/settings">${I18N.ui("configure_access")}</a>
          </div>`
@@ -334,6 +343,16 @@ export function viewConfigure() {
 
     wireThumbnails(app);
     translateConfigureCaptionSample();
+
+    if ($("#dismissYoutubeAlert")) {
+      $("#dismissYoutubeAlert").onclick = () => {
+        youtubeAlertDismissed = true;
+        try {
+          localStorage.setItem(youtubeAlertKey, "1");
+        } catch {}
+        render();
+      };
+    }
 
     function syncVisualPreview() {
       const title = $("#cfgPreviewTitle");
