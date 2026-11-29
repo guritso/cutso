@@ -105,16 +105,10 @@ export async function viewAdmin() {
           </div>
 
           <div class="compact-card">
-            <div class="cookie-row cookie-row-spaced">
-              <div>
-                <div class="card-heading-sm">${I18N.ui("concurrent_processing_queues")}</div>
-                <div class="mut card-sub-sm">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
-              </div>
-              <div class="row row-gap-sm row-wrap">
-                <button class="btn ghost sm" id="openAdminQueue" type="button">${I18N.ui("admin_queue_manage")}</button>
-                <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save_limits")}</button>
-              </div>
-            </div>
+            <header class="heading-spaced">
+              <h2 class="card-heading-sm">${I18N.ui("concurrent_processing_queues")}</h2>
+              <div class="mut card-sub-sm">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
+            </header>
             <div class="conc-grid">
               <div class="conc-box">
                 <label class="field-label field-label-flush" for="admDlConc">${I18N.ui("concurrent_downloads")}</label>
@@ -132,29 +126,31 @@ export async function viewAdmin() {
                 <div class="mut conc-stat-note"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
               </div>
             </div>
+            <div class="settings-actions">
+              <button class="btn ghost sm" id="openAdminQueue" type="button">${I18N.ui("admin_queue_manage")}</button>
+              <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save")}</button>
+            </div>
           </div>
 
           <form class="compact-card" id="smartFramingEngineForm">
-            <div class="cookie-row">
-              <div>
-                <h2 class="card-heading-sm">${I18N.ui("smart_framing_engine")}</h2>
-                <div class="mut">${I18N.ui("smart_framing_engine_description")}</div>
-              </div>
-              <div class="row">
-                <select class="field field-auto-width" name="engine" aria-label="${I18N.ui("smart_framing_engine")}">
-                  ${Object.entries({
-                    builtin: I18N.ui("smart_framing_builtin"),
-                    "autocrop-vertical": "Autocrop-vertical",
-                    pyautoflip: "PyAutoFlip",
-                  })
-                    .map(
-                      ([engine, label]) =>
-                        `<option value="${engine}" ${(data.smart_framing_engine || "builtin") === engine ? "selected" : ""}>${label}</option>`
-                    )
-                    .join("")}
-                </select>
-                <button class="btn sm" type="submit">${I18N.ui("save")}</button>
-              </div>
+            <header class="heading-spaced">
+              <h2 class="card-heading-sm">${I18N.ui("smart_framing_engine")}</h2>
+              <div class="mut card-sub-sm">${I18N.ui("smart_framing_engine_description")}</div>
+            </header>
+            <select class="field" name="engine" aria-label="${I18N.ui("smart_framing_engine")}">
+              ${Object.entries({
+                builtin: I18N.ui("smart_framing_builtin"),
+                "autocrop-vertical": "Autocrop-vertical",
+                pyautoflip: "PyAutoFlip",
+              })
+                .map(
+                  ([engine, label]) =>
+                    `<option value="${engine}" ${(data.smart_framing_engine || "builtin") === engine ? "selected" : ""}>${label}</option>`
+                )
+                .join("")}
+            </select>
+            <div class="settings-actions">
+              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
             </div>
           </form>
 
@@ -173,13 +169,10 @@ export async function viewAdmin() {
           })}
 
           <form class="compact-card" id="oauthRegistrationForm">
-            <div class="cookie-row cookie-row-spaced">
-              <div>
-                <h2 class="card-heading-sm">${I18N.ui("oauth_admin_title")}</h2>
-                <div class="mut card-sub-sm">${I18N.ui("oauth_admin_description")}</div>
-              </div>
-              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
-            </div>
+            <header class="heading-spaced">
+              <h2 class="card-heading-sm">${I18N.ui("oauth_admin_title")}</h2>
+              <div class="mut card-sub-sm">${I18N.ui("oauth_admin_description")}</div>
+            </header>
             <label class="field-label" for="oauthRegistrationMode">${I18N.ui("oauth_registration_mode")}</label>
             <select class="field" name="mode" id="oauthRegistrationMode">
               ${Object.entries({
@@ -192,6 +185,9 @@ export async function viewAdmin() {
             <textarea class="field mono" name="redirect_uris" id="oauthRedirectUris" rows="4"
               aria-describedby="oauthCallbackHelp">${esc(oauth.redirect_uris.join("\n"))}</textarea>
             <div class="mut card-sub-sm" id="oauthCallbackHelp">${I18N.ui("oauth_callback_urls_help")}</div>
+            <div class="settings-actions">
+              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+            </div>
           </form>
 
           <div class="compact-card">

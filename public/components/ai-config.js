@@ -112,10 +112,10 @@ export function renderAiDialogHtml({ scope = "user", ai, idPrefix = "settingsAi"
           <label class="field-label field-label-flush" for="${idPrefix}Key">${I18N.ui(isAdminScope ? "default_api_key" : "api_key")}</label>
           <input class="field mono secret-input" id="${idPrefix}Key" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" placeholder="${keyPlaceholder}">
         </div>
-        <div class="row row-mt-sm">
-          <button class="btn sm" type="button" id="${idPrefix}SaveBtn">${I18N.ui(isAdminScope ? "save_default_ai" : "save_ai")}</button>
+        <div class="settings-actions">
           <button class="btn ghost sm" type="button" id="${idPrefix}TestBtn">${I18N.ui("test")}</button>
           <button class="btn ghost sm" type="button" id="${idPrefix}CancelBtn">${I18N.ui("cancel")}</button>
+          <button class="btn sm" type="button" id="${idPrefix}SaveBtn">${I18N.ui("save")}</button>
         </div>
       </form>
     </dialog>

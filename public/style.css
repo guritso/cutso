@@ -3297,6 +3297,15 @@ input[type="range"] {
   border-radius: 14px;
 }
 
+.settings-actions {
+  display: flex;
+  align-items: end;
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .settings-mcp-stack {
   display: grid;
   gap: 10px;

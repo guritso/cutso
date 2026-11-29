@@ -60,14 +60,14 @@ export function renderCookiesCardHtml({
         showBox
           ? `<div class="cookie-editor-box">
                ${noteHtml}
-               <textarea class="field mono" id="${idPrefix}Text" rows="2" placeholder="${I18N.ui("paste_cookies_txt_or_cookie_header_here_auto_saves_on")}"></textarea>
-               <div class="row row-gap-sm row-mt-sm">
-                 <button class="btn sm" type="button" id="${idPrefix}SaveBtn">${I18N.ui(isAdminScope ? "save_global_cookies" : "save_cookies")}</button>
+               <textarea class="field mono" id="${idPrefix}Text" rows="2" aria-label="${I18N.ui(titleKey)}"></textarea>
+               <div class="settings-actions">
                  <label class="btn ghost sm upload-label-btn">
                    ${I18N.ui("upload_txt")}
                    <input type="file" id="${idPrefix}File" accept=".txt" hidden>
                  </label>
                  ${cookies.configured ? `<button class="btn ghost sm" type="button" id="${idPrefix}CancelBtn">${I18N.ui("cancel")}</button>` : ""}
+                 <button class="btn sm" type="button" id="${idPrefix}SaveBtn">${I18N.ui("save")}</button>
                </div>
              </div>`
           : ""
