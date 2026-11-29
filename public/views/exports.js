@@ -85,7 +85,7 @@ function renderExportCard(r) {
   const size = fmtSizeMb(r.size);
   return `
     <div class="clip-grid-media">
-      <div class="render-preview-box">${renderRenderStage(r, "grid", { preload: "none" })}</div>
+      <div class="render-preview-box">${renderRenderStage(r, "grid")}</div>
       ${r.duration ? `<span class="clip-grid-duration num">${fmt(r.duration)}</span>` : ""}
     </div>
     <h3 class="clip-grid-title" data-no-i18n title="${esc(title)}">${esc(title)}</h3>

@@ -617,7 +617,7 @@ export function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null, on
       ${r.error ? `<div class="err err-compact">${esc(I18N.message(r.error))}</div>` : ""}
       ${
         r.status === "completed"
-          ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "none", duration: r.duration })}
+          ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { lazyPreview: true, duration: r.duration })}
              <div class="row row-between">
                <span class="mut num render-history-meta">${fmt(r.duration)} · ${fmtSizeMb(r.size)}</span>
              </div>
@@ -726,7 +726,7 @@ export function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null, on
         scheduleBtn.onclick = () => openScheduleModal({ renderId: latest.id, clip: c });
         downloadBtn.href = fileUrl(`/api/renders/${latest.id}/file?download=true`);
       }
-      if (updateRenderMarkup(box, renderRenderStage(latest, "grid", { preload: "none" }))) {
+      if (updateRenderMarkup(box, renderRenderStage(latest, "grid"))) {
         wireCutsoPlayers(box);
       }
       const cancelSlot = $("[data-grid-cancel]", el);
@@ -813,7 +813,7 @@ export function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null, on
     if (renderPane) {
       if (activeTab === "history") {
         updateHistory(renderPane, older);
-      } else if (updateRenderMarkup(renderPane, renderRenderStage(latest, "editor", { preload: "none" }))) {
+      } else if (updateRenderMarkup(renderPane, renderRenderStage(latest, "editor"))) {
         wireCutsoPlayers(renderPane);
       }
     }

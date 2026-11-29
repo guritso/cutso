@@ -4,11 +4,11 @@ import { ICONS } from "../core/icons.js";
 import { queueStatusText, statusText } from "../core/status.js";
 
 // Custom accessible 9:16 video player and unified render stage presenter.
-export function buildCutsoPlayerHtml(src, { preload = "metadata", className = "", duration = 0 } = {}) {
+export function buildCutsoPlayerHtml(src, { lazyPreview = false, className = "", duration = 0 } = {}) {
   const knownDur = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;
   return `
     <div class="cutso-player ${esc(className)}" data-cutso-player data-known-duration="${knownDur}">
-      <video playsinline preload="${esc(preload)}" src="${esc(src)}"></video>
+      <video playsinline ${lazyPreview ? 'preload="none" data-lazy-preview' : 'preload="metadata"'} src="${esc(src)}"></video>
       <div class="cutso-player-hud" data-player-hud>
         <div class="cutso-player-timeline">
           <div class="cutso-seek" data-vp="seek" role="slider" tabindex="0" aria-label="${I18N.ui("video_progress")}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -31,6 +31,39 @@ export function buildCutsoPlayerHtml(src, { preload = "metadata", className = ""
 }
 
 const playerSync = new WeakMap();
+const lazyPreviewSelector = "video[data-lazy-preview]";
+let previewObserver;
+
+function loadPreview(video) {
+  video.preload = "metadata";
+  video.removeAttribute("data-lazy-preview");
+  previewObserver?.unobserve(video);
+}
+
+function observePreview(video) {
+  if (!video.matches(lazyPreviewSelector)) return;
+  if (typeof IntersectionObserver !== "function") {
+    loadPreview(video);
+    return;
+  }
+  if (!previewObserver) {
+    previewObserver = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (isIntersecting && target.isConnected) loadPreview(target);
+      }
+    });
+    new MutationObserver((records) => {
+      for (const { removedNodes } of records) {
+        for (const node of removedNodes) {
+          if (node.nodeType !== Node.ELEMENT_NODE || node.isConnected) continue;
+          if (node.matches(lazyPreviewSelector)) previewObserver.unobserve(node);
+          node.querySelectorAll(lazyPreviewSelector).forEach((video) => previewObserver.unobserve(video));
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+  previewObserver.observe(video);
+}
 
 function syncFullscreenPlayers() {
   document.querySelectorAll("[data-cutso-player]").forEach((wrap) => playerSync.get(wrap)?.());
@@ -54,6 +87,7 @@ export function wireCutsoPlayers(root = document) {
     const muteBtn = $('[data-vp="mute"]', wrap);
     const fsBtn = $('[data-vp="fs"]', wrap);
     if (!video) return;
+    observePreview(video);
 
     let hideTimer;
     const showControls = () => {
@@ -245,7 +279,7 @@ export function wireCutsoPlayers(root = document) {
 }
 
 // Unified stage markup shared between clip grid cards and full clip editor pane.
-export function renderRenderStage(renderObj, variant = "grid", { preload = "metadata" } = {}) {
+export function renderRenderStage(renderObj, variant = "grid") {
   const baseCls = variant === "grid" ? "clip-grid-stage" : "render-slot-frame";
   if (!renderObj) {
     return `
@@ -258,7 +292,7 @@ export function renderRenderStage(renderObj, variant = "grid", { preload = "meta
     return `
       <div class="${variant === "grid" ? "clip-grid-stage" : "render-active-pane"}">
         ${buildCutsoPlayerHtml(fileUrl(`/api/renders/${renderObj.id}/file`), {
-          preload,
+          lazyPreview: true,
           duration: renderObj.duration,
         })}
       </div>`;
