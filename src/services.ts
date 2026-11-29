@@ -5414,18 +5414,20 @@ async function refreshPublishingPosts(): Promise<void> {
   if (checkingPublishStatus || shuttingDown) return;
   checkingPublishStatus = true;
   try {
-    for (const post of db.posts.where("status", "publishing")) {
+    const unconfirmed = db.posts.where("status", "failed").filter((post) =>
+      post.provider === "schedule-n-chill" && post.result && post.error?.endsWith(": Delivery failed"));
+    for (const post of [...db.posts.where("status", "publishing"), ...unconfirmed]) {
       if (shuttingDown) break;
       const provider = getProvider(post.provider);
       if (!provider?.checkPublishStatus || !post.result || !post.channels?.length) continue;
       try {
         const pending = JSON.parse(post.result) as PublishResult;
-        if (!pending.pending) continue;
+        if (!pending.id || (post.status === "publishing" && !pending.pending)) continue;
         const account = db.accounts.get(post.account_id);
         const result = account
           ? await provider.checkPublishStatus(pending.id, JSON.parse(account.credentials), post.channels)
           : { id: pending.id, url: "", failed: true, error: "account or provider was removed" };
-        if (!result.pending) {
+        if (!result.pending || post.status === "failed") {
           savePublishResult(post, result);
           db.posts.update(post);
         }

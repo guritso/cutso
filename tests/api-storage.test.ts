@@ -158,6 +158,14 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
   } while (Date.now() < deadline);
   assert.equal(delivery.status, "published", delivery.error);
   assert.equal(JSON.parse(delivery.result).url, "https://example.test/post");
+
+  connection.prepare("UPDATE posts SET status = 'failed', error = ? WHERE id = ?")
+    .run("Work: Delivery failed", publishId);
+  const recovered = connection.prepare("SELECT status, error FROM posts WHERE id = ?");
+  const recoveryDeadline = Date.now() + 5000;
+  while (recovered.get(publishId)?.status === "failed" && Date.now() < recoveryDeadline) await delay(50);
+  assert.equal(recovered.get(publishId)?.status, "published");
+  assert.equal(recovered.get(publishId)?.error, null);
 });
 
 test("REST and MCP persist edits, enforce access and report write failures", async (t) => {

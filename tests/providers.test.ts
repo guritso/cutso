@@ -131,7 +131,7 @@ test("Schedule & Chill uploads an MP4, sends explicit TikTok privacy and reports
     }
     assert.equal(url, `${scheduleNChillApi}/posts/55`);
     checks++;
-    return Response.json({ id: 55, status: checks === 1 ? "scheduled" : "published", socialAccounts: [
+    return Response.json({ id: 55, status: checks === 1 ? "scheduled" : "published", social_accounts: [
       { id: 1, pivot: { status: "published", platform_url: "https://example.test/video" } },
       { id: 3, pivot: checks === 1 ? { status: "publishing" } : { status: "failed", error_message: "Rejected" } },
     ] });

@@ -160,10 +160,13 @@ interface RemotePost {
   id: number;
   status?: string;
   error_message?: string | null;
-  socialAccounts?: Array<{
-    id: number;
-    pivot?: { status: string; platform_url?: string | null; error_message?: string | null };
-  }>;
+  social_accounts?: RemotePostAccount[];
+  socialAccounts?: RemotePostAccount[];
+}
+
+interface RemotePostAccount {
+  id: number;
+  pivot?: { status: string; platform_url?: string | null; error_message?: string | null };
 }
 
 export const tiktokPrivacyRequired = "Choose who can view each Schedule & Chill TikTok post.";
@@ -276,7 +279,8 @@ export const ScheduleNChillProvider: Provider = {
       return { id, url: "", failed: true, error: error.message };
     }
     const result: PublishResult = { id, url: "" };
-    const accounts = new Map((post.socialAccounts ?? []).map((account) => [String(account.id), account.pivot]));
+    const accounts = new Map((post.social_accounts ?? post.socialAccounts ?? [])
+      .map((account) => [String(account.id), account.pivot]));
     const deliveries = targetChannels.map((channel) => ({ channel, delivery: accounts.get(channel.id) }));
     if (deliveries.some(({ delivery }) =>
       delivery ? delivery.status === "pending" || delivery.status === "publishing" : post.status === "scheduled"
@@ -288,7 +292,7 @@ export const ScheduleNChillProvider: Provider = {
     if (failures.length) {
       result.failed = !published.length;
       result.error = failures.map(({ channel, delivery }) =>
-        `${channel.name}: ${delivery?.error_message || post.error_message || delivery?.status || "Delivery failed"}`
+        `${channel.name}: ${delivery?.error_message || post.error_message || delivery?.status || "Delivery status unavailable"}`
       ).join(" · ");
     }
     return result;
