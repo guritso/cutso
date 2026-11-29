@@ -1,4 +1,4 @@
-# Cutso
+# <img src="public/favicon.svg" alt="" width="28" height="28" align="absmiddle"> Cutso
 
 Self-hosted tool for turning long-form videos into 9:16 vertical clips with word-level burned-in captions, smart framing, and social scheduling.
 
