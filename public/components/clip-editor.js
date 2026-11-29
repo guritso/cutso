@@ -18,6 +18,14 @@ import { buildCutsoPlayerHtml, renderRenderStage, wireCutsoPlayers } from "./pla
 import { openScheduleModal } from "./schedule-modal.js";
 
 // Clip grid card, full-featured 9:16 editor, edit modal, and render status polling.
+const closeClipWarning = new WeakMap();
+
+function closeWarningsOutside(event) {
+  document.querySelectorAll("[data-warn-wrap].is-open").forEach((wrap) => {
+    if (!wrap.contains(event.target)) closeClipWarning.get(wrap)?.();
+  });
+}
+
 export function renderWarnSlot(slotEl, clipId, renderObj, alignLeft = false) {
   if (!slotEl) return;
   const warnings = Array.isArray(renderObj?.warnings) ? renderObj.warnings.filter(Boolean) : [];
@@ -76,17 +84,11 @@ export function renderWarnSlot(slotEl, clipId, renderObj, alignLeft = false) {
     };
   }
 
-  const onDocClick = (e) => {
-    if (!document.body.contains(wrap)) {
-      document.removeEventListener("click", onDocClick);
-      return;
-    }
-    if (!wrap.contains(e.target) && wrap.classList.contains("is-open")) {
-      clearTimeout(collapseTimer);
-      setOpen(false);
-    }
-  };
-  document.addEventListener("click", onDocClick);
+  closeClipWarning.set(wrap, () => {
+    clearTimeout(collapseTimer);
+    setOpen(false);
+  });
+  document.addEventListener("click", closeWarningsOutside);
 }
 
 export function renderLiveStageHtml() {
@@ -604,227 +606,260 @@ export function wireClip(c, v, viewMode = "full", modalCtx = null, tr = null, on
     updateLivePreview(null);
   }
 
-  function renderHistoryList(older) {
+  function renderHistoryItem(r, ver) {
     return `
-      <div class="render-history-list">
-        ${older
-          .map((r, idx) => {
-            const ver = older.length - idx;
-            return `
-            <div class="render-history-item">
-              <div class="row row-between">
-                <span class="mono mut render-history-meta">v${ver} · ${fmtDate(r.created_at)}</span>
-                <span class="status-text ${statusTone(r.status)} render-history-status">${esc(
-                  r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : statusText(r.status)
-                )}</span>
-              </div>
-              ${r.error ? `<div class="err err-compact">${esc(I18N.message(r.error))}</div>` : ""}
-              ${
-                r.status === "completed"
-                  ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "none", duration: r.duration })}
-                     <div class="row row-between">
-                       <span class="mut num render-history-meta">${fmt(r.duration)} · ${fmtSizeMb(r.size)}</span>
-                     </div>
-                     <div class="row">
-                       <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download_mp4")}</a>
-                       <button type="button" class="btn sm grow" data-p="${r.id}">${I18N.ui("schedule_post_action")}</button>
-                     </div>`
-                  : ""
-              }
-            </div>`;
-          })
-          .join("")}
-      </div>`;
+      <div class="row row-between">
+        <span class="mono mut render-history-meta">v${ver} · ${fmtDate(r.created_at)}</span>
+        <span class="status-text ${statusTone(r.status)} render-history-status">${esc(
+          r.status === "queued" ? queueStatusText({ ...r, queue_stage: "render" }) : statusText(r.status)
+        )}</span>
+      </div>
+      ${r.error ? `<div class="err err-compact">${esc(I18N.message(r.error))}</div>` : ""}
+      ${
+        r.status === "completed"
+          ? `${buildCutsoPlayerHtml(fileUrl(`/api/renders/${r.id}/file`), { preload: "none", duration: r.duration })}
+             <div class="row row-between">
+               <span class="mut num render-history-meta">${fmt(r.duration)} · ${fmtSizeMb(r.size)}</span>
+             </div>
+             <div class="row">
+               <a class="btn ghost sm grow" href="${fileUrl(`/api/renders/${r.id}/file?download=true`)}">${I18N.ui("download_mp4")}</a>
+               <button type="button" class="btn sm grow" data-p="${r.id}">${I18N.ui("schedule_post_action")}</button>
+             </div>`
+          : ""
+      }
+    `;
+  }
+
+  const renderMarkup = new WeakMap();
+  let renderPoll;
+  let renderRequestId = 0;
+
+  function updateRenderMarkup(target, markup) {
+    if (renderMarkup.get(target) === markup) return false;
+    target.innerHTML = markup;
+    renderMarkup.set(target, markup);
+    return true;
+  }
+
+  function updateHistory(pane, older) {
+    updateRenderMarkup(pane, '<div class="render-history-list"></div>');
+    const list = pane.firstElementChild;
+    const items = new Map(Array.from(list.children, (item) => [item.dataset.renderId, item]));
+    const ids = new Set(older.map((r) => String(r.id)));
+    for (const [id, item] of items) {
+      if (!ids.has(id)) item.remove();
+    }
+    let next = list.firstElementChild;
+    older.forEach((r, index) => {
+      const id = String(r.id);
+      const item = items.get(id) ?? document.createElement("div");
+      item.className = "render-history-item";
+      item.dataset.renderId = id;
+      if (updateRenderMarkup(item, renderHistoryItem(r, older.length - index))) {
+        wireCutsoPlayers(item);
+        const scheduleBtn = $("[data-p]", item);
+        if (scheduleBtn) {
+          scheduleBtn.onclick = () => openScheduleModal({ renderId: id, clip: { ...c, ...fields() } });
+        }
+      }
+      if (item !== next) list.insertBefore(item, next);
+      next = item.nextElementSibling;
+    });
   }
 
   async function renders() {
+    if (!el.isConnected) return;
+    clearTimeout(renderPoll);
+    const requestId = ++renderRequestId;
     try {
       const rs = await api(`/clips/${c.id}/renders`);
-      if (!document.body.contains(el)) return;
+      if (requestId !== renderRequestId || !el.isConnected) return;
       latestRenders = rs;
-
-      if (isGridCard) {
-        const box = $("[data-r]", el);
-        const qBtn = $('[data-a="render-quick"]', el);
-        const statusBar = $("[data-grid-status]", el);
-        const scheduleBtn = $("[data-grid-schedule]", el);
-        const downloadBtn = $("[data-grid-download]", el);
-        const latest = rs[0] || null;
-        const completed = latest?.status === "completed";
-        const pending = latest?.status === "queued" || latest?.status === "processing";
-        const renderLabel = I18N.ui(
-          completed ? "re_render" : latest?.status === "queued" ? "queued" : pending ? "rendering" : "render"
-        );
-        qBtn.hidden = pending;
-        qBtn.disabled = pending;
-        qBtn.innerHTML = completed ? ICONS.refresh : renderLabel;
-        qBtn.title = renderLabel;
-        qBtn.setAttribute("aria-label", renderLabel);
-        qBtn.classList.toggle("clip-grid-primary", !completed);
-        qBtn.classList.toggle("ghost", completed);
-        qBtn.classList.toggle("icon-btn", completed);
-
-        const size = completed ? fmtSizeMb(latest.size) : "";
-        const status = completed
-          ? size
-          : latest?.status === "queued"
-            ? queueStatusText({ ...latest, queue_stage: "render" })
-            : latest
-              ? statusText(latest.status)
-              : I18N.ui("not_rendered");
-        statusBar.textContent = status ? ` · ${status}` : "";
-        $("[data-grid-duration]", el).textContent = fmt(completed ? latest.duration ?? c.end - c.start : c.end - c.start);
-        renderWarnSlot($("[data-grid-warn]", el), c.id, completed ? latest : null);
-
-        scheduleBtn.hidden = !completed;
-        downloadBtn.hidden = !completed;
-        if (completed) {
-          scheduleBtn.onclick = () => openScheduleModal({ renderId: latest.id, clip: c });
-          downloadBtn.href = fileUrl(`/api/renders/${latest.id}/file?download=true`);
-        }
-        box.innerHTML = renderRenderStage(latest, "grid");
-        const cancelSlot = $("[data-grid-cancel]", el);
-        cancelSlot.innerHTML = pending ? cancelQueueButton("render", latest.id) : "";
-        wireQueueCancellation(cancelSlot, renders);
-        wireCutsoPlayers(box);
-        if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
-          setTimeout(() => {
-            if (document.body.contains(el)) renders();
-          }, 1800);
-        }
-        return;
-      }
-
-      const tabsWrap = $("[data-preview-tabs]", el);
-      const renderPane = $("[data-render-pane]", el);
-      const metaEl = $("[data-render-meta]", el);
-      const actionsEl = $("[data-render-actions]", el);
-      const headStatusEl = $("[data-head-status]", el);
-      const headWarnEl = $("[data-head-warn]", el);
-      const latest = rs[0] || null;
-      const older = rs.slice(1);
-
-      if (headStatusEl) {
-        if (!latest) {
-          headStatusEl.className = "status-text mut";
-          headStatusEl.textContent = I18N.ui("not_rendered");
-        } else if (latest.status === "completed" || latest.status === "failed") {
-          headStatusEl.className = `status-text ${statusTone(latest.status)}`;
-          headStatusEl.textContent = statusText(latest.status);
-        } else if (latest.status === "queued") {
-          headStatusEl.className = "status-text queue";
-          headStatusEl.textContent = queueStatusText({ ...latest, queue_stage: "render" });
-        } else {
-          const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
-          headStatusEl.className = "status-text warn";
-          headStatusEl.textContent = I18N.ui("progress_status", { status: statusText(latest.status), progress: rPct });
-        }
-      }
-      renderWarnSlot(headWarnEl, c.id, latest, Boolean(modalCtx));
-
-      if (!latest) {
-        if (tabsWrap) {
-          tabsWrap.hidden = true;
-          tabsWrap.innerHTML = "";
-        }
-        if (renderPane) renderPane.innerHTML = "";
-        if (metaEl) {
-          const f = fields();
-          const clipDur = Math.max(0, (Number(f.end) || 0) - (Number(f.start) || 0));
-          metaEl.innerHTML = `<span>${esc(I18N.ui("clip_live_preview"))}</span><span class="num">${fmt(clipDur)}</span>`;
-        }
-        if (actionsEl) {
-          actionsEl.hidden = false;
-          actionsEl.innerHTML = `
-            <div class="clip-post-actions-row">
-              <button type="button" class="btn sm" disabled>${I18N.ui("schedule_post")}</button>
-              <button type="button" class="btn ghost sm" disabled>${I18N.ui("download_mp4")}</button>
-            </div>
-            <div class="mut stage-sub-note">${I18N.ui("render_the_9_16_clip_to_enable_scheduling_and_download")}</div>
-          `;
-        }
-        syncPreviewPaneVisibility();
-        return;
-      }
-
-      let activeTab = state.clipPreviewTab.get(c.id);
-      if (!activeTab || (activeTab === "history" && older.length === 0)) {
-        activeTab = "render";
-        state.clipPreviewTab.set(c.id, activeTab);
-      }
-
-      if (tabsWrap) {
-        tabsWrap.hidden = false;
-        tabsWrap.innerHTML = `
-          <button type="button" class="seg-tab ${activeTab === "render" ? "active" : ""}" data-rtab="render">${I18N.ui("rendered")}</button>
-          <button type="button" class="seg-tab ${activeTab === "preview" ? "active" : ""}" data-rtab="preview">${I18N.ui("visual_preview")}</button>
-          ${older.length > 0 ? `<button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">${I18N.ui("earlier_renders_count", { count: older.length })}</button>` : ""}
-        `;
-        tabsWrap.querySelectorAll("[data-rtab]").forEach((btn) => {
-          btn.onclick = () => {
-            state.clipPreviewTab.set(c.id, btn.dataset.rtab);
-            renders();
-          };
-        });
-      }
-
-      if (renderPane) {
-        renderPane.innerHTML =
-          activeTab === "history" && older.length > 0 ? renderHistoryList(older) : renderRenderStage(latest, "editor");
-        wireCutsoPlayers(renderPane);
-        renderPane.querySelectorAll("[data-p]").forEach((b) => {
-          b.onclick = () => openScheduleModal({ renderId: b.dataset.p, clip: { ...c, ...fields() } });
-        });
-      }
-
-      if (metaEl) {
-        if (latest.status === "completed") {
-          metaEl.innerHTML = `<span class="num">${fmt(latest.duration)}</span><span class="num">${fmtSizeMb(latest.size)}</span>`;
-        } else if (latest.status === "queued") {
-          metaEl.innerHTML = `<span class="status-text queue">${esc(queueStatusText({ ...latest, queue_stage: "render" }))}</span>`;
-        } else if (latest.status === "failed") {
-          metaEl.innerHTML = `<span class="status-text bad">${esc(statusText(latest.status))}</span>`;
-        } else {
-          const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
-          metaEl.innerHTML = `<span class="status-text warn">${esc(statusText(latest.status))}</span><span class="num">${rPct}%</span>`;
-        }
-      }
-
-      if (actionsEl) {
-        actionsEl.hidden = false;
-        if (latest.status === "completed") {
-          actionsEl.innerHTML = `
-            <div class="clip-post-actions-row">
-              <button type="button" class="btn sm" data-p="${latest.id}">${I18N.ui("schedule_post")}</button>
-              <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">${I18N.ui("download_mp4")}</a>
-            </div>
-          `;
-          $("[data-p]", actionsEl).onclick = () =>
-            openScheduleModal({ renderId: latest.id, clip: { ...c, ...fields() } });
-        } else if (["queued", "processing"].includes(latest.status)) {
-          actionsEl.innerHTML = cancelQueueButton("render", latest.id);
-          wireQueueCancellation(actionsEl, renders);
-        } else {
-          actionsEl.innerHTML = `
-            <div class="clip-post-actions-row">
-              <button type="button" class="btn sm" disabled>${I18N.ui("schedule_post")}</button>
-              <button type="button" class="btn ghost sm" disabled>${I18N.ui("download_mp4")}</button>
-            </div>
-            <div class="mut stage-sub-note">${I18N.ui("render_the_9_16_clip_to_enable_scheduling_and_download")}</div>
-          `;
-        }
-      }
-
-      syncPreviewPaneVisibility();
-
-      if (rs.some((r) => ["queued", "processing"].includes(r.status))) {
-        setTimeout(() => {
-          if (document.body.contains(el)) renders();
-        }, 1800);
+      updateRenders();
+      const watchedRenders = isGridCard ? rs.slice(0, 1) : rs;
+      if (watchedRenders.some((r) => ["queued", "processing"].includes(r.status))) {
+        renderPoll = setTimeout(renders, 1800);
       }
     } catch (e) {
-      toast(I18N.error(e));
+      if (requestId === renderRequestId && el.isConnected) toast(I18N.error(e));
     }
+  }
+
+  function updateRenders() {
+    const rs = latestRenders;
+    if (isGridCard) {
+      const box = $("[data-r]", el);
+      const qBtn = $('[data-a="render-quick"]', el);
+      const statusBar = $("[data-grid-status]", el);
+      const scheduleBtn = $("[data-grid-schedule]", el);
+      const downloadBtn = $("[data-grid-download]", el);
+      const latest = rs[0] || null;
+      const completed = latest?.status === "completed";
+      const pending = latest?.status === "queued" || latest?.status === "processing";
+      const renderLabel = I18N.ui(
+        completed ? "re_render" : latest?.status === "queued" ? "queued" : pending ? "rendering" : "render"
+      );
+      qBtn.hidden = pending;
+      qBtn.disabled = pending;
+      qBtn.innerHTML = completed ? ICONS.refresh : renderLabel;
+      qBtn.title = renderLabel;
+      qBtn.setAttribute("aria-label", renderLabel);
+      qBtn.classList.toggle("clip-grid-primary", !completed);
+      qBtn.classList.toggle("ghost", completed);
+      qBtn.classList.toggle("icon-btn", completed);
+
+      const size = completed ? fmtSizeMb(latest.size) : "";
+      const status = completed
+        ? size
+        : latest?.status === "queued"
+          ? queueStatusText({ ...latest, queue_stage: "render" })
+          : latest
+            ? statusText(latest.status)
+            : I18N.ui("not_rendered");
+      statusBar.textContent = status ? ` · ${status}` : "";
+      $("[data-grid-duration]", el).textContent = fmt(completed ? latest.duration ?? c.end - c.start : c.end - c.start);
+      renderWarnSlot($("[data-grid-warn]", el), c.id, completed ? latest : null);
+
+      scheduleBtn.hidden = !completed;
+      downloadBtn.hidden = !completed;
+      if (completed) {
+        scheduleBtn.onclick = () => openScheduleModal({ renderId: latest.id, clip: c });
+        downloadBtn.href = fileUrl(`/api/renders/${latest.id}/file?download=true`);
+      }
+      if (updateRenderMarkup(box, renderRenderStage(latest, "grid", { preload: "none" }))) {
+        wireCutsoPlayers(box);
+      }
+      const cancelSlot = $("[data-grid-cancel]", el);
+      if (updateRenderMarkup(cancelSlot, pending ? cancelQueueButton("render", latest.id) : "")) {
+        wireQueueCancellation(cancelSlot, renders);
+      }
+      return;
+    }
+
+    const tabsWrap = $("[data-preview-tabs]", el);
+    const renderPane = $("[data-render-pane]", el);
+    const metaEl = $("[data-render-meta]", el);
+    const actionsEl = $("[data-render-actions]", el);
+    const headStatusEl = $("[data-head-status]", el);
+    const headWarnEl = $("[data-head-warn]", el);
+    const latest = rs[0] || null;
+    const older = rs.slice(1);
+
+    if (headStatusEl) {
+      if (!latest) {
+        headStatusEl.className = "status-text mut";
+        headStatusEl.textContent = I18N.ui("not_rendered");
+      } else if (latest.status === "completed" || latest.status === "failed") {
+        headStatusEl.className = `status-text ${statusTone(latest.status)}`;
+        headStatusEl.textContent = statusText(latest.status);
+      } else if (latest.status === "queued") {
+        headStatusEl.className = "status-text queue";
+        headStatusEl.textContent = queueStatusText({ ...latest, queue_stage: "render" });
+      } else {
+        const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
+        headStatusEl.className = "status-text warn";
+        headStatusEl.textContent = I18N.ui("progress_status", { status: statusText(latest.status), progress: rPct });
+      }
+    }
+    renderWarnSlot(headWarnEl, c.id, latest, Boolean(modalCtx));
+
+    if (!latest) {
+      if (tabsWrap) {
+        tabsWrap.hidden = true;
+        tabsWrap.innerHTML = "";
+      }
+      if (renderPane) updateRenderMarkup(renderPane, "");
+      if (metaEl) {
+        const f = fields();
+        const clipDur = Math.max(0, (Number(f.end) || 0) - (Number(f.start) || 0));
+        metaEl.innerHTML = `<span>${esc(I18N.ui("clip_live_preview"))}</span><span class="num">${fmt(clipDur)}</span>`;
+      }
+      if (actionsEl) {
+        actionsEl.hidden = false;
+        renderMarkup.delete(actionsEl);
+        actionsEl.innerHTML = `
+          <div class="clip-post-actions-row">
+            <button type="button" class="btn sm" disabled>${I18N.ui("schedule_post")}</button>
+            <button type="button" class="btn ghost sm" disabled>${I18N.ui("download_mp4")}</button>
+          </div>
+          <div class="mut stage-sub-note">${I18N.ui("render_the_9_16_clip_to_enable_scheduling_and_download")}</div>
+        `;
+      }
+      syncPreviewPaneVisibility();
+      return;
+    }
+
+    let activeTab = state.clipPreviewTab.get(c.id);
+    if (!activeTab || (activeTab === "history" && older.length === 0)) {
+      activeTab = "render";
+      state.clipPreviewTab.set(c.id, activeTab);
+    }
+
+    if (tabsWrap) {
+      tabsWrap.hidden = false;
+      tabsWrap.innerHTML = `
+        <button type="button" class="seg-tab ${activeTab === "render" ? "active" : ""}" data-rtab="render">${I18N.ui("rendered")}</button>
+        <button type="button" class="seg-tab ${activeTab === "preview" ? "active" : ""}" data-rtab="preview">${I18N.ui("visual_preview")}</button>
+        ${older.length > 0 ? `<button type="button" class="seg-tab ${activeTab === "history" ? "active" : ""}" data-rtab="history">${I18N.ui("earlier_renders_count", { count: older.length })}</button>` : ""}
+      `;
+      tabsWrap.querySelectorAll("[data-rtab]").forEach((btn) => {
+        btn.onclick = () => {
+          state.clipPreviewTab.set(c.id, btn.dataset.rtab);
+          updateRenders();
+        };
+      });
+    }
+
+    if (renderPane) {
+      if (activeTab === "history") {
+        updateHistory(renderPane, older);
+      } else if (updateRenderMarkup(renderPane, renderRenderStage(latest, "editor", { preload: "none" }))) {
+        wireCutsoPlayers(renderPane);
+      }
+    }
+
+    if (metaEl) {
+      if (latest.status === "completed") {
+        metaEl.innerHTML = `<span class="num">${fmt(latest.duration)}</span><span class="num">${fmtSizeMb(latest.size)}</span>`;
+      } else if (latest.status === "queued") {
+        metaEl.innerHTML = `<span class="status-text queue">${esc(queueStatusText({ ...latest, queue_stage: "render" }))}</span>`;
+      } else if (latest.status === "failed") {
+        metaEl.innerHTML = `<span class="status-text bad">${esc(statusText(latest.status))}</span>`;
+      } else {
+        const rPct = Math.max(8, Math.min(99, Number(latest.progress ?? 35)));
+        metaEl.innerHTML = `<span class="status-text warn">${esc(statusText(latest.status))}</span><span class="num">${rPct}%</span>`;
+      }
+    }
+
+    if (actionsEl) {
+      actionsEl.hidden = false;
+      if (latest.status === "completed") {
+        renderMarkup.delete(actionsEl);
+        actionsEl.innerHTML = `
+          <div class="clip-post-actions-row">
+            <button type="button" class="btn sm" data-p="${latest.id}">${I18N.ui("schedule_post")}</button>
+            <a class="btn ghost sm" href="${fileUrl(`/api/renders/${latest.id}/file?download=true`)}">${I18N.ui("download_mp4")}</a>
+          </div>
+        `;
+        $("[data-p]", actionsEl).onclick = () =>
+          openScheduleModal({ renderId: latest.id, clip: { ...c, ...fields() } });
+      } else if (["queued", "processing"].includes(latest.status)) {
+        if (updateRenderMarkup(actionsEl, cancelQueueButton("render", latest.id))) {
+          wireQueueCancellation(actionsEl, renders);
+        }
+      } else {
+        renderMarkup.delete(actionsEl);
+        actionsEl.innerHTML = `
+          <div class="clip-post-actions-row">
+            <button type="button" class="btn sm" disabled>${I18N.ui("schedule_post")}</button>
+            <button type="button" class="btn ghost sm" disabled>${I18N.ui("download_mp4")}</button>
+          </div>
+          <div class="mut stage-sub-note">${I18N.ui("render_the_9_16_clip_to_enable_scheduling_and_download")}</div>
+        `;
+      }
+    }
+
+    syncPreviewPaneVisibility();
   }
 
   const editBtn = $("[data-edit-clip]", el);

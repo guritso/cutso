@@ -160,7 +160,13 @@ function renderLogsPanel(logs) {
   </div>`;
 }
 
-export async function viewVideo(id) {
+let videoRefreshId = 0;
+const clipListKeys = new WeakMap();
+
+export async function viewVideo(id, polling = false) {
+  if (location.hash !== "#/v/" + id) return;
+  clearTimeout(state.poll);
+  const refreshId = ++videoRefreshId;
   const app = $("#app");
   if (!app.querySelector(".result-header")) {
     renderShell("home", I18N.ui("video"), "#/");
@@ -172,7 +178,7 @@ export async function viewVideo(id) {
     api(`/videos/${id}?sort=${encodeURIComponent(sortMode)}`),
     api(`/videos/${id}/transcript`).catch(() => ({ segments: [], source: "none" })),
   ]);
-  if (location.hash !== "#/v/" + id) return;
+  if (refreshId !== videoRefreshId || location.hash !== "#/v/" + id) return;
 
   const prevTrEl = $("#trEdit");
   const prevTrDialog = $("#trDetails");
@@ -188,6 +194,11 @@ export async function viewVideo(id) {
   const logsOpen = state.openLogs.has(id);
   const pct = Math.max(8, Math.min(100, Number(v.progress ?? 20)));
   const viewMode = state.clipViewMode.get(id) || "grid";
+  const clipList = app.querySelector("#clips");
+  const clipListKey = v.clips.length && JSON.stringify([
+    id, viewMode, v.clips, v.options, v.author, tr.segments, I18N.locale(),
+  ]);
+  const keepClips = polling && clipListKey && clipListKeys.get(clipList) === clipListKey;
   const engineLabel = v.ai_label
     ? v.ai_label
     : v.analysis_engine === "gemini"
@@ -213,7 +224,7 @@ export async function viewVideo(id) {
     language: tr.language,
   };
 
-  app.innerHTML = `
+  const pageMarkup = `
     <header class="card result-header">
       <div class="result-heading">
         <h1 data-no-i18n>${esc(v.title || I18N.ui("video"))}</h1>
@@ -370,7 +381,7 @@ export async function viewVideo(id) {
           : ""
       }
     </div>
-    <div id="clips" class="${viewMode === "grid" ? "clips-grid" : "clips-list"}">
+    ${keepClips ? "" : `<div id="clips" class="${viewMode === "grid" ? "clips-grid" : "clips-list"}">
       ${
         v.clips.map((c) => clipCard(c, v, viewMode, false)).join("") ||
         renderEmptyState({
@@ -382,8 +393,17 @@ export async function viewVideo(id) {
               : I18N.ui("no_clips_found_for_these_criteria"),
         })
       }
-    </div>
+    </div>`}
   `;
+  if (keepClips) {
+    const page = document.createElement("template");
+    page.innerHTML = pageMarkup;
+    while (app.firstChild !== clipList) app.firstChild.remove();
+    app.insertBefore(page.content, clipList);
+  } else {
+    app.innerHTML = pageMarkup;
+    clipListKeys.set($("#clips"), clipListKey);
+  }
 
   if ($("#trEdit")) {
     if (prevTrDirty !== null) $("#trEdit").dataset.dirty = "1";
@@ -428,7 +448,8 @@ export async function viewVideo(id) {
     };
   }
 
-  wireQueueCancellation(app, () => viewVideo(id));
+  const cancelVideo = $(".result-progress", app);
+  if (cancelVideo) wireQueueCancellation(cancelVideo, () => viewVideo(id));
 
   if ($("#skipTrBtn")) {
     $("#skipTrBtn").onclick = async () => {
@@ -470,7 +491,7 @@ export async function viewVideo(id) {
   if (isProcessing) {
     state.poll = setTimeout(() => {
       if (location.hash === "#/v/" + id) {
-        viewVideo(id).catch((e) => toast(I18N.error(e)));
+        viewVideo(id, true).catch((e) => toast(I18N.error(e)));
       }
     }, 1200);
   }
@@ -574,5 +595,7 @@ export async function viewVideo(id) {
     };
   }
 
-  v.clips.forEach((c) => wireClip(c, v, viewMode, null, tr, () => void viewVideo(id)));
+  if (!keepClips) {
+    v.clips.forEach((c) => wireClip(c, v, viewMode, null, tr, () => void viewVideo(id)));
+  }
 }

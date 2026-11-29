@@ -30,8 +30,16 @@ export function buildCutsoPlayerHtml(src, { preload = "metadata", className = ""
   `;
 }
 
+const playerSync = new WeakMap();
+
+function syncFullscreenPlayers() {
+  document.querySelectorAll("[data-cutso-player]").forEach((wrap) => playerSync.get(wrap)?.());
+}
+
 export function wireCutsoPlayers(root = document) {
   if (!root || !root.querySelectorAll) return;
+  document.addEventListener("fullscreenchange", syncFullscreenPlayers);
+  document.addEventListener("webkitfullscreenchange", syncFullscreenPlayers);
   root.querySelectorAll("[data-cutso-player]").forEach((wrap) => {
     if (wrap.dataset.vpWired === "1") return;
     wrap.dataset.vpWired = "1";
@@ -231,22 +239,13 @@ export function wireCutsoPlayers(root = document) {
     video.addEventListener("pause", sync);
     video.addEventListener("ended", sync);
     video.addEventListener("volumechange", sync);
-    const onFsChange = () => {
-      if (!document.body.contains(wrap)) {
-        document.removeEventListener("fullscreenchange", onFsChange);
-        document.removeEventListener("webkitfullscreenchange", onFsChange);
-        return;
-      }
-      sync();
-    };
-    document.addEventListener("fullscreenchange", onFsChange);
-    document.addEventListener("webkitfullscreenchange", onFsChange);
+    playerSync.set(wrap, sync);
     sync();
   });
 }
 
 // Unified stage markup shared between clip grid cards and full clip editor pane.
-export function renderRenderStage(renderObj, variant = "grid") {
+export function renderRenderStage(renderObj, variant = "grid", { preload = "metadata" } = {}) {
   const baseCls = variant === "grid" ? "clip-grid-stage" : "render-slot-frame";
   if (!renderObj) {
     return `
@@ -259,7 +258,7 @@ export function renderRenderStage(renderObj, variant = "grid") {
     return `
       <div class="${variant === "grid" ? "clip-grid-stage" : "render-active-pane"}">
         ${buildCutsoPlayerHtml(fileUrl(`/api/renders/${renderObj.id}/file`), {
-          preload: "metadata",
+          preload,
           duration: renderObj.duration,
         })}
       </div>`;
