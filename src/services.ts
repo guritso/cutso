@@ -15,7 +15,7 @@ import { lastLine, log } from "./log.js";
 import { LOCAL_MEDIA_INPUT } from "./mediaInput.js";
 import { assertVideoSourceUrl, fetchMediaUrl, getMediaProxyUrl, isPlatformVideoUrl, ytDlpEnv } from "./mediaNetwork.js";
 import { assertSafeExternalUrl, extractYouTubeId } from "./net.js";
-import { getProvider } from "./providers.js";
+import { getProvider, type PublishResult } from "./providers.js";
 import { renderClip } from "./render.js";
 import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, reframeExternally, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
 import { selectClips, type SelectedClip } from "./select.js";
@@ -42,6 +42,7 @@ import {
   type ClipRenderOptions,
   type Job,
   type JobLogEntry,
+  type Post,
   type Render,
   type LayoutSegment,
   type Transcript,
@@ -102,6 +103,8 @@ let manualMaintenanceMode = false;
 let shuttingDown = false;
 let shutdownPromise: Promise<void> | null = null;
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+let publishStatusTimer: ReturnType<typeof setInterval> | null = null;
+let checkingPublishStatus = false;
 
 function envMaintenanceLocked(): boolean {
   const v = String(process.env.CUTSO_MAINTENANCE || "").trim().toLowerCase();
@@ -5356,6 +5359,9 @@ export function startScheduler(): void {
   schedulerTimer = setInterval(() => {
     void publishScheduledPosts().catch((error) => log.error("scheduler", "Could not process scheduled posts", error));
   }, 5000);
+  publishStatusTimer = setInterval(() => {
+    void refreshPublishingPosts().catch((error) => log.error("scheduler", "Could not check publishing posts", error));
+  }, 30000);
 }
 
 async function publishScheduledPosts(): Promise<void> {
@@ -5387,9 +5393,7 @@ async function publishScheduledPosts(): Promise<void> {
           publicRenderUrl(post.render_id),
           targets
         );
-        post.status = "published";
-        post.result = JSON.stringify(res);
-        post.error = null;
+        savePublishResult(post, res);
       } catch (err) {
         log.error("scheduler", `post ${post.id} failed`, err);
         post.status = "failed";
@@ -5400,10 +5404,48 @@ async function publishScheduledPosts(): Promise<void> {
   }
 }
 
+function savePublishResult(post: Post, result: PublishResult): void {
+  post.status = result.pending ? "publishing" : result.failed ? "failed" : "published";
+  post.result = JSON.stringify(result);
+  post.error = result.error?.slice(0, 500) ?? null;
+}
+
+async function refreshPublishingPosts(): Promise<void> {
+  if (checkingPublishStatus || shuttingDown) return;
+  checkingPublishStatus = true;
+  try {
+    for (const post of db.posts.where("status", "publishing")) {
+      if (shuttingDown) break;
+      const provider = getProvider(post.provider);
+      if (!provider?.checkPublishStatus || !post.result || !post.channels?.length) continue;
+      try {
+        const pending = JSON.parse(post.result) as PublishResult;
+        if (!pending.pending) continue;
+        const account = db.accounts.get(post.account_id);
+        const result = account
+          ? await provider.checkPublishStatus(pending.id, JSON.parse(account.credentials), post.channels)
+          : { id: pending.id, url: "", failed: true, error: "account or provider was removed" };
+        if (!result.pending) {
+          savePublishResult(post, result);
+          db.posts.update(post);
+        }
+      } catch (error) {
+        log.error("scheduler", `Could not check the delivery of post ${post.id}`, error);
+      }
+    }
+  } finally {
+    checkingPublishStatus = false;
+  }
+}
+
 export function stopScheduler(): void {
   if (schedulerTimer) {
     clearInterval(schedulerTimer);
     schedulerTimer = null;
+  }
+  if (publishStatusTimer) {
+    clearInterval(publishStatusTimer);
+    publishStatusTimer = null;
   }
 }
 

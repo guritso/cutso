@@ -495,7 +495,9 @@ export function loadStore(): void {
       connection.exec("CREATE INDEX IF NOT EXISTS videos_youtube_id ON videos(youtube_id)");
       pruneExpiredSessions(now());
       connection.exec(`UPDATE posts SET status = 'failed',
-        error = 'publish interrupted by server restart — verify before retrying' WHERE status = 'publishing';
+        error = 'publish interrupted by server restart — verify before retrying'
+        WHERE status = 'publishing' AND NOT CASE WHEN json_valid(result)
+          THEN json_extract(result, '$.pending') IS 1 ELSE 0 END;
         DELETE FROM jobs WHERE status NOT IN ('queued', 'running') AND id NOT IN (
           SELECT id FROM jobs WHERE status NOT IN ('queued', 'running') ORDER BY updated_at DESC
           LIMIT max(0, 200 - (SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')))

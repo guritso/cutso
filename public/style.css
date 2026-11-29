@@ -2982,6 +2982,10 @@ input[type="range"] {
   color: var(--mut);
 }
 
+.account-external-provider p a {
+  text-decoration: underline;
+}
+
 .account-provider-form {
   display: grid;
   gap: 8px;
@@ -3675,7 +3679,7 @@ input[type="range"] {
   }
 }
 
-.postso-ch-list {
+.schedule-channel-list {
   max-height: 150px;
   overflow-y: auto;
   background: var(--bg-elev);
@@ -3688,7 +3692,7 @@ input[type="range"] {
   gap: 2px;
 }
 
-.postso-ch-opt {
+.schedule-channel-option {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3699,7 +3703,7 @@ input[type="range"] {
   user-select: none;
 }
 
-.postso-ch-opt input[type="checkbox"] {
+.schedule-channel-option input[type="checkbox"] {
   accent-color: var(--acc);
   width: 15px;
   height: 15px;

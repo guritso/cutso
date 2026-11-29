@@ -3,10 +3,8 @@ import { $, esc, fmt, I18N, toLocalDateKey } from "../core/format.js";
 import { SHORT_NAMES } from "../core/icons.js";
 import { openBackdropModal } from "./modal.js";
 
-// Shared Postso channel picker and unified Schedule Post modal for Clips and Schedule views.
-export function renderPostsoChannelPicker(hostEl, acc) {
-  if (!hostEl) return;
-  const channels = acc?.provider === "postiz" && Array.isArray(acc.channels) ? acc.channels : [];
+function renderChannelPicker(hostEl, acc) {
+  const channels = acc?.channels || [];
   if (!channels.length) {
     hostEl.innerHTML = "";
     hostEl.hidden = true;
@@ -15,17 +13,17 @@ export function renderPostsoChannelPicker(hostEl, acc) {
   hostEl.hidden = false;
   hostEl.innerHTML = `
     <div class="row picker-header-row">
-      <label class="field-label field-label-flush">${I18N.ui("postso_channels_count", { count: channels.length })}</label>
+      <div class="field-label field-label-flush">${I18N.ui("channel_count", { count: channels.length })}</div>
       <div class="row row-gap-sm">
         <button type="button" class="btn ghost sm btn-xs" data-ch-all>${I18N.ui("all")}</button>
         <button type="button" class="btn ghost sm btn-xs" data-ch-none>${I18N.ui("clear")}</button>
       </div>
     </div>
-    <div class="postso-ch-list">
+    <div class="schedule-channel-list">
       ${channels
         .map(
           (ch) => `
-        <label class="postso-ch-opt">
+        <label class="schedule-channel-option">
           <input type="checkbox" value="${esc(ch.id)}" checked>
           <span><strong>${esc(SHORT_NAMES[ch.identifier] || ch.identifier)}</strong> <span aria-hidden="true">·</span> <span class="mut">${esc(ch.name)}</span></span>
         </label>`
@@ -38,8 +36,8 @@ export function renderPostsoChannelPicker(hostEl, acc) {
   $("[data-ch-none]", hostEl).onclick = () => allBoxes().forEach((b) => (b.checked = false));
 }
 
-export function getSelectedChannelIds(hostEl, acc) {
-  if (!hostEl || acc?.provider !== "postiz" || !acc?.channels?.length) return undefined;
+function getSelectedChannelIds(hostEl, acc) {
+  if (!acc?.channels?.length) return undefined;
   return [...hostEl.querySelectorAll('input[type="checkbox"]:checked')].map((b) => b.value);
 }
 
@@ -50,10 +48,11 @@ export async function openScheduleModal({
   fromAgenda = false,
   onScheduled = null,
 } = {}) {
-  const [accs, renders] = await Promise.all([
+  const [accounts, renders] = await Promise.all([
     api("/accounts"),
     fromAgenda ? api("/renders") : Promise.resolve(null),
   ]);
+  const accs = accounts.filter((account) => account.provider !== "schedule-n-chill" || account.channels?.length);
   if (!accs.length) {
     toast(I18N.ui("connect_an_account_first"));
     location.hash = "#/accounts";
@@ -100,7 +99,7 @@ export async function openScheduleModal({
           .map(
             (a) =>
               `<option value="${a.id}">${esc(a.label)} (${esc(
-                a.provider === "postiz" && a.channels?.length
+                a.channels?.length
                   ? I18N.ui("channel_count", { count: a.channels.length })
                   : SHORT_NAMES[a.provider] || a.provider
               )})</option>`
@@ -135,7 +134,7 @@ export async function openScheduleModal({
 
   const syncPicker = () => {
     const acc = accs.find((a) => a.id === accSelect.value);
-    renderPostsoChannelPicker(channelsHost, acc);
+    renderChannelPicker(channelsHost, acc);
   };
   accSelect.onchange = syncPicker;
   syncPicker();
@@ -154,6 +153,7 @@ export async function openScheduleModal({
     try {
       const acc = accs.find((a) => a.id === accSelect.value);
       const channel_ids = getSelectedChannelIds(channelsHost, acc);
+      if (channel_ids?.length === 0) throw new Error("Select at least one connected channel.");
       await api("/posts", {
         method: "POST",
         body: {

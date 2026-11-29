@@ -41,10 +41,10 @@ import {
   validateAuthorizeRequest,
 } from "./src/oauth.js";
 import { getOAuthRegistrationPolicy, saveOAuthRegistrationPolicy } from "./src/oauthPolicy.js";
-import { describeProviders, getProvider, syncPostizIntegrations } from "./src/providers.js";
+import { describeProviders, getProvider, resolvePostChannels } from "./src/providers.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
-import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Clip, type Render, type User, type Video } from "./src/store.js";
+import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Account, type Clip, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
@@ -875,17 +875,15 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
     return;
   }
 
-  let syncedChannels: Array<{ id: string; name: string; identifier: string; profile?: string; picture?: string }> | undefined;
+  let syncedChannels: Account["channels"];
   let resolvedNetwork = network ? String(network) : null;
-  if (p.id === "postiz") {
+  if (p.syncChannels) {
     try {
-      const synced = await syncPostizIntegrations(String(credsObj.base_url || ""), String(credsObj.api_key || ""));
-      credsObj.base_url = synced.baseUrl;
-      syncedChannels = synced.channels;
-      resolvedNetwork = [...new Set(synced.channels.map((c) => c.identifier))].join(", ");
+      syncedChannels = await p.syncChannels(credsObj);
+      resolvedNetwork = [...new Set(syncedChannels.map((c) => c.identifier))].join(", ");
     } catch (err) {
       res.status(400).json({
-        detail: err instanceof Error ? err.message : "could not sync Postso channels",
+        detail: err instanceof Error ? err.message : "could not sync channels",
       });
       return;
     }
@@ -911,22 +909,22 @@ app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest
     res.status(404).json({ detail: "account not found" });
     return;
   }
-  if (acc.provider !== "postiz") {
-    res.status(400).json({ detail: "sync is only available for Postso / Postiz" });
+  const provider = getProvider(acc.provider);
+  if (!provider?.syncChannels) {
+    res.status(400).json({ detail: "channel sync is unavailable for this provider" });
     return;
   }
   try {
     const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
-    const synced = await syncPostizIntegrations(String(creds.base_url || ""), String(creds.api_key || ""));
-    creds.base_url = synced.baseUrl;
+    const channels = await provider.syncChannels(creds);
     acc.credentials = JSON.stringify(creds);
-    acc.channels = synced.channels;
-    acc.network = [...new Set(synced.channels.map((c) => c.identifier))].join(", ");
+    acc.channels = channels;
+    acc.network = [...new Set(channels.map((c) => c.identifier))].join(", ");
     db.accounts.update(acc);
-    res.json({ ok: true, channels: synced.channels });
+    res.json({ ok: true, channels });
   } catch (err) {
     res.status(400).json({
-      detail: err instanceof Error ? err.message : "failed to sync Postso channels",
+      detail: err instanceof Error ? err.message : "could not sync channels",
     });
   }
 });
@@ -952,19 +950,10 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     return;
   }
 
-  let selectedChannels: Array<{ id: string; identifier: string; name: string }> | undefined;
-  let networkLabel = acc.network || "";
-  if (acc.provider === "postiz" && acc.channels?.length) {
-    const reqIds = Array.isArray(channel_ids) ? channel_ids.map((x) => String(x)) : null;
-    const matched = reqIds?.length
-      ? acc.channels.filter((c) => reqIds.includes(c.id))
-      : acc.channels;
-    if (matched.length === 0) {
-      res.status(400).json({ detail: "select at least one Postso channel" });
-      return;
-    }
-    selectedChannels = matched.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
-    networkLabel = matched.map((c) => c.identifier).join(", ");
+  const target = resolvePostChannels(acc, channel_ids);
+  if (!target) {
+    res.status(400).json({ detail: "Select at least one connected channel." });
+    return;
   }
 
   const when = typeof scheduled_at === "number" && !Number.isNaN(scheduled_at) ? scheduled_at : now();
@@ -975,8 +964,7 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     render_id: r.id,
     account_id: acc.id,
     provider: acc.provider,
-    network: networkLabel,
-    channels: selectedChannels,
+    ...target,
     title: String(title || ""),
     description: String(description || ""),
     scheduled_at: when,

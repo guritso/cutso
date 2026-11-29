@@ -8,13 +8,12 @@ import { renderLoadingSkeleton } from "../components/states.js";
 const NETWORK_ORDER = ["youtube", "tiktok", "instagram", "facebook"];
 
 function renderProviderForm(provider, copy, inline = false) {
-  const isPostso = provider.id === "postiz";
-  const label = isPostso ? "Postso" : SHORT_NAMES[provider.id] || provider.name;
+  const label = provider.id === "postiz" ? "Postso" : SHORT_NAMES[provider.id] || provider.name;
   const labelField = `
     <label class="field-label">${I18N.ui("account_name")}
       <input class="field" name="label" value="${esc(label)}">
     </label>`;
-  const submitKey = isPostso ? "connect_sync" : inline ? "connect" : "save";
+  const submitKey = provider.syncChannels ? "connect_sync" : inline ? "connect" : "save";
   return `
     <form class="account-provider-form"${inline ? ` id="connect-${esc(provider.id)}" hidden` : ""}>
       ${inline ? "" : labelField}
@@ -71,7 +70,7 @@ function bindProviderForm(form, provider, close, refreshAccounts) {
     );
     submit.disabled = true;
     cancel.disabled = true;
-    if (isPostso) submit.textContent = I18N.ui("syncing");
+    if (provider.syncChannels) submit.textContent = I18N.ui("syncing");
     error.textContent = "";
 
     try {
@@ -79,16 +78,15 @@ function bindProviderForm(form, provider, close, refreshAccounts) {
         method: "POST",
         body: {
           provider: provider.id,
-          network: fields.get("network") || (isPostso ? "all" : provider.networks[0]),
+          network: fields.get("network") || provider.networks[0],
           label: fields.get("label"),
           credentials,
         },
       });
       form.reset();
       close();
-      toast(isPostso && result.channels?.length
-        ? I18N.ui("postso_connected", { count: result.channels.length })
-        : I18N.ui("account_connected"));
+      const connected = isPostso ? I18N.ui("postso_connected", { count: result.channels.length }) : I18N.ui("account_connected");
+      toast(connected);
       await refreshAccounts();
     } catch (err) {
       error.textContent = I18N.error(err);
@@ -100,13 +98,12 @@ function bindProviderForm(form, provider, close, refreshAccounts) {
   };
 }
 
-function renderConnection(account, index) {
-  const isPostso = account.provider === "postiz";
-  const channels = isPostso && Array.isArray(account.channels) ? account.channels : [];
+function renderConnection(account, index, canSync) {
+  const channels = account.channels || [];
   const provider = SHORT_NAMES[account.provider] || account.provider;
   const network = account.network && account.network !== account.provider ? ` · ${account.network}` : "";
   return `
-    <div class="account-connection" data-account-id="${esc(account.id)}">
+    <div class="account-connection" data-account-id="${esc(account.id)}" data-provider="${esc(account.provider)}">
       <div class="account-connection-row">
         <div class="account-connection-details">
           <div class="account-connection-title">
@@ -118,10 +115,11 @@ function renderConnection(account, index) {
           ${channels.length ? `
             <div class="mut account-channels" data-no-i18n>${channels
               .map((channel) => `${esc(SHORT_NAMES[channel.identifier] || channel.identifier)} (${esc(channel.name)})`)
-              .join(" · ")}</div>` : ""}
+              .join(" · ")}</div>` : account.provider === "schedule-n-chill" ? `
+            <div class="mut account-channels">${I18N.ui("schedule_n_chill_no_channels")}</div>` : ""}
         </div>
         <div class="row row-gap-sm">
-          ${isPostso ? `<button type="button" class="btn ghost account-sync" data-sync>${I18N.ui("sync")}</button>` : ""}
+          ${canSync ? `<button type="button" class="btn ghost account-sync" data-sync>${I18N.ui("sync")}</button>` : ""}
           <button type="button" class="btn danger" data-remove aria-expanded="false"
             aria-controls="remove-account-${index}">${I18N.ui("remove")}</button>
         </div>
@@ -175,8 +173,9 @@ function renderExternalProvider(provider) {
   return `
     <div class="account-external-provider" data-external="${esc(provider.id)}">
       <h3>${esc(name)}</h3>
-      <p>${esc(copy?.notes ?? provider.notes)}</p>
-      <button type="button" class="btn${provider.id === "postiz" ? "" : " ghost"}" data-connect
+      <p>${esc(copy?.notes ?? provider.notes)}${provider.id === "schedule-n-chill" ? `
+        <a href="https://schedulenchill.com/help/developers/authentication" target="_blank" rel="noopener noreferrer">${I18N.ui("schedule_n_chill_api_key_instructions")}</a>` : ""}</p>
+      <button type="button" class="btn${provider.syncChannels ? "" : " ghost"}" data-connect
         aria-label="${esc(I18N.ui("connect_provider", { name }))}" aria-expanded="false"
         aria-controls="connect-${esc(provider.id)}">${I18N.ui("connect")}</button>
       ${renderProviderForm(provider, copy, true)}
@@ -185,17 +184,19 @@ function renderExternalProvider(provider) {
 }
 
 function updateNetworkStatuses(rows, accounts) {
-  const postsoChannels = accounts
-    .filter((account) => account.provider === "postiz")
-    .flatMap((account) => account.channels || []);
-
   for (const row of rows) {
     const network = row.dataset.network;
     const direct = accounts.filter((account) => account.provider === network).length;
-    const postso = postsoChannels.filter((channel) => channel.identifier === network).length;
-    const total = direct + postso;
+    let synced = 0;
+    let postso = 0;
+    for (const account of accounts) {
+      const count = (account.channels || []).filter((channel) => channel.identifier === network).length;
+      synced += count;
+      if (account.provider === "postiz") postso += count;
+    }
+    const total = direct + synced;
     let status = I18N.ui("of_1_account");
-    if (postso && !direct) status = I18N.ui("account_count_postso", { count: postso });
+    if (postso && total === postso) status = I18N.ui("account_count_postso", { count: postso });
     else if (total === 1) status = I18N.ui("connected_account");
     else if (total > 1) status = I18N.ui("account_count", { count: total });
     row.classList.toggle("connected", total > 0);
@@ -213,6 +214,7 @@ export async function viewAccounts() {
 
   const mainProviders = NETWORK_ORDER.map((id) => providers.find((provider) => provider.id === id)).filter(Boolean);
   const externalProviders = providers.filter((provider) => provider.kind === "external");
+  const syncableProviders = new Set(externalProviders.filter((provider) => provider.syncChannels).map(({ id }) => id));
 
   app.innerHTML = `
     <div class="accounts-view">
@@ -266,7 +268,7 @@ export async function viewAccounts() {
   function renderConnections(currentAccounts) {
     updateNetworkStatuses(networkRows, currentAccounts);
     connections.innerHTML = currentAccounts.length
-      ? currentAccounts.map(renderConnection).join("")
+      ? currentAccounts.map((account, index) => renderConnection(account, index, syncableProviders.has(account.provider))).join("")
       : `<p class="account-connections-empty">${I18N.ui("no_accounts_connected")}</p>`;
 
     for (const card of $$("[data-account-id]", connections)) {
@@ -320,7 +322,8 @@ export async function viewAccounts() {
           sync.textContent = I18N.ui("syncing");
           try {
             const result = await api(`${url}/sync`, { method: "POST" });
-            toast(I18N.ui("postso_synced", { count: result.channels?.length || 0 }));
+            const message = card.dataset.provider === "postiz" ? "postso_synced" : "synced_channel_count";
+            toast(I18N.ui(message, { count: result.channels.length }));
             await refreshAccounts(restoreFocus ? sync : null);
           } catch (err) {
             toast(I18N.error(err));

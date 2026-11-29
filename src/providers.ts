@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assertSafeExternalUrl } from "./net.js";
-import type { PostizChannel } from "./store.js";
+import { ScheduleNChillProvider } from "./scheduleNChill.js";
+import type { Account, Post, PublishingChannel } from "./store.js";
 
 export interface ProviderField {
   key: string;
@@ -14,6 +15,9 @@ export interface PublishResult {
   id: string;
   url: string;
   note?: string;
+  pending?: boolean;
+  failed?: boolean;
+  error?: string;
 }
 
 export interface Provider {
@@ -24,6 +28,7 @@ export interface Provider {
   fields: ProviderField[];
   notes: string;
   validateCredentials(creds: Record<string, unknown>): void;
+  syncChannels?(creds: Record<string, string>): Promise<PublishingChannel[]>;
   publish(
     videoPath: string,
     title: string,
@@ -32,6 +37,11 @@ export interface Provider {
     network: string,
     publicUrl: string | null,
     targetChannels?: Array<{ id: string; identifier: string; name?: string }>
+  ): Promise<PublishResult>;
+  checkPublishStatus?(
+    postId: string,
+    creds: Record<string, string>,
+    targetChannels: NonNullable<Post["channels"]>
   ): Promise<PublishResult>;
 }
 
@@ -422,10 +432,10 @@ const postizFields: ProviderField[] = [
   { key: "api_key", label: "API key", secret: true, help: "" },
 ];
 
-export async function syncPostizIntegrations(
+async function syncPostizIntegrations(
   rawBaseUrl: string,
   rawApiKey: string
-): Promise<{ baseUrl: string; channels: PostizChannel[] }> {
+): Promise<{ baseUrl: string; channels: PublishingChannel[] }> {
   const apiKey = rawApiKey.trim();
   if (!apiKey) throw new Error("enter the Postso API key");
   const clean = rawBaseUrl.trim().replace(/\/+$/, "");
@@ -460,7 +470,7 @@ export async function syncPostizIntegrations(
         ? (raw as { integrations: unknown[] }).integrations
         : [];
 
-    const channels: PostizChannel[] = [];
+    const channels: PublishingChannel[] = [];
     for (const item of list) {
       if (!item || typeof item !== "object") continue;
       const rec = item as Record<string, unknown>;
@@ -598,6 +608,11 @@ const PostizProvider: Provider = {
   validateCredentials(creds) {
     defaultValidate(postizFields, creds);
     assertSafeExternalUrl(String(creds.base_url || ""));
+  },
+  async syncChannels(creds) {
+    const synced = await syncPostizIntegrations(String(creds.base_url || ""), String(creds.api_key || ""));
+    creds.base_url = synced.baseUrl;
+    return synced.channels;
   },
   async publish(videoPath, title, description, creds, network, _publicUrl, targetChannels) {
     const base = creds.base_url.replace(/\/+$/, "");
@@ -740,6 +755,7 @@ const PROVIDERS: Provider[] = [
   InstagramProvider,
   TikTokProvider,
   PostizProvider,
+  ScheduleNChillProvider,
   WebhookProvider,
 ];
 
@@ -747,6 +763,26 @@ const BY_ID = new Map<string, Provider>(PROVIDERS.map((p) => [p.id, p]));
 
 export function getProvider(id: string): Provider | undefined {
   return BY_ID.get(id);
+}
+
+export function resolvePostChannels(account: Account, channelIds: unknown): Pick<Post, "channels" | "network"> | null {
+  const provider = getProvider(account.provider);
+  if (!provider?.syncChannels) return { network: account.network || "" };
+  if (!account.channels?.length) {
+    return provider === PostizProvider ? { network: account.network || "" } : null;
+  }
+
+  const requested = Array.isArray(channelIds) ? new Set(channelIds.map(String)) : null;
+  const useAll = channelIds === undefined || (provider === PostizProvider && !requested?.size);
+  const matched = useAll ? account.channels : account.channels.filter((channel) => requested?.has(channel.id));
+  if (!matched.length || (!useAll && provider !== PostizProvider && matched.length !== requested?.size)) {
+    return null;
+  }
+
+  return {
+    channels: matched.map(({ id, identifier, name }) => ({ id, identifier, name })),
+    network: matched.map((channel) => channel.identifier).join(", "),
+  };
 }
 
 export function describeProviders() {
@@ -757,5 +793,6 @@ export function describeProviders() {
     networks: p.networks,
     notes: p.notes,
     fields: p.fields,
+    syncChannels: Boolean(p.syncChannels),
   }));
 }

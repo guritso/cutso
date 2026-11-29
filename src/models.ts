@@ -170,7 +170,7 @@ export interface Render {
   created_at: number;
 }
 
-export interface PostizChannel {
+export interface PublishingChannel {
   id: string;
   name: string;
   identifier: string;
@@ -185,7 +185,7 @@ export interface Account {
   network: string | null;
   label: string;
   credentials: string;
-  channels?: PostizChannel[];
+  channels?: PublishingChannel[];
   created_at: number;
 }
 
@@ -196,7 +196,7 @@ export interface Post {
   account_id: string;
   provider: string;
   network: string;
-  channels?: Array<{ id: string; identifier: string; name: string }>;
+  channels?: Array<Pick<PublishingChannel, "id" | "identifier" | "name">>;
   title: string;
   description: string;
   scheduled_at: number;

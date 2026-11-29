@@ -5,6 +5,7 @@ import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
+import { resolvePostChannels } from "./providers.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
 function sha256(val: string): string {
@@ -918,7 +919,7 @@ const MCP_TOOLS = [
         channel_ids: {
           type: "array",
           items: { type: "string" },
-          description: "Optional for Postiz/Postso accounts: target channel IDs (defaults to all channels).",
+          description: "Optional for providers with synced channels: target channel IDs (omit to use all channels).",
         },
       },
       required: ["render_id", "account_id", "title"],
@@ -1634,19 +1635,8 @@ async function executeMcpTool(
         throw new Error("scheduled_at must be a Unix timestamp in seconds");
       }
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
-      let selectedChannels: Array<{ id: string; identifier: string; name: string }> | undefined;
-      let networkLabel = acc.network || "";
-      if (acc.provider === "postiz" && acc.channels?.length) {
-        const reqIds = Array.isArray(args.channel_ids)
-          ? args.channel_ids.map((x) => String(x))
-          : null;
-        const matched = reqIds?.length
-          ? acc.channels.filter((c) => reqIds.includes(c.id))
-          : acc.channels;
-        if (matched.length === 0) throw new Error("no valid channel selected");
-        selectedChannels = matched.map((c) => ({ id: c.id, identifier: c.identifier, name: c.name }));
-        networkLabel = matched.map((c) => c.identifier).join(", ");
-      }
+      const target = resolvePostChannels(acc, args.channel_ids);
+      if (!target) throw new Error("Select at least one connected channel.");
       const pid = newId();
       db.posts.set(pid, {
         id: pid,
@@ -1654,8 +1644,7 @@ async function executeMcpTool(
         render_id: r.id,
         account_id: acc.id,
         provider: acc.provider,
-        network: networkLabel,
-        channels: selectedChannels,
+        ...target,
         title: String(args.title || ""),
         description: String(args.description || ""),
         scheduled_at: when,

@@ -51,6 +51,11 @@ export const SHORT_NAMES = {
   x: "X",
   linkedin: "LinkedIn",
   threads: "Threads",
+  bluesky: "Bluesky",
+  mastodon: "Mastodon",
+  linkedin_page: "LinkedIn Page",
+  pinterest: "Pinterest",
+  "schedule-n-chill": "Schedule & Chill",
 };
 
 // Build localized provider metadata on demand so language switches apply cleanly.
@@ -97,6 +102,13 @@ export function getProviderCopy(id) {
       fields: {
         base_url: { label: I18N.ui("provider_field_postiz_base_url"), help: I18N.ui("provider_help_postiz_base_url") },
         api_key: { label: I18N.ui("provider_field_postiz_api_key") },
+      },
+    },
+    "schedule-n-chill": {
+      name: SHORT_NAMES["schedule-n-chill"],
+      notes: I18N.ui("provider_notes_schedule_n_chill"),
+      fields: {
+        api_key: { label: I18N.ui("api_key") },
       },
     },
     webhook: {

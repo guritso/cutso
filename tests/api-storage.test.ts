@@ -8,6 +8,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 
 async function startServer(directory: string, env: NodeJS.ProcessEnv = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", "server.ts"], {
@@ -40,6 +42,98 @@ async function startServer(directory: string, env: NodeJS.ProcessEnv = {}) {
   }
   throw new Error("Server startup failed: " + diagnostic);
 }
+
+test("REST connects and syncs Schedule & Chill and schedules only the selected channels", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-schedule-api-"));
+  const mockPath = path.join(directory, "mock-provider.mjs");
+  fs.writeFileSync(mockPath, `
+    const fetchOriginal = globalThis.fetch;
+    const setIntervalOriginal = globalThis.setInterval;
+    globalThis.setInterval = (fn, ms, ...args) => setIntervalOriginal(fn, ms === 5000 || ms === 30000 ? 100 : ms, ...args);
+    let accountReads = 0;
+    globalThis.fetch = (url, options) => {
+      const base = "https://schedulenchill.com/api";
+      if (!String(url).startsWith(base)) return fetchOriginal(url, options);
+      if (new Headers(options.headers).get("Authorization") !== "Bearer test-key") {
+        return Promise.resolve(Response.json({}, { status: 401 }));
+      }
+      if (url === base + "/media") return Promise.resolve(Response.json({ id: 12 }, { status: 201 }));
+      if (url === base + "/posts") {
+        const post = JSON.parse(options.body);
+        if (post.publish_now === true && String(post.account_ids) === "2" && String(post.media_ids) === "12") {
+          return Promise.resolve(Response.json({ id: 99, status: "scheduled" }, { status: 201 }));
+        }
+        return Promise.resolve(Response.json({ message: "Unexpected post payload" }, { status: 422 }));
+      }
+      if (url === base + "/posts/99") {
+        return Promise.resolve(Response.json({ id: 99, status: "published", socialAccounts: [
+          { id: 2, pivot: { status: "published", platform_url: "https://example.test/post" } },
+        ] }));
+      }
+      if (url !== base + "/accounts?per_page=200&page=1") throw new Error("Unexpected URL: " + url);
+      const accounts = [{ id: 1, platform: "youtube", account_name: "Studio", is_active: true }];
+      if (++accountReads > 1) accounts.push({ id: 2, platform: "linkedin", account_name: "Work", is_active: true });
+      return Promise.resolve(Response.json({
+        accounts,
+        summary: { total: accounts.length, ok: accounts.length, needs_reconnect: 0 },
+      }));
+    };
+  `);
+  const server = await startServer(directory, { NODE_OPTIONS: `--import=${pathToFileURL(mockPath).href}` });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const signup = await server.request("/api/auth/register", "POST", "", {
+    email: "publisher@example.test", password: "test-password",
+  });
+  const { token, id: userId } = await signup.json();
+  const provider = { provider: "schedule-n-chill", credentials: { api_key: "test-key" } };
+  assert.equal((await server.request("/api/accounts", "POST", token, { ...provider, credentials: { api_key: "bad-key" } })).status, 400);
+  const connect = await server.request("/api/accounts", "POST", token, provider);
+  assert.equal(connect.status, 200);
+  const { id, channels } = await connect.json();
+  assert.deepEqual(channels.map((channel: { id: string }) => channel.id), ["1"]);
+  const sync = await server.request(`/api/accounts/${id}/sync`, "POST", token);
+  assert.equal(sync.status, 200);
+  assert.deepEqual((await sync.json()).channels.map((channel: { id: string }) => channel.id), ["1", "2"]);
+  const [account] = await (await server.request("/api/accounts", "GET", token)).json();
+  assert.equal(account.label, "Schedule & Chill");
+  assert.equal(account.network, "youtube, linkedin");
+  assert.equal(account.credentials, undefined);
+
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  t.after(() => connection.close());
+  connection.prepare("INSERT INTO videos (id,user_id,has_real_media,options,status,created_at) VALUES ('v',?,0,'{}','ready',1)").run(userId);
+  connection.exec(`INSERT INTO clips (id,video_id,title,description,hashtags,start,end,score,reason,created_at)
+    VALUES ('c','v','Original','','',0,2,8,'',1);
+    INSERT INTO renders (id,clip_id,options,status,created_at) VALUES ('r','c','{}','completed',1);`);
+  const videoPath = path.join(directory, "clip.mp4");
+  fs.writeFileSync(videoPath, "test video");
+  connection.prepare("UPDATE renders SET path = ? WHERE id = 'r'").run(videoPath);
+  const post = { render_id: "r", account_id: id, title: "Example", scheduled_at: Date.now() / 1000 + 3600 };
+  const empty = await server.request("/api/posts", "POST", token, { ...post, channel_ids: [] });
+  assert.equal(empty.status, 400);
+  const scheduled = await server.request("/api/posts", "POST", token, { ...post, channel_ids: ["2"] });
+  assert.equal(scheduled.status, 200);
+  const [saved] = await (await server.request("/api/posts", "GET", token)).json();
+  assert.equal(saved.status, "scheduled");
+  assert.deepEqual(saved.channels, [{ id: "2", identifier: "linkedin", name: "Work" }]);
+
+  const publish = await server.request("/api/posts", "POST", token, { ...post, scheduled_at: null, channel_ids: ["2"] });
+  assert.equal(publish.status, 200);
+  const { id: publishId } = await publish.json();
+  const deadline = Date.now() + 5000;
+  let delivery;
+  do {
+    const posts = await (await server.request("/api/posts", "GET", token)).json();
+    delivery = posts.find((entry: { id: string }) => entry.id === publishId);
+    if (delivery.status === "published" || delivery.status === "failed") break;
+    await delay(50);
+  } while (Date.now() < deadline);
+  assert.equal(delivery.status, "published", delivery.error);
+  assert.equal(JSON.parse(delivery.result).url, "https://example.test/post");
+});
 
 test("REST and MCP persist edits, enforce access and report write failures", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-api-"));

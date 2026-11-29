@@ -80,6 +80,10 @@ test("legacy migration, atomic writes, recovery and restart", async (t) => {
   assert.deepEqual(db.userCookies.get(7)?.domains, ["example.test"]);
   assert.equal(db.posts.get("post")?.status, "failed");
   assert.equal(claimScheduledPost("post"), false);
+  const acceptedPost = {
+    ...post, id: "accepted-post", provider: "schedule-n-chill", result: '{"id":"55","url":"","pending":true}',
+  };
+  db.posts.set(acceptedPost.id, acceptedPost);
 
   const worker = db.videos.get(video.id)!;
   const editor = db.videos.get(video.id)!;
@@ -128,6 +132,8 @@ test("legacy migration, atomic writes, recovery and restart", async (t) => {
     assert.equal(db.clips.get(clip.id)?.title, "Saved");
     assert.equal(db.renders.get(render.id)?.status, "completed");
     assert.equal(db.posts.get("post")?.status, "failed");
+    assert.equal(db.posts.get(acceptedPost.id)?.status, "publishing");
+    assert.equal(db.posts.get(acceptedPost.id)?.result, acceptedPost.result);
   }
   transaction(() => {
     for (let i = 0; i < 201; i++) {
