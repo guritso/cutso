@@ -11,9 +11,61 @@ import { renderMaintBanner, renderMaintCardHtml, renderShell, wireMaintCard } fr
 import { renderLoadingSkeleton } from "../components/states.js";
 import { viewError } from "./error.js";
 
+const PROCESSING_LIMITS = [
+  { stage: "download", name: "download_concurrency", label: "concurrent_downloads" },
+  { stage: "transcribe", name: "transcribe_concurrency", label: "concurrent_transcriptions_whisper" },
+  { stage: "render", name: "render_concurrency", label: "concurrent_renders" },
+];
+
+const OAUTH_MODE_LABELS = {
+  disabled: "oauth_registration_disabled",
+  allowlist: "oauth_registration_allowlist",
+  public_https: "oauth_registration_public_https",
+};
+
 // Site administration console: maintenance, concurrency queues, framing engine, AI/cookie defaults, and user management.
 function adminUsersCount(total) {
   return I18N.ui("signups_users_count", { count: total.toLocaleString(I18N.locale()) });
+}
+
+function renderConcurrencySummary(settings) {
+  return PROCESSING_LIMITS.map(({ stage, name, label }) => {
+    const queue = settings.queues?.[stage];
+    return `
+      <div>
+        <div class="mut">${I18N.ui(label)}</div>
+        <strong class="num">${esc(settings[name])}</strong>
+        <div class="mut conc-stat-note">${I18N.ui("admin_queue_active")} <span class="num">${queue?.active ?? 0}</span>
+          <span aria-hidden="true">·</span> ${I18N.ui("admin_queue_waiting")} <span class="num">${queue?.waiting ?? 0}</span></div>
+      </div>`;
+  }).join("");
+}
+
+function wireEditorDialog(dialog, trigger, save) {
+  const form = $("form", dialog);
+  const cancel = $("[data-cancel]", form);
+  const submit = $('button[type="submit"]', form);
+  trigger.onclick = () => dialog.showModal();
+  cancel.onclick = () => dialog.close();
+  dialog.onclose = () => form.reset();
+  dialog.oncancel = (event) => {
+    if (submit.disabled) event.preventDefault();
+  };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    cancel.disabled = true;
+    try {
+      await save(form);
+      dialog.close();
+    } catch (error) {
+      toast(I18N.error(error));
+    } finally {
+      submit.disabled = false;
+      cancel.disabled = false;
+    }
+  };
 }
 
 export async function viewAdmin() {
@@ -59,7 +111,6 @@ export async function viewAdmin() {
       render: { active: 0, waiting: 0 },
     },
   };
-  const qStats = conc.queues || {};
   const defaultAi = data.default_ai || {
     configured: false,
     source: "none",
@@ -109,26 +160,10 @@ export async function viewAdmin() {
               <h2 class="card-heading-sm">${I18N.ui("concurrent_processing_queues")}</h2>
               <div class="mut card-sub-sm">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
             </header>
-            <div class="conc-grid">
-              <div class="conc-box">
-                <label class="field-label field-label-flush" for="admDlConc">${I18N.ui("concurrent_downloads")}</label>
-                <input class="field num" id="admDlConc" type="number" min="1" max="16" value="${esc(conc.download_concurrency)}">
-                <div class="mut conc-stat-note"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.download?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.download?.waiting ?? 0}</span></div>
-              </div>
-              <div class="conc-box">
-                <label class="field-label field-label-flush" for="admTrConc">${I18N.ui("concurrent_transcriptions_whisper")}</label>
-                <input class="field num" id="admTrConc" type="number" min="1" max="16" value="${esc(conc.transcribe_concurrency)}">
-                <div class="mut conc-stat-note"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.transcribe?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.transcribe?.waiting ?? 0}</span></div>
-              </div>
-              <div class="conc-box">
-                <label class="field-label field-label-flush" for="admRnConc">${I18N.ui("concurrent_renders")}</label>
-                <input class="field num" id="admRnConc" type="number" min="1" max="16" value="${esc(conc.render_concurrency)}">
-                <div class="mut conc-stat-note"><span>${I18N.ui("admin_queue_active")}</span> <span class="num">${qStats.render?.active ?? 0}</span> <span aria-hidden="true">·</span> <span>${I18N.ui("admin_queue_waiting")}</span> <span class="num">${qStats.render?.waiting ?? 0}</span></div>
-              </div>
-            </div>
+            <div class="conc-grid" id="adminConcurrencySummary">${renderConcurrencySummary(conc)}</div>
             <div class="settings-actions">
               <button class="btn ghost sm" id="openAdminQueue" type="button">${I18N.ui("admin_queue_manage")}</button>
-              <button class="btn sm" type="button" id="saveConcurrencyBtn">${I18N.ui("save")}</button>
+              <button class="btn ghost sm" id="editAdminConcurrency" type="button" aria-haspopup="dialog">${I18N.ui("edit")}</button>
             </div>
           </div>
 
@@ -164,31 +199,18 @@ export async function viewAdmin() {
           ${renderCookiesCardHtml({
             scope: "admin",
             cookies: serverCookies,
-            editorOpen: state.adminCookieEditorOpen,
             idPrefix: "adminCookie",
           })}
 
-          <form class="compact-card" id="oauthRegistrationForm">
-            <header class="heading-spaced">
-              <h2 class="card-heading-sm">${I18N.ui("oauth_admin_title")}</h2>
-              <div class="mut card-sub-sm">${I18N.ui("oauth_admin_description")}</div>
-            </header>
-            <label class="field-label" for="oauthRegistrationMode">${I18N.ui("oauth_registration_mode")}</label>
-            <select class="field" name="mode" id="oauthRegistrationMode">
-              ${Object.entries({
-                disabled: I18N.ui("oauth_registration_disabled"),
-                allowlist: I18N.ui("oauth_registration_allowlist"),
-                public_https: I18N.ui("oauth_registration_public_https"),
-              }).map(([mode, label]) => `<option value="${mode}" ${oauth.mode === mode ? "selected" : ""}>${label}</option>`).join("")}
-            </select>
-            <label class="field-label" for="oauthRedirectUris">${I18N.ui("oauth_callback_urls")}</label>
-            <textarea class="field mono" name="redirect_uris" id="oauthRedirectUris" rows="4"
-              aria-describedby="oauthCallbackHelp">${esc(oauth.redirect_uris.join("\n"))}</textarea>
-            <div class="mut card-sub-sm" id="oauthCallbackHelp">${I18N.ui("oauth_callback_urls_help")}</div>
-            <div class="settings-actions">
-              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+          <div class="compact-card">
+            <div class="cookie-row">
+              <div>
+                <h2 class="card-heading-sm">${I18N.ui("oauth_admin_title")}</h2>
+                <div class="mut card-sub-sm" id="adminOauthMode">${I18N.ui(OAUTH_MODE_LABELS[oauth.mode])}</div>
+              </div>
+              <button class="btn ghost sm" id="editAdminOauth" type="button" aria-haspopup="dialog">${I18N.ui("edit")}</button>
             </div>
-          </form>
+          </div>
 
           <div class="compact-card">
             <div class="cookie-row cookie-row-spaced">
@@ -218,6 +240,38 @@ export async function viewAdmin() {
         </div>
       </div>
     </div>
+    <dialog class="ai-config-dialog" id="adminConcurrencyDialog" aria-labelledby="adminConcurrencyTitle">
+      <h2 id="adminConcurrencyTitle">${I18N.ui("concurrent_processing_queues")}</h2>
+      <form>
+        ${PROCESSING_LIMITS.map(({ name, label }) => `
+          <label class="field-label">${I18N.ui(label)}
+            <input class="field num" name="${name}" type="number" min="1" max="16" required value="${esc(conc[name])}">
+          </label>`).join("")}
+        <div class="settings-actions">
+          <button class="btn ghost sm" type="button" data-cancel>${I18N.ui("cancel")}</button>
+          <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="ai-config-dialog" id="adminOauthDialog" aria-labelledby="adminOauthTitle">
+      <h2 id="adminOauthTitle">${I18N.ui("oauth_admin_title")}</h2>
+      <div class="mut card-sub-sm">${I18N.ui("oauth_admin_description")}</div>
+      <form>
+        <label class="field-label" for="oauthRegistrationMode">${I18N.ui("oauth_registration_mode")}</label>
+        <select class="field" name="mode" id="oauthRegistrationMode">
+          ${Object.entries(OAUTH_MODE_LABELS).map(([mode, label]) =>
+            `<option value="${mode}" ${oauth.mode === mode ? "selected" : ""}>${I18N.ui(label)}</option>`).join("")}
+        </select>
+        <label class="field-label" for="oauthRedirectUris">${I18N.ui("oauth_callback_urls")}</label>
+        <textarea class="field mono" name="redirect_uris" id="oauthRedirectUris" rows="4"
+          aria-describedby="oauthCallbackHelp">${esc(oauth.redirect_uris.join("\n"))}</textarea>
+        <div class="mut card-sub-sm" id="oauthCallbackHelp">${I18N.ui("oauth_callback_urls_help")}</div>
+        <div class="settings-actions">
+          <button class="btn ghost sm" type="button" data-cancel>${I18N.ui("cancel")}</button>
+          <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+        </div>
+      </form>
+    </dialog>
     <dialog class="ai-config-dialog admin-list-dialog" id="adminQueueDialog" aria-labelledby="adminQueueTitle">
       <div class="cookie-row">
         <h2 id="adminQueueTitle">${I18N.ui("admin_queue_manage")}</h2>
@@ -282,58 +336,39 @@ export async function viewAdmin() {
     }
   };
 
-  const oauthForm = $("#oauthRegistrationForm");
-  oauthForm.onsubmit = async (event) => {
-    event.preventDefault();
-    const button = $('button[type="submit"]', oauthForm);
-    button.disabled = true;
-    try {
-      const saved = await api("/admin/oauth", {
-        method: "PUT",
-        body: {
-          mode: oauthForm.elements.mode.value,
-          redirect_uris: oauthForm.elements.redirect_uris.value.split(/\r?\n/).map((uri) => uri.trim()).filter(Boolean),
-        },
-      });
-      oauthForm.elements.redirect_uris.value = saved.redirect_uris.join("\n");
-      toast(I18N.ui("oauth_registration_saved"));
-    } catch (error) {
-      toast(I18N.error(error));
-    } finally {
-      button.disabled = false;
-    }
-  };
+  const oauthMode = $("#adminOauthMode", app);
+  wireEditorDialog($("#adminOauthDialog", app), $("#editAdminOauth", app), async (form) => {
+    const mode = form.elements.mode;
+    const urls = form.elements.redirect_uris;
+    const saved = await api("/admin/oauth", {
+      method: "PUT",
+      body: {
+        mode: mode.value,
+        redirect_uris: urls.value.split(/\r?\n/).map((uri) => uri.trim()).filter(Boolean),
+      },
+    });
+    for (const option of mode.options) option.defaultSelected = option.value === saved.mode;
+    urls.defaultValue = saved.redirect_uris.join("\n");
+    oauthMode.textContent = I18N.ui(OAUTH_MODE_LABELS[saved.mode]);
+    toast(I18N.ui("oauth_registration_saved"));
+  });
 
-  if ($("#saveConcurrencyBtn")) {
-    $("#saveConcurrencyBtn").onclick = async () => {
-      const btn = $("#saveConcurrencyBtn");
-      btn.disabled = true;
-      try {
-        await api("/admin/concurrency", {
-          method: "PUT",
-          body: {
-            download_concurrency: Number($("#admDlConc").value),
-            transcribe_concurrency: Number($("#admTrConc").value),
-            render_concurrency: Number($("#admRnConc").value),
-          },
-        });
-        toast(I18N.ui("processing_limits_updated"));
-        refreshAdmin();
-      } catch (e) {
-        toast(I18N.error(e));
-        btn.disabled = false;
-      }
-    };
-  }
+  const concurrencySummary = $("#adminConcurrencySummary", app);
+  wireEditorDialog($("#adminConcurrencyDialog", app), $("#editAdminConcurrency", app), async (form) => {
+    const limits = PROCESSING_LIMITS.map(({ name }) => form.elements.namedItem(name));
+    const saved = await api("/admin/concurrency", {
+      method: "PUT",
+      body: Object.fromEntries(limits.map((input) => [input.name, Number(input.value)])),
+    });
+    for (const input of limits) input.defaultValue = saved[input.name];
+    concurrencySummary.innerHTML = renderConcurrencySummary(saved);
+    toast(I18N.ui("processing_limits_updated"));
+  });
 
   wireCookiesCard({
     root: app,
     endpoint: "/admin/cookies",
     idPrefix: "adminCookie",
-    isOpen: () => state.adminCookieEditorOpen,
-    setOpen: (val) => {
-      state.adminCookieEditorOpen = val;
-    },
     saveSuccessKey: "global_cookies_updated_on_server",
     removeSuccessKey: "global_cookies_removed",
     onReload: () => refreshAdmin(),

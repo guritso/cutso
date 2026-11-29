@@ -206,7 +206,6 @@ export async function viewSettings(freshToken = null) {
     root: app,
     endpoint: "/settings/cookies",
     idPrefix: "userCookie",
-    isOpen: () => state.cookieEditorOpen,
     setOpen: (val) => {
       state.cookieEditorOpen = val;
     },

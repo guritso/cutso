@@ -44,6 +44,20 @@ export function renderCookiesCardHtml({
       ? `<div class="mut card-note-sm">${I18N.ui("the_server_already_generates_po_tokens_automatically_only_add_your")}</div>`
       : "";
 
+  const editorHtml = `
+    <div class="cookie-editor-box">
+      ${noteHtml}
+      <textarea class="field mono" id="${idPrefix}Text" rows="2" aria-label="${I18N.ui(titleKey)}"${isAdminScope ? " autofocus" : ""}></textarea>
+      <div class="settings-actions">
+        <label class="btn ghost sm upload-label-btn">
+          ${I18N.ui("upload_txt")}
+          <input type="file" id="${idPrefix}File" accept=".txt" hidden>
+        </label>
+        ${isAdminScope || cookies.configured ? `<button class="btn ghost sm" type="button" id="${idPrefix}CancelBtn">${I18N.ui("cancel")}</button>` : ""}
+        <button class="btn sm" type="button" id="${idPrefix}SaveBtn">${I18N.ui("save")}</button>
+      </div>
+    </div>`;
+
   return `
     <div class="compact-card">
       <div class="cookie-row">
@@ -52,26 +66,15 @@ export function renderCookiesCardHtml({
           <div class="mut card-sub-sm">${summaryHtml}</div>
         </div>
         <div class="row row-gap-sm">
-          ${cookies.configured && !editorOpen ? `<button class="btn ghost sm" type="button" id="${idPrefix}EditBtn">${editLabel}</button>` : ""}
+          ${isAdminScope || !showBox ? `<button class="btn ghost sm" type="button" id="${idPrefix}EditBtn"${isAdminScope ? ' aria-haspopup="dialog"' : ""}>${editLabel}</button>` : ""}
           ${canDelete ? `<button class="btn danger sm" type="button" id="${idPrefix}DelBtn">${I18N.ui("remove")}</button>` : ""}
         </div>
       </div>
-      ${
-        showBox
-          ? `<div class="cookie-editor-box">
-               ${noteHtml}
-               <textarea class="field mono" id="${idPrefix}Text" rows="2" aria-label="${I18N.ui(titleKey)}"></textarea>
-               <div class="settings-actions">
-                 <label class="btn ghost sm upload-label-btn">
-                   ${I18N.ui("upload_txt")}
-                   <input type="file" id="${idPrefix}File" accept=".txt" hidden>
-                 </label>
-                 ${cookies.configured ? `<button class="btn ghost sm" type="button" id="${idPrefix}CancelBtn">${I18N.ui("cancel")}</button>` : ""}
-                 <button class="btn sm" type="button" id="${idPrefix}SaveBtn">${I18N.ui("save")}</button>
-               </div>
-             </div>`
-          : ""
-      }
+      ${isAdminScope ? `
+        <dialog class="ai-config-dialog" id="${idPrefix}Dialog" aria-labelledby="${idPrefix}Title">
+          <h2 id="${idPrefix}Title">${I18N.ui(titleKey)}</h2>
+          ${editorHtml}
+        </dialog>` : showBox ? editorHtml : ""}
     </div>
   `;
 }
@@ -80,58 +83,88 @@ export function wireCookiesCard({
   root = document,
   endpoint,
   idPrefix = "cookie",
-  isOpen,
   setOpen,
   saveSuccessKey,
   removeSuccessKey,
   onReload,
 }) {
+  const dialog = $(`#${idPrefix}Dialog`, root);
+  const editBtn = $(`#${idPrefix}EditBtn`, root);
+  const cancelBtn = $(`#${idPrefix}CancelBtn`, root);
+  const saveBtn = $(`#${idPrefix}SaveBtn`, root);
+  const fileInput = $(`#${idPrefix}File`, root);
+  const textInput = $(`#${idPrefix}Text`, root);
+  let saving = false;
+  let pasteTimer;
+
+  function closeEditor() {
+    if (dialog) dialog.close();
+    else setOpen(false);
+  }
+
   async function saveCookiesRaw(raw) {
+    if (saving || (dialog && !dialog.open)) return;
     const clean = String(raw || "").trim();
     if (!clean) {
       toast(I18N.ui("paste_or_load_cookies_txt_content"));
       return;
     }
+    saving = true;
+    saveBtn.disabled = true;
+    if (cancelBtn) cancelBtn.disabled = true;
     try {
       await api(endpoint, { method: "PUT", body: { cookies: clean } });
-      setOpen(false);
+      closeEditor();
       await refreshConfig();
       toast(I18N.ui(saveSuccessKey));
       await onReload(false);
     } catch (e) {
       toast(I18N.error(e));
+    } finally {
+      saving = false;
+      saveBtn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
     }
   }
 
-  const editBtn = $(`#${idPrefix}EditBtn`, root);
-  if (editBtn) {
+  if (dialog) {
+    editBtn.onclick = () => dialog.showModal();
+    cancelBtn.onclick = closeEditor;
+    dialog.oncancel = (event) => {
+      if (saving) event.preventDefault();
+    };
+    dialog.onclose = () => {
+      clearTimeout(pasteTimer);
+      textInput.value = "";
+      fileInput.value = "";
+    };
+  } else if (editBtn) {
     editBtn.onclick = () => {
       setOpen(true);
       onReload(true);
     };
   }
 
-  const cancelBtn = $(`#${idPrefix}CancelBtn`, root);
-  if (cancelBtn) {
+  if (cancelBtn && !dialog) {
     cancelBtn.onclick = () => {
-      setOpen(false);
+      closeEditor();
       onReload(true);
     };
   }
 
-  const fileInput = $(`#${idPrefix}File`, root);
   if (fileInput) {
     fileInput.onchange = async (event) => {
       const file = event.target.files[0];
       if (!file) return;
-      await saveCookiesRaw(await file.text());
+      const contents = await file.text();
+      if (!dialog || fileInput.files[0] === file) await saveCookiesRaw(contents);
     };
   }
 
-  const textInput = $(`#${idPrefix}Text`, root);
   if (textInput) {
     textInput.onpaste = () => {
-      setTimeout(() => {
+      clearTimeout(pasteTimer);
+      pasteTimer = setTimeout(() => {
         const val = textInput.value?.trim();
         if (val && val.length >= 12) {
           void saveCookiesRaw(val);
@@ -140,7 +173,6 @@ export function wireCookiesCard({
     };
   }
 
-  const saveBtn = $(`#${idPrefix}SaveBtn`, root);
   if (saveBtn && textInput) {
     saveBtn.onclick = () => saveCookiesRaw(textInput.value);
   }
@@ -151,7 +183,7 @@ export function wireCookiesCard({
       delBtn.disabled = true;
       try {
         await api(endpoint, { method: "DELETE" });
-        setOpen(false);
+        closeEditor();
         await refreshConfig();
         toast(I18N.ui(removeSuccessKey));
         await onReload(false);

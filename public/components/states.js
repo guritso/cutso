@@ -81,6 +81,39 @@ export function renderLoadingSkeleton(variant = "default") {
     `;
   }
 
+  if (variant === "accounts") {
+    return `
+      <div class="accounts-view" aria-busy="true" aria-label="${I18N.ui("loading")}">
+        <div class="accounts-layout">
+          <div class="accounts-main">
+            <div class="card accounts-panel">
+              <div class="account-connection">
+                <div class="skeleton-block skeleton-line-md"></div>
+              </div>
+              <div class="account-connection">
+                <div class="skeleton-block skeleton-line-lg"></div>
+              </div>
+            </div>
+            <div class="card accounts-panel">
+              ${Array.from({ length: 4 }, () => `
+                <div class="account-network account-network-row">
+                  <div class="skeleton-block skeleton-line-md"></div>
+                </div>`).join("")}
+            </div>
+          </div>
+          <div class="card accounts-panel">
+            <div class="account-external-provider">
+              <div class="skeleton-block skeleton-line-md"></div>
+            </div>
+            <div class="account-external-provider">
+              <div class="skeleton-block skeleton-line-lg"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   return `
     <div class="settings-columns" aria-busy="true" aria-label="${I18N.ui("loading")}">
       <div class="settings-column">
