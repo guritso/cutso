@@ -106,12 +106,11 @@ export async function viewHome() {
     btn.disabled = true;
     btn.textContent = I18N.ui("loading_video_information");
     try {
-      const meta = await api("/videos/probe", { method: "POST", body: { url: urlStr } });
+      let meta = await api("/videos/probe", { method: "POST", body: { url: urlStr } });
       lastFailedUrl = "";
       if (meta.reused) {
-        state.pendingDraft = null;
-        location.hash = "#/v/" + meta.video_id;
-        return;
+        meta = await api("/videos/" + meta.video_id);
+        meta.duration_detected = Boolean(meta.duration);
       }
       state.pendingDraft = {
         kind: "url",

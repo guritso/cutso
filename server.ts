@@ -502,7 +502,7 @@ app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   try {
     services.assertValidVideoCandidateUrl(url);
-    const existing = services.findDownloadedVideo(url, req.uid!);
+    const existing = services.findDownloadedVideo(url, req.uid!, req.body?.options?.caption_language);
     if (existing) {
       res.json({ video_id: existing.id, reused: true });
       return;
@@ -521,9 +521,10 @@ app.post("/api/videos", currentUser, async (req: AuthedRequest, res) => {
   const rawMeta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
   try {
     services.assertValidVideoCandidateUrl(url);
-    let existing = services.findDownloadedVideo(url, req.uid!);
+    const { caption_language } = services.validateAndSanitizeAnalysisOptions(options);
+    let existing = services.findDownloadedVideo(url, req.uid!, caption_language);
     const verifiedMeta = existing ? undefined : await services.ensureSupportedVideoUrl(url, req.uid!, rawMeta);
-    existing ??= services.findDownloadedVideo(url, req.uid!);
+    existing ??= services.findDownloadedVideo(url, req.uid!, caption_language);
     if (existing) {
       res.json({ video_id: existing.id, job_id: services.findLatestVideoJob(existing.id)?.id ?? null, reused: true });
       return;

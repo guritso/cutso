@@ -1,6 +1,6 @@
-import { matchesCaptionLanguage, pendingCaptionWarning, translatedTranscript } from "./captionLanguage.js";
+import { mediaFormatSelector, youtubeCaptionTracks, matchesCaptionLanguage, pendingCaptionWarning, translatedTranscript } from "./captionLanguage.js";
 import { translateCaptionBatch } from "./ai.js";
-import { onCommit } from "./database.js";
+import { onCommit, sql } from "./database.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -1135,6 +1135,10 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
       : [{ useCookies: true }]
     : [{ useCookies: hasCookies }, { useCookies: hasCookies, impersonate: "chrome" }];
 
+  // A full YouTube manifest can contain megabytes of signed subtitle URLs.
+  const metadataArgs = isYouTube
+    ? ["--print", "%(.{_type,title,uploader,channel,duration,height,thumbnail,is_live,format_id})j"]
+    : ["--dump-single-json"];
   let lastErr = "";
   for (let i = 0; i < attempts.length; i++) {
     const att = attempts[i];
@@ -1142,7 +1146,7 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
       const { stdout } = await withYtDlpArgs(att.useCookies ? cookies : undefined, {
         quiet: true, potUrl: att.potUrl, ipv4: att.ipv4,
         extractorArgs: att.extractorArgs, impersonate: att.impersonate,
-      }, (baseArgs) => execFileAsync("yt-dlp", ["--dump-single-json", "--no-download", ...baseArgs, "--", ytDlpVideoUrl(url)], {
+      }, (baseArgs) => execFileAsync("yt-dlp", [...metadataArgs, "--no-download", ...baseArgs, "--", ytDlpVideoUrl(url)], {
         env: ytDlpEnv(),
         timeout: 25000,
         maxBuffer: 10 * 1024 * 1024,
@@ -1159,12 +1163,13 @@ async function probeWithYtDlp(url: string, userId?: number): Promise<YtDlpProbeR
         is_live?: boolean;
         url?: string;
         manifest_url?: string;
+        format_id?: string;
         formats?: unknown[];
         entries?: unknown[];
       };
 
       const hasPlayableMedia =
-        Boolean(info.url) ||
+        Boolean(info.format_id) || Boolean(info.url) ||
         Boolean(info.manifest_url) ||
         (Array.isArray(info.formats) && info.formats.length > 0);
       if (info._type === "playlist" && !hasPlayableMedia) {
@@ -1441,7 +1446,8 @@ async function fetchYouTubeTranscript(
   url: string,
   userId?: number,
   workerSignal?: AbortSignal,
-  target?: string
+  target?: string,
+  report?: (message: string, level: "info" | "warn") => void
 ): Promise<Transcript | null> {
   const ytId = extractYouTubeId(url);
   if (!ytId) return null;
@@ -1470,13 +1476,7 @@ async function fetchYouTubeTranscript(
 
     const track =
       tracks.find(t => matchesCaptionLanguage(t.languageCode, target) && t.kind !== "asr") ||
-      tracks.find(t => matchesCaptionLanguage(t.languageCode, target)) ||
-      tracks.find((t) => t.languageCode?.startsWith("pt") && t.kind !== "asr") ||
-      tracks.find((t) => t.languageCode?.startsWith("pt")) ||
-      tracks.find((t) => t.languageCode?.startsWith("en") && t.kind !== "asr") ||
-      tracks.find((t) => t.languageCode?.startsWith("en")) ||
-      tracks.find((t) => t.kind !== "asr") ||
-      tracks[0];
+      tracks.find(t => matchesCaptionLanguage(t.languageCode, target));
 
     if (!track?.baseUrl || !isYouTubeHost(assertVideoSourceUrl(track.baseUrl).hostname)) return null;
 
@@ -1489,7 +1489,11 @@ async function fetchYouTubeTranscript(
       },
       signal: capCombo.signal,
     }).finally(() => capCombo.cleanup());
-    if (!capRes.ok) return null;
+    if (!capRes.ok) {
+      await capRes.body?.cancel();
+      report?.(`Caption download failed (${track.languageCode}): HTTP ${capRes.status}`, "warn");
+      return null;
+    }
     const xml = await capRes.text();
 
     const segments: TranscriptSegment[] = [];
@@ -1558,7 +1562,10 @@ async function fetchYouTubeTranscript(
       }
     }
 
-    if (!segments.length) return null;
+    if (!segments.length) {
+      report?.(`Caption download failed (${track.languageCode}): no readable timed text`, "warn");
+      return null;
+    }
     return {
       language: track.languageCode || "und",
       duration: duration || segments[segments.length - 1].end,
@@ -1570,7 +1577,7 @@ async function fetchYouTubeTranscript(
     if (isShutdownError(err) || workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
     }
-    log.warn("captions", "failed to read YouTube captions", err);
+    report?.(`YouTube player caption lookup failed: ${err instanceof Error ? err.name : "request failed"}`, "warn");
     return null;
   }
 }
@@ -1630,6 +1637,7 @@ function cleanupPartialRenderFiles(renderId: string): void {
 async function probeLocalMedia(filePath: string): Promise<{
   duration: number;
   resolution: string | null;
+  audioLanguage?: string;
 }> {
   try {
     const { stdout } = await execFileAsync("ffprobe", [
@@ -1644,7 +1652,7 @@ async function probeLocalMedia(filePath: string): Promise<{
     ], { timeout: 10_000 });
     const parsed = JSON.parse(stdout) as {
       format?: { duration?: string };
-      streams?: Array<{ codec_type?: string; height?: number }>;
+      streams?: Array<{ codec_type?: string; height?: number; tags?: { language?: string } }>;
     };
     const streams = parsed.streams ?? [];
     if (!streams.some((stream) => stream.codec_type === "audio" || stream.codec_type === "video")) {
@@ -1652,7 +1660,13 @@ async function probeLocalMedia(filePath: string): Promise<{
     }
     const duration = Number(parsed.format?.duration || 0);
     const height = streams.find((stream) => stream.codec_type === "video")?.height;
-    return { duration: Number.isFinite(duration) && duration > 0 ? duration : 60, resolution: height ? `${height}p` : null };
+    const tag = streams.find(stream => stream.codec_type === "audio")?.tags?.language;
+    let audioLanguage: string | undefined;
+    if (tag && tag !== "und") {
+      try { audioLanguage = Intl.getCanonicalLocales(tag)[0]; } catch { /* Unrecognized media tag */ }
+    }
+    return { duration: Number.isFinite(duration) && duration > 0 ? duration : 60,
+      resolution: height ? `${height}p` : null, audioLanguage };
   } catch {
     throw new Error("Unsupported or invalid media file.");
   }
@@ -2307,6 +2321,7 @@ export function getJobSnapshot(
         title: v.title,
         status: v.status,
         analysis_engine: resolveAnalysisEngine(v),
+        ...videoLanguageInfo(v, includeDetails),
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
         ...queueInfo,
@@ -2411,6 +2426,7 @@ export async function waitForVideo(
         completed: isTerminal,
         analysis_engine: resolveAnalysisEngine(v),
         ai_label: v.ai_label ?? null,
+        ...videoLanguageInfo(v, includeDetails),
         clips_count: listClips(v.id).length,
         has_real_media: v.has_real_media,
         error: includeDetails ? v.error : sanitizeErrorForUser(v.error),
@@ -2461,11 +2477,12 @@ async function importYouTubeCaptions(
 ): Promise<Transcript | null> {
   setJob(job, 48, "fetching YouTube captions");
   appendLog(video, job, "transcribe", "Checking YouTube captions first...", "info");
-  const target = video?.options.caption_language;
-  const first = await fetchYouTubeTranscript(captions.url, captions.userId, workerSignal, target);
-  if (first && (!target || matchesCaptionLanguage(first.language, target))) return first;
-  const downloaded = await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal, target);
-  return downloaded ?? first;
+  const language = video?.options.caption_language || video?.audio_language;
+  const report = (message: string, level: "info" | "warn") => appendLog(video, job, "transcribe", message, level);
+  const downloaded = await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal,
+    language === "und" ? undefined : language, report);
+  if (downloaded || !language || language === "und") return downloaded;
+  return fetchYouTubeTranscript(captions.url, captions.userId, workerSignal, language, report);
 }
 
 /**
@@ -2533,15 +2550,16 @@ async function transcribeMedia(
       setJob(job, video?.options?.save_as_draft ? 94 : 84, "YouTube captions loaded");
       return video ? localizeCaptions(video, yt) : { transcript: yt, warning: null };
     }
-    appendLog(video, job, "transcribe", "No YouTube captions available — falling back to local Whisper", "info");
+    appendLog(video, job, "transcribe", "Falling back to local Whisper for the downloaded audio", "info");
   }
 
-  if (video?.options.caption_language) {
+  if (!isYouTube && video?.options.caption_language) {
     const embedded = await embeddedCaptions(mediaPath, video.options.caption_language, duration, workerSignal);
     if (embedded) return localizeCaptions(video, { ...embedded, shareable: true });
   }
   const range: [number, number] = video?.options?.save_as_draft ? [52, 96] : [52, 84];
-  const w = await runWhisper(mediaPath, duration, job, undefined, video, range, workerSignal);
+  const language = isYouTube ? video?.audio_language?.split("-")[0] : undefined;
+  const w = await runWhisper(mediaPath, duration, job, language === "und" ? undefined : language, video, range, workerSignal);
   if (w.skipped || (video && db.videos.get(video.id)?.options.skip_transcription)) {
     return { transcript: { language: "und", duration, source: "none", segments: [] }, warning: null };
   }
@@ -3051,16 +3069,26 @@ async function embeddedCaptions(media: string, target: string, duration: number,
   return null;
 }
 
+function captionFailure(error: unknown): string {
+  const err = error as { stderr?: string; code?: string; killed?: boolean };
+  return (err.killed ? "yt-dlp timed out" : ytDlpDownloadReason("", err.stderr || "") || err.code || "yt-dlp failed")
+    .replace(/https?:\/\/\S+/g, "[URL]").slice(0, 400);
+}
+
 async function downloadSubsWithYtDlp(
   url: string,
   vDir: string,
   fallbackDuration: number,
   userId?: number,
   workerSignal?: AbortSignal,
-  target?: string
+  target?: string,
+  report?: (message: string, level: "info" | "warn") => void
 ): Promise<Transcript | null> {
   if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
-  if (!(await hasYtDlp())) return null;
+  if (!(await hasYtDlp())) {
+    report?.("Caption lookup failed: yt-dlp is unavailable", "warn");
+    return null;
+  }
   const { hostname } = assertVideoSourceUrl(url);
   const isYouTube = isYouTubeHost(hostname);
   const pot = isYouTube ? await checkPotProvider() : undefined;
@@ -3108,45 +3136,68 @@ async function downloadSubsWithYtDlp(
       if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
       cleanupSubs();
       try {
-        await withYtDlpArgs(strat.useCookies ? cookies : undefined, {
+        const transcript = await withYtDlpArgs(strat.useCookies ? cookies : undefined, {
           extractorArgs: strat.extractorArgs, potUrl: strat.potUrl, ipv4: strat.ipv4,
-        }, (baseArgs) => execFileAsync(
-          "yt-dlp",
-          [
-            "--skip-download",
-            "--write-auto-subs",
-            "--write-subs",
-            "--sub-langs",
-            target ? target + "," + target + "-.*,.*-orig" : isYouTube ? ".*-orig,pt,pt-BR,pt-PT,en,en-US,en-GB,es,es-419,es-ES,es-MX" : "pt.*,en.*,es.*",
-            "--sub-format",
-            "srv1/vtt/srt",
-            ...baseArgs,
-            "-o",
-            outTpl,
-            "--",
-            ytDlpVideoUrl(url),
-          ],
-          { env: ytDlpEnv(), timeout: 30000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal }
-        ));
-      } catch (err) {
-        if (workerSignal?.aborted || shuttingDown || (err instanceof Error && err.name === "AbortError")) {
-          throw new ShutdownInterruptedError();
-        }
-        log.warn("captions", "yt-dlp failed to download captions", lastLine((err as { stderr?: string }).stderr || "") || err);
-      }
-      // yt-dlp may write a valid track before a later track fails.
-      const files = fs
-        .readdirSync(subtitleDir)
-        .filter((f) => /^subs\..+\.(srv1|vtt|srt)$/i.test(f))
-        .sort((a, b) => {
-          const rank = (name: string) => (name.includes(".pt") ? 0 : name.includes(".en") ? 1 : 2);
-          const original = (name: string) => /-orig\.[^.]+$/.test(name);
-          const preferred = (name: string) => matchesCaptionLanguage(name.split(".")[1], target);
-          return Number(preferred(b)) - Number(preferred(a)) || rank(a) - rank(b) || Number(original(b)) - Number(original(a));
+        }, async (baseArgs) => {
+          const run = (args: string[]) => execFileAsync("yt-dlp", [...args, ...baseArgs, "--", ytDlpVideoUrl(url)],
+            { env: ytDlpEnv(), timeout: 60_000, maxBuffer: 5 * 1024 * 1024, signal: workerSignal });
+          let tracks = [{ tag: "pt.*,en.*,es.*", automatic: false }];
+          if (isYouTube) {
+            const { stdout, stderr } = await run(["--skip-download", "--print", "MANUAL=%(subtitles|)l",
+              "--print", "AUTO=%(automatic_captions|)l"]);
+            if (!/^MANUAL=/m.test(stdout) || !/^AUTO=/m.test(stdout)) {
+              report?.("Caption lookup failed: yt-dlp did not return the track list", "warn");
+              return null;
+            }
+            const tags = (key: string) => stdout.split("\n").find(line => line.startsWith(key))
+              ?.slice(key.length).trim().split(", ").filter(Boolean) ?? [];
+            const automatic = tags("AUTO=");
+            tracks = youtubeCaptionTracks(tags("MANUAL="), automatic, target);
+            if (!tracks.length) {
+              const warning = stderr.split("\n").find(line => /^(WARNING|ERROR):.*(?:subtitle|caption|429|403|timed out)/i.test(line));
+              if (warning) report?.(`Caption lookup incomplete: ${captionFailure({ stderr: warning })}`, "warn");
+              else if (!target && (automatic.length || tags("MANUAL=").length)) report?.("Could not identify the original caption language", "warn");
+              else report?.(`No matching YouTube caption track (language=${target || "original"})`, "info");
+            }
+          }
+          for (const track of tracks) {
+            cleanupSubs();
+            const flags = isYouTube
+              ? [track.automatic ? "--write-auto-subs" : "--write-subs"]
+              : ["--write-subs", "--write-auto-subs"];
+            let failure: string | undefined;
+            try {
+              await run(["--skip-download", ...flags, "--sub-langs", track.tag, "--sub-format", "srv1/vtt/srt", "-o", outTpl]);
+            } catch (err) {
+              workerSignal?.throwIfAborted();
+              failure = captionFailure(err);
+            }
+            // A multi-track download can leave a usable file before a later track fails.
+            const files = fs.readdirSync(subtitleDir).filter(file => /^subs\..+\.(srv1|vtt|srt)$/i.test(file));
+            if (!isYouTube) {
+              const rank = (file: string) => file.startsWith("subs.pt") ? 0 : file.startsWith("subs.en") ? 1 : 2;
+              files.sort((a, b) => rank(a) - rank(b));
+            }
+            for (const file of files) {
+              if (isYouTube && file.split(".")[1] !== track.tag) continue;
+              const tr = parseSubtitleFileToTranscript(path.join(subtitleDir, file), fallbackDuration);
+              if (tr) {
+                report?.(`Loaded ${track.automatic ? "automatic" : "manual"} caption track ${track.tag}`, "info");
+                return { ...tr, shareable: !(strat.useCookies && hasCookies) };
+              }
+            }
+            const message = `Caption download failed (${track.tag}): ${failure || "no readable subtitle file"}`;
+            if (report) report(message, "warn");
+            else log.warn("captions", message);
+          }
+          return null;
         });
-      for (const f of files) {
-        const tr = parseSubtitleFileToTranscript(path.join(subtitleDir, f), fallbackDuration);
-        if (tr && tr.segments.length > 0) return { ...tr, shareable: !(strat.useCookies && hasCookies) };
+        if (transcript) return transcript;
+      } catch (err) {
+        if (workerSignal?.aborted || shuttingDown) throw new ShutdownInterruptedError();
+        const message = `Caption lookup failed: ${captionFailure(err)}`;
+        if (report) report(message, "warn");
+        else log.warn("captions", message);
       }
     }
     return null;
@@ -3347,8 +3398,12 @@ function runYtDlpWithProgress(
     let stderr = "";
     const carry = { out: "", err: "" };
     let destination: string | undefined;
-    let secondStream = false;
-    let lastRawPct = 0;
+    let selectedFormats: string[] = [];
+    let currentFormat: string | undefined;
+    let streamIndex = 0;
+    let streamCount = 1;
+    let structuredProgress = false;
+    let downloadFinished = false;
     let postprocessing = false;
     let timedOut = false;
     let killTimer: NodeJS.Timeout | undefined;
@@ -3382,34 +3437,72 @@ function runYtDlpWithProgress(
 
     const reportRawProgress = (rawPct: number, etaSec?: number) => {
       if (!onProgress || postprocessing || !Number.isFinite(rawPct)) return;
-      if (lastRawPct >= 99 && rawPct < lastRawPct) secondStream = true;
-      lastRawPct = rawPct;
-      const overall = secondStream ? 88 + rawPct * 0.11 : rawPct * 0.88;
-      const message = rawPct >= 100 ? "finalizing download" : secondStream ? "downloading another media stream" : undefined;
-      onProgress(Math.min(99, Math.max(0, overall)), etaSec, message);
+      const fraction = Math.min(100, Math.max(0, rawPct)) / 100;
+      // Reserve the end of the download phase for merging and other postprocessing.
+      const overall = streamCount === 1 ? 98 * fraction
+        : streamIndex === 0 ? 88 * fraction
+        : 88 + 10 * (streamIndex - 1 + fraction) / (streamCount - 1);
+      onProgress(Math.min(98, overall), etaSec, streamIndex > 0 ? "downloading another media stream" : undefined);
     };
 
     const processLine = (line: string) => {
+      if (line.startsWith("CUTSO_FORMATS=")) {
+        selectedFormats = line.slice("CUTSO_FORMATS=".length).trim().split("+");
+        streamCount = selectedFormats.length;
+        return;
+      }
+      const tpl = line.match(/^CUTSO_DL:(.*):(downloading|finished):([^:]+):([^:]+):([^:]+):([^:]+)$/);
+      if (tpl) {
+        structuredProgress = true;
+        const [, formatId, status, percent, fragmentIndex, fragmentCount, eta] = tpl;
+        if (formatId !== currentFormat) {
+          const index = selectedFormats.indexOf(formatId);
+          // Some downloaders handle combined formats in a single transfer.
+          if (formatId === selectedFormats.join("+")) {
+            streamIndex = 0;
+            streamCount = 1;
+          } else {
+            streamIndex = index >= 0 ? index : currentFormat === undefined ? 0 : streamIndex + 1;
+            streamCount = Math.max(streamCount, streamIndex + 1);
+          }
+          currentFormat = formatId;
+        }
+        const finished = status === "finished";
+        const count = Number(fragmentCount);
+        const rawPct = finished ? 100 : count > 0
+          // HLS initialization fragments can report 100% before the media begins.
+          ? Number(fragmentIndex) / count * 100
+          : Number(percent);
+        const etaSec = Number(eta);
+        downloadFinished = finished && streamIndex === streamCount - 1;
+        reportRawProgress(finished ? rawPct : Math.min(99, rawPct), Number.isFinite(etaSec) && etaSec > 0 ? etaSec : undefined);
+        return;
+      }
+      const postprocessor = line.match(/^CUTSO_POSTPROCESS:([^:]+):(?:started|processing|finished)$/)?.[1];
+      if ((postprocessor && (downloadFinished || /^(Merger|MoveFiles|Fixup)/.test(postprocessor))) ||
+          /^\[Merger\]|Merging formats into/i.test(line)) {
+        if (!postprocessing) {
+          postprocessing = true;
+          onProgress?.(99, undefined, "finalizing download");
+        }
+        return;
+      }
+      if (structuredProgress) return;
       const output = line.match(/^\[download\] Destination: (.+)$/)?.[1];
       if (output) {
         if (destination && output !== destination) {
-          secondStream = true;
-          lastRawPct = 0;
-          onProgress?.(88, undefined, "downloading another media stream");
+          streamIndex++;
+          streamCount = Math.max(streamCount, streamIndex + 1);
+          reportRawProgress(0);
         }
         destination = output;
         return;
       }
-      if (/CUTSO_POSTPROCESS:|\[Merger\]|Merging formats into/i.test(line)) {
-        postprocessing = true;
-        onProgress?.(99, undefined, "finalizing download");
-        return;
-      }
-      const tpl = line.match(/CUTSO_DL:\s*([\d.]+)%?:(\d+):(\d+):(\d+):([^\s]*)/);
-      if (tpl) {
-        const pct = parseFloat(tpl[1]);
-        const etaNum = Number(tpl[5]);
-        reportRawProgress(pct, Number.isFinite(etaNum) && etaNum > 0 ? etaNum : undefined);
+      const fragMatch = line.match(/\[download\].*?frag\s+(\d+)\/(\d+)/i);
+      if (fragMatch) {
+        const cur = Number(fragMatch[1]);
+        const tot = Number(fragMatch[2]);
+        if (tot > 0) reportRawProgress((cur / tot) * 100);
         return;
       }
       const dlMatch = line.match(/\[download\]\s+(\d+(?:\.\d+)?)%(?:.*?ETA\s+(?:(\d+):)?(\d+):(\d+))?/);
@@ -3420,13 +3513,6 @@ function runYtDlpWithProgress(
           etaSec = Number(dlMatch[2] || 0) * 3600 + Number(dlMatch[3]) * 60 + Number(dlMatch[4]);
         }
         reportRawProgress(pct, etaSec);
-        return;
-      }
-      const fragMatch = line.match(/\[download\].*?frag\s+(\d+)\/(\d+)/i);
-      if (fragMatch) {
-        const cur = Number(fragMatch[1]);
-        const tot = Number(fragMatch[2]);
-        if (tot > 0) reportRawProgress((cur / tot) * 100);
         return;
       }
     };
@@ -3488,8 +3574,9 @@ async function downloadMediaWithYtDlp(
   userId?: number,
   onLog?: (text: string, level?: "info" | "warn") => void,
   workerSignal?: AbortSignal,
-  onProgress?: DownloadProgress
-): Promise<{ ok: boolean; anonymous?: boolean; error?: string; errorDetail?: string }> {
+  onProgress?: DownloadProgress,
+  language?: string
+): Promise<{ ok: boolean; audioLanguage?: string; anonymous?: boolean; error?: string; errorDetail?: string }> {
   if (workerSignal?.aborted || shuttingDown) {
     throw new ShutdownInterruptedError();
   }
@@ -3504,11 +3591,7 @@ async function downloadMediaWithYtDlp(
   const isYouTube = isYouTubeHost(hostname);
   const isTwitchOrKick = /(?:^|\.)(?:twitch\.tv|kick\.com)\.?$/i.test(hostname);
 
-  const protocolFilter = "[protocol~='^(https|m3u8(_native)?|http_dash_segments(_generator)?)$']";
-  const formatSelector =
-    `bv*[height<=1080][ext=mp4]${protocolFilter}+ba[ext=m4a]${protocolFilter}/` +
-    `bv*[height<=1080]${protocolFilter}+ba${protocolFilter}/b[height<=1080]${protocolFilter}/` +
-    `bv*${protocolFilter}+ba${protocolFilter}/b${protocolFilter}`;
+  const formatSelector = mediaFormatSelector(isYouTube, language);
   const maxFileSize = process.env.CUTSO_MAX_DOWNLOAD_SIZE || "1500M";
   const configuredTimeout = Number(process.env.CUTSO_DOWNLOAD_TIMEOUT);
   const timeoutSec = Number.isInteger(configuredTimeout) && configuredTimeout > 0 && configuredTimeout <= 2_147_483
@@ -3587,6 +3670,10 @@ async function downloadMediaWithYtDlp(
         [
           "-f",
           formatSelector,
+          "--no-simulate",
+          "--print",
+          "before_dl:CUTSO_FORMATS=%(format_id)s",
+          ...(isYouTube ? ["--print", "after_move:CUTSO_AUDIO=%(requested_formats.-1.language,language|und)s"] : []),
           "--merge-output-format",
           "mp4",
           "--max-filesize",
@@ -3594,9 +3681,9 @@ async function downloadMediaWithYtDlp(
           "--newline",
           "--progress",
           "--progress-template",
-          "download:CUTSO_DL:%(progress._percent_str)s:%(progress.downloaded_bytes|0)s:%(progress.total_bytes|0)s:%(progress.total_bytes_estimate|0)s:%(progress.eta|0)s",
+          "download:CUTSO_DL:%(info.format_id)s:%(progress.status)s:%(progress._percent|0)s:%(progress.fragment_index|0)s:%(progress.fragment_count|0)s:%(progress.eta|0)s",
           "--progress-template",
-          "postprocess:CUTSO_POSTPROCESS:%(progress.status)s",
+          "postprocess:CUTSO_POSTPROCESS:%(progress.postprocessor)s:%(progress.status)s",
           ...baseArgs,
           "-o",
           destPath,
@@ -3610,7 +3697,8 @@ async function downloadMediaWithYtDlp(
       if (!result.failure && fs.existsSync(destPath) && fs.statSync(destPath).size > 1024) {
         const sizeMb = (fs.statSync(destPath).size / 1_048_576).toFixed(1);
         onLog?.(`yt-dlp: downloaded ${sizeMb} MB (${strat.label})`);
-        return { ok: true, anonymous: !usingCookies };
+        const audioLanguage = result.stdout.match(/^CUTSO_AUDIO=([a-z]{2,3}(?:-[a-z0-9]{2,8})*)$/im)?.[1];
+        return { ok: true, anonymous: !usingCookies, audioLanguage };
       }
       if (strat.potUrl) {
         const potDebug = result.stderr
@@ -3655,9 +3743,20 @@ function videosFromSource(url: string): Video[] {
   return youtubeId ? db.videos.where("youtube_id", youtubeId) : db.videos.where("source_url", url);
 }
 
-export function findDownloadedVideo(url: string, userId: number): Video | undefined {
+export function videoLanguageInfo(video: Video, includeDetails = false) {
+  const transcript = sql().prepare("SELECT language, source FROM transcripts WHERE video_id = ?").get(video.id);
+  return {
+    audio_language: video.audio_language ?? null,
+    caption_language: transcript?.language ?? null,
+    caption_source: !includeDetails && transcript?.source === "whisper" ? "automatic" : transcript?.source ?? null,
+  };
+}
+
+export function findDownloadedVideo(url: string, userId: number, language?: string): Video | undefined {
   return videosFromSource(url)
-    .filter((video) => video.user_id === userId && video.has_real_media && video.path &&
+    .filter((video) => video.user_id === userId &&
+      (video.options.caption_language || "") === (language?.toLowerCase() || "") &&
+      (!video.youtube_id || video.audio_selection === (language?.toLowerCase() || "original")) && video.has_real_media && video.path &&
       fs.statSync(video.path, { throwIfNoEntry: false })?.isFile())
     .sort((a, b) => b.created_at - a.created_at)[0];
 }
@@ -3668,7 +3767,11 @@ function reusableSourceVideos(video: Video, meta: MediaProbe): Video[] {
   return videosFromSource(video.source_url).filter((cached) => {
     const anonymous = cached.shareable_source ?? cached.logs?.some((entry) =>
       entry.step === "download" && entry.text.startsWith("Direct media file downloaded ("));
-    return cached.id !== video.id && cached.has_real_media && cached.path && anonymous &&
+    const target = video.options.caption_language;
+    const compatibleAudio = cached.audio_selection === (target || "original") ||
+      (cached.audio_selection && matchesCaptionLanguage(cached.audio_language, target));
+    return (!video.youtube_id || compatibleAudio) &&
+      cached.id !== video.id && cached.has_real_media && cached.path && anonymous &&
       cached.duration && Math.abs(cached.duration - meta.duration) <= 1;
   });
 }
@@ -3690,6 +3793,7 @@ function cachedSourceTranscript(video: Video, candidates: Video[], duration: num
   if (db.videos.get(video.id)?.options.skip_transcription) return;
   const target = video.options.caption_language;
   for (const source of candidates) {
+    if (video.youtube_id && source.audio_selection !== (target || "original")) continue;
     const transcript = db.transcripts.get(source.id);
     if (!transcript?.shareable || !transcript.segments.length) continue;
     if (target ? !matchesCaptionLanguage(transcript.language, target) : source.options.caption_language) continue;
@@ -3801,6 +3905,7 @@ export async function addVideoFile(
     author: "Local file",
     duration: media.duration,
     resolution: media.resolution,
+    audio_language: media.audioLanguage,
     thumbnail_url: null,
     thumbnail_path: hasThumb ? thumbPath : null,
     path: dest,
@@ -4069,6 +4174,8 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         job.status = "running";
         cleanupPartialVideoFiles(vDir);
         video.has_real_media = false;
+        video.audio_language = undefined;
+        video.audio_selection = undefined;
         video.shareable_source = false;
         video.path = null;
         video.resume_stage = "downloading";
@@ -4104,7 +4211,7 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         const handleDownloadProgress: DownloadProgress = (pct, etaSec, message) => {
           if (workerSignal?.aborted || shuttingDown) return;
           const clampedPct = Math.min(99, Math.max(0, pct));
-          const mapped = Math.round(18 + (clampedPct / 100) * 30);
+          const mapped = Math.min(47, Math.round(18 + (clampedPct / 100) * 30));
           jobDownloadTelemetry.set(job.id, {
             startedAt: dlStart,
             frac: Math.max(0.01, clampedPct / 100),
@@ -4129,7 +4236,8 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
           downloaded = Boolean(cachedSource);
           if (workerSignal?.aborted) throw new ShutdownInterruptedError();
           anonymous = downloaded;
-          if (downloaded) {
+          if (cachedSource) {
+            video.audio_language = cachedSource.audio_language;
             appendLog(video, job, "download", "Reused cached source media", "info");
           } else {
             appendLog(video, job, "download", "No reusable video in cache; downloading from source", "info");
@@ -4151,8 +4259,10 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
                 appendLog(video, job, "download", msg, level || "info");
               },
               workerSignal,
-              handleDownloadProgress
+              handleDownloadProgress,
+              video.options.caption_language
             );
+            video.audio_language = dl.audioLanguage;
             downloaded = dl.ok;
             anonymous = dl.anonymous === true;
             downloadError = dl.error;
@@ -4173,6 +4283,11 @@ async function processAnalyzeUrlJob(videoId: string, jobId: string, workerSignal
         if (workerSignal?.aborted) throw new ShutdownInterruptedError();
         video.path = directPath;
         video.has_real_media = true;
+        if (!video.audio_language || video.audio_language === "und") video.audio_language = localInfo.audioLanguage;
+        if (video.youtube_id) {
+          video.audio_selection = video.options.caption_language || "original";
+          appendLog(video, job, "download", `Audio language: ${video.audio_language || "unknown"} (requested: ${video.audio_selection})`, "info");
+        }
         video.shareable_source = anonymous && !meta.is_live;
         video.duration = localInfo.duration;
         video.resolution = localInfo.resolution;
@@ -4424,7 +4539,7 @@ async function processTranscribeJob(
     // transcript if recovering captions and transcription both fail.
     const w = captions || skipped()
       ? null
-      : await runWhisper(video.path, video.duration || 60, job, preferredLanguage, video, [45, 96], workerSignal);
+      : await runWhisper(video.path, video.duration || 60, job, preferredLanguage ?? (video.audio_language === "und" ? undefined : video.audio_language?.split("-")[0]), video, [45, 96], workerSignal);
     if (workerSignal?.aborted) throw new ShutdownInterruptedError();
     if (w?.skipped || skipped()) {
       video.status = previousStatus;

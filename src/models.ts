@@ -106,6 +106,8 @@ export interface Video {
   path: string | null;
   has_real_media: boolean;
   shareable_source?: boolean;
+  audio_language?: string;
+  audio_selection?: string;
   options: AnalysisOptions;
   status: string;
   analysis_engine?: "ai" | "gemini" | "mcp" | "heuristic" | "pending";

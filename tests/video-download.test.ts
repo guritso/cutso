@@ -18,7 +18,7 @@ test("URL jobs reuse eligible media and preserve download failure details", asyn
   });
   const lookup = dns.lookup;
   t.mock.method(dns, "lookup", (hostname: string, options: { all: true }) => {
-    if (hostname === "www.douyin.com." || hostname === "www.ixigua.com.") return Promise.reject(new Error("Fixture metadata comes from yt-dlp"));
+    if (["www.youtube.com.", "www.douyin.com.", "www.ixigua.com."].includes(hostname)) return Promise.reject(new Error("Fixture metadata comes from yt-dlp"));
     return lookup(hostname, options);
   });
   syncBuiltinESMExports();
@@ -27,6 +27,7 @@ test("URL jobs reuse eligible media and preserve download failure details", asyn
     syncBuiltinESMExports();
   });
   process.env.CUTSO_DATA = directory;
+  process.env.CUTSO_PYTHON = path.join(bin, "python-fixture");
   process.env.CUTSO_MAINTENANCE = "0";
   process.env.CUTSO_POT_PROVIDER_URL = "https://pot.example.test";
   process.env.PATH = bin + path.delimiter + process.env.PATH;
@@ -71,19 +72,35 @@ if (url.includes("douyin.com")) {
   console.log(JSON.stringify({ title: "Xigua sample", duration: 19, formats: [{}] }));
 } else if (args.includes("--version")) {
   console.log("test-version");
-} else if (args.includes("--dump-single-json")) {
+} else if (args.includes("--no-download")) {
   console.log(JSON.stringify({ title: "Test VOD", duration: 8940, formats: [{}] }));
+} else if (args.includes("MANUAL=%(subtitles|)l")) {
+  console.log("MANUAL=en");
+  console.log("AUTO=pt-orig, en, pt, en-orig");
 } else if (args.includes("--skip-download") && url.includes("cachetest01")) {
-  const track = args[args.indexOf("-o") + 1].replace("%(ext)s", "en.srt");
-  fs.writeFileSync(track, ["1", "00:00:01,000 --> 00:00:03,000", "Cached sample", ""].join(String.fromCharCode(10)));
+  const tag = args[args.indexOf("--sub-langs") + 1];
+  if (args.includes("--write-subs")) {
+    console.error("ERROR: Unable to download video subtitles: HTTP Error 429: Too Many Requests");
+    process.exit(1);
+  }
+  require("node:assert/strict").ok(args.includes("--write-auto-subs"));
+  const track = args[args.indexOf("-o") + 1].replace("%(ext)s", tag + ".srt");
+  fs.writeFileSync(track, ["1", "00:00:01,000 --> 00:00:03,000", tag === "en-orig" ? "Cached sample" : "Amostra", ""].join(String.fromCharCode(10)));
 } else if (url.includes("cachetest01")) {
-  console.log("[download] Destination: source.f137.mp4");
-  console.log("CUTSO_DL:100%:4096:4096:4096:0");
-  console.log("[download] Destination: source.f140.m4a");
+  const format = args[args.indexOf("-f") + 1];
+  console.log("CUTSO_AUDIO=" + (format.includes("^pt") ? "pt-BR" : format.includes("^fr") ? "fr-FR" : "en-US"));
+  console.log("CUTSO_FORMATS=616+140-20");
+  console.log("CUTSO_POSTPROCESS:ModifyChapters:started");
+  console.log("CUTSO_DL:616:downloading:100.0:0:695:0");
+  setTimeout(() => console.log("CUTSO_DL:616:downloading:22.139:150:695:80.23"), 100);
+  setTimeout(() => console.log("CUTSO_DL:616:downloading:50.123:350:695:50.1"), 200);
+  setTimeout(() => console.log("CUTSO_DL:616:finished:100.0:695:695:0"), 300);
+  setTimeout(() => console.log("CUTSO_DL:140-20:downloading:30.25:0:0:2.5"), 400);
+  setTimeout(() => console.log("CUTSO_DL:140-20:finished:100.0:0:0:0"), 500);
+  setTimeout(() => console.log("CUTSO_POSTPROCESS:Merger:started"), 600);
   setTimeout(() => {
-    console.log("CUTSO_POSTPROCESS:started");
     fs.writeFileSync(args[args.indexOf("-o") + 1], Buffer.alloc(4096, 42));
-  }, 200);
+  }, 700);
 } else if (url.includes("twitch.tv")) {
   fs.writeFileSync(args[args.indexOf("-o") + 1] + ".part", "partial");
   console.error('[debug] Invoking hlsnative downloader');
@@ -143,22 +160,31 @@ if (url.includes("douyin.com")) {
   assert.equal(twitch.job.error_detail, "yt-dlp timed out after 1s");
   assert.ok(twitch.job.logs?.some((entry) => /timeout=1s, pot=no/.test(entry.text)));
   assert.equal(fs.existsSync(path.join(VIDEOS_DIR, twitch.videoId, "source.mp4.part")), false);
+  delete process.env.CUTSO_DOWNLOAD_TIMEOUT;
   fs.writeFileSync(path.join(bin, "ffprobe"), `#!${process.execPath}
 console.log(JSON.stringify({ format: { duration: "8940" }, streams: [{ codec_type: "video", height: 720 }] }));
 `, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "python-fixture"), `#!${process.execPath}
+if (!process.argv.includes("-c")) {
+  const lang = process.argv[process.argv.indexOf("--language") + 1];
+  require("node:assert/strict").equal(lang, "fr");
+  console.log(JSON.stringify({ language: lang, segments: [{ start: 0, end: 2, text: "Bonjour" }] }));
+}
+`, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "ffmpeg"), `#!${process.execPath}
+if (process.argv.at(-1).endsWith(".wav")) require("node:fs").writeFileSync(process.argv.at(-1), Buffer.alloc(4096));
 `, { mode: 0o755 });
 
   const otherUser = register("other-download@example.test", "test-password");
   const url = "https://www.youtube.com/watch?v=cachetest01";
   const alias = "https://youtu.be/cachetest01?si=tracking";
-  const progressMessages = new Set<string>();
+  const progressSamples: { progress: number; message: string }[] = [];
   async function saveDraft(owner: number, link: string, options: Parameters<typeof addVideoUrl>[2] = {}) {
     const { video_id, job_id } = addVideoUrl(link, owner, { ...options, save_as_draft: true });
     for (let i = 0; i < 250; i++) {
       const video = db.videos.get(video_id);
-      const message = db.jobs.get(job_id)?.message;
-      if (message) progressMessages.add(message);
+      const job = db.jobs.get(job_id);
+      if (job?.message) progressSamples.push({ progress: job.progress, message: job.message });
       if (video?.status === "draft" && video.path) return { ...video, path: video.path };
       if (video?.status === "failed") assert.fail(video.error ?? "Download failed");
       await delay(25);
@@ -227,11 +253,17 @@ console.log(JSON.stringify({ format: { duration: "8940" }, streams: [{ codec_typ
   const partialVideo = db.videos.get(source.id)!;
   partialVideo.duration = 120;
   db.videos.update(partialVideo);
+  progressSamples.length = 0;
   const fresh = await saveDraft(otherUser, url);
   assert.ok(fresh.logs?.some((entry) => entry.text.startsWith("yt-dlp: downloaded")));
   assert.equal(fresh.duration, 8940);
-  assert.ok(progressMessages.has("downloading another media stream"));
-  assert.ok(!progressMessages.has("downloading video (88%)"));
+  const firstDownload = progressSamples.find(sample => /^downloading video \(\d+%\)$/.test(sample.message));
+  assert.equal(firstDownload?.progress, 18, "The HLS initialization fragment must not advance the job to 44%");
+  assert.ok(progressSamples.some(sample => sample.progress > 18 && sample.progress < 44 && sample.message.startsWith("downloading video (")));
+  const nextStream = progressSamples.findIndex(sample => sample.message === "downloading another media stream");
+  const finalizing = progressSamples.findIndex(sample => sample.message === "finalizing download");
+  assert.ok(nextStream >= 0 && finalizing > nextStream, "Finalizing must follow the audio transfer");
+  assert.equal(progressSamples[finalizing].progress, 47);
 
   // The first cached media file has no transcript. The second one does.
   partialVideo.duration = 8940;
@@ -246,6 +278,24 @@ console.log(JSON.stringify({ format: { duration: "8940" }, streams: [{ codec_typ
   assert.ok(reused.logs?.some((entry) => entry.text === "Reused cached transcript"));
   assert.equal(db.transcripts.get(reused.id)?.segments[0]?.text, "Cached sample");
   assert.deepEqual(db.transcripts.get(reused.id), db.transcripts.get(fresh.id));
+
+  assert.ok(fresh.logs?.some(entry => entry.text.includes("Caption download failed (en):") && entry.text.includes("429")));
+  assert.equal(fresh.audio_language, "en-US");
+  assert.equal(findDownloadedVideo(alias, thirdUser, "pt"), undefined);
+  const portuguese = await saveDraft(thirdUser, alias, { caption_language: "pt" });
+  assert.equal(portuguese.audio_language, "pt-BR");
+  assert.equal(findDownloadedVideo(alias, thirdUser, "pt")?.id, portuguese.id);
+  assert.equal(findDownloadedVideo(alias, thirdUser)?.id, reused.id);
+  assert.equal(db.transcripts.get(portuguese.id)?.language, "pt");
+  assert.equal(db.transcripts.get(portuguese.id)?.source, "youtube");
+  assert.ok(portuguese.logs?.some(entry => entry.text.includes("automatic caption track pt-orig")));
+
+  const french = await saveDraft(thirdUser, alias, { caption_language: "fr" });
+  const whisper = db.transcripts.get(french.id);
+  assert.equal(french.audio_language, "fr-FR");
+  assert.equal(whisper?.language, "fr");
+  assert.equal(whisper?.source, "whisper");
+  assert.ok(french.logs?.some(entry => entry.text.includes("No matching YouTube caption track (language=fr)")));
 
   const skipped = await saveDraft(thirdUser, alias, { skip_transcription: true });
   assert.ok(skipped.logs?.some((entry) => entry.text === "Reused cached source media"));

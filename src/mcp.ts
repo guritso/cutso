@@ -510,7 +510,7 @@ const MCP_TOOLS = [
         face_min_height: { type: "number", exclusiveMinimum: 0, maximum: 1, description: "Minimum face height as a fraction of the frame. Default 0.1." },
         min_segment: { type: "number", exclusiveMinimum: 0, description: "Minimum automatic layout segment duration in seconds. Default 2." },
         captions: { type: "boolean" },
-        caption_language: { type: "string", description: "Desired subtitle language tag. If translation is pending, read get_video_config_and_transcript, translate each segment, then call save_caption_translation before rendering." },
+        caption_language: { type: "string", description: "Preferred YouTube audio and caption language. Omit for original audio and captions. If translation is pending, read get_video_config_and_transcript, translate each segment, then call save_caption_translation before rendering." },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
         caption_position: { type: "string", enum: ["auto", "bottom", "center"] },
         caption_size: { type: "string", enum: ["sm", "md", "lg", "xl"] },
@@ -1142,6 +1142,7 @@ async function executeMcpTool(
         resolution: v.resolution,
         status: v.status,
         ...p,
+        ...services.videoLanguageInfo(v, admin),
         analysis_engine: services.resolveAnalysisEngine(v),
         ai_label: v.ai_label ?? null,
         has_real_media: v.has_real_media,
@@ -1198,15 +1199,16 @@ async function executeMcpTool(
       });
       opts.caption_translation_mcp = true;
       const selectionMode = opts.save_as_draft ? "manual" : "ai";
-      let existing = services.findDownloadedVideo(url, uid);
+      let existing = services.findDownloadedVideo(url, uid, opts.caption_language);
       const meta = existing ? undefined : await services.probeUrlMetadata(url, uid);
-      existing ??= services.findDownloadedVideo(url, uid);
+      existing ??= services.findDownloadedVideo(url, uid, opts.caption_language);
       if (existing) {
         const { job_id: progressJobId, ...progressRest } = services.getVideoProgressInfo(existing, admin);
         return {
           video_id: existing.id,
           job_id: services.findLatestVideoJob(existing.id)?.id ?? progressJobId ?? null,
           reused: true,
+          ...services.videoLanguageInfo(existing, admin),
           status: existing.status,
           ...progressRest,
         };
@@ -1231,6 +1233,7 @@ async function executeMcpTool(
           auto_render_on_ai: Boolean(opts.auto_render_on_ai),
           metadata: meta,
           ...waited,
+          ...services.videoLanguageInfo(requireOwnedVideo(added.video_id), admin),
         };
       }
       const snap = services.getJobSnapshot(added.job_id, uid, reqOrigin);
@@ -1240,6 +1243,7 @@ async function executeMcpTool(
         save_as_draft: opts.save_as_draft,
         auto_render_on_ai: Boolean(opts.auto_render_on_ai),
         metadata: meta,
+        ...services.videoLanguageInfo(requireOwnedVideo(added.video_id), admin),
         status: "queued",
         progress: snap.progress,
         message: snap.message,

@@ -31,6 +31,8 @@ const tables = {
      path TEXT,
      has_real_media INTEGER NOT NULL,
      shareable_source INTEGER,
+     audio_language TEXT,
+     audio_selection TEXT,
      options TEXT NOT NULL,
      status TEXT NOT NULL,
      analysis_engine TEXT,
@@ -44,7 +46,7 @@ const tables = {
      resume_stage TEXT,
      previous_status TEXT,
      transcribe_language TEXT,
-     created_at REAL NOT NULL`, { json: "options logs", boolean: "has_real_media shareable_source", optional: "analysis_engine logs shareable_source youtube_id" }),
+     created_at REAL NOT NULL`, { json: "options logs", boolean: "has_real_media shareable_source", optional: "analysis_engine logs shareable_source youtube_id audio_language audio_selection" }),
   clips: new Table<string, Clip>("clips", "id",
     `id TEXT PRIMARY KEY,
      video_id TEXT NOT NULL,
@@ -399,7 +401,7 @@ function initializeDatabase(file: string): void {
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
         backfillYouTubeIds();
         expireLegacyOAuthTokens();
-        connection.exec("PRAGMA user_version = 11");
+        connection.exec("PRAGMA user_version = 12");
       });
     } finally {
       connection.close();
@@ -441,7 +443,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11 && version !== 12) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -499,6 +501,11 @@ export function loadStore(): void {
       if (Number(version) < 11) {
         connection.exec(`ALTER TABLE renders ADD COLUMN downloaded_at REAL;
           PRAGMA user_version = 11;`);
+      }
+      if (Number(version) < 12) {
+        connection.exec(`ALTER TABLE videos ADD COLUMN audio_language TEXT;
+          ALTER TABLE videos ADD COLUMN audio_selection TEXT;
+          PRAGMA user_version = 12;`);
       }
       pruneExpiredOAuthClients(now());
       connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");

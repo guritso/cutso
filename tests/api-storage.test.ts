@@ -259,7 +259,7 @@ test("REST and MCP persist edits, enforce access and report write failures", asy
   const sourceUrl = "https://www.youtube.com/watch?v=cachetest01";
   const sourcePath = path.join(directory, "source.mp4");
   fs.writeFileSync(sourcePath, Buffer.alloc(4096));
-  connection.prepare("UPDATE videos SET source_url = ?, path = ?, has_real_media = 1, youtube_id = 'cachetest01' WHERE id = 'v'")
+  connection.prepare("UPDATE videos SET source_url = ?, path = ?, has_real_media = 1, youtube_id = 'cachetest01', audio_selection = 'original' WHERE id = 'v'")
     .run(sourceUrl, sourcePath);
   const probe = await server.request("/api/videos/probe", "POST", admin.token, { url: "https://youtu.be/cachetest01?si=tracking" });
   assert.deepEqual(await probe.json(), { video_id: "v", reused: true });
@@ -460,6 +460,8 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       UPDATE users SET display_name = 'Saved name' WHERE role = 'user';
       UPDATE sqlite_sequence SET seq = 20 WHERE name = 'users';
       ALTER TABLE site_settings DROP COLUMN smart_framing_engine;
+      ALTER TABLE videos DROP COLUMN audio_language;
+      ALTER TABLE videos DROP COLUMN audio_selection;
       ALTER TABLE videos DROP COLUMN shareable_source;
       DROP INDEX videos_youtube_id;
       ALTER TABLE videos DROP COLUMN youtube_id;

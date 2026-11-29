@@ -163,6 +163,9 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
     arguments: { video_id: "v1" },
   });
   assert.equal(cfgBefore.result.structuredContent.has_renders, false);
+  assert.equal(cfgBefore.result.structuredContent.caption_language, cfgBefore.result.structuredContent.transcript.language);
+  assert.equal(cfgBefore.result.structuredContent.caption_source, cfgBefore.result.structuredContent.transcript.source);
+  assert.equal(cfgBefore.result.structuredContent.audio_language, null);
   assert.equal(cfgBefore.result.structuredContent.options.caption_position, "auto");
 
   // render_all_clips queues both clips and exposes queue_stage / queue_position
