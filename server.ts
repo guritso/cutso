@@ -59,18 +59,41 @@ app.set("trust proxy", true);
 app.disable("x-powered-by");
 app.set("json escape", true);
 
-const frameAncestors = new Set(["'self'"]);
-for (const value of (process.env.CUTSO_FRAME_ANCESTORS ?? "").split(",")) {
-  try {
-    const origin = new URL(value.trim());
-    if (origin.protocol === "https:" && /^[a-z0-9.-]+$/.test(origin.hostname) && origin.pathname === "/" && !origin.search && !origin.hash &&
-        !origin.username && !origin.password) {
-      frameAncestors.add(origin.origin);
+const rawFrameAncestors = (process.env.CUTSO_FRAME_ANCESTORS ?? "").trim();
+let framePolicy: string;
+let xFrameOptions: string | null = null;
+
+if (!rawFrameAncestors) {
+  framePolicy = "*";
+} else if (rawFrameAncestors === "none" || rawFrameAncestors === "'none'") {
+  framePolicy = "'none'";
+  xFrameOptions = "DENY";
+} else {
+  const frameAncestors = new Set(["'self'"]);
+  if (rawFrameAncestors !== "self" && rawFrameAncestors !== "'self'") {
+    for (const value of rawFrameAncestors.split(",")) {
+      try {
+        const origin = new URL(value.trim());
+        if (
+          origin.protocol === "https:" &&
+          /^[a-z0-9.-]+$/.test(origin.hostname) &&
+          origin.pathname === "/" &&
+          !origin.search &&
+          !origin.hash &&
+          !origin.username &&
+          !origin.password
+        ) {
+          frameAncestors.add(origin.origin);
+        }
+      } catch {
+        // Only valid, explicit HTTPS origins can embed the workspace.
+      }
     }
-  } catch {
-    // Only valid, explicit HTTPS origins can embed the workspace.
   }
+  framePolicy = [...frameAncestors].join(" ");
+  xFrameOptions = "SAMEORIGIN";
 }
+
 const contentSecurityPolicy = [
   "default-src 'none'",
   "base-uri 'none'",
@@ -82,12 +105,12 @@ const contentSecurityPolicy = [
   "media-src 'self' blob:",
   "connect-src 'self'",
   "form-action 'self'",
-  `frame-ancestors ${[...frameAncestors].join(" ")}`,
+  `frame-ancestors ${framePolicy}`,
 ].join("; ");
 
 app.use((req, res, next) => {
   res.setHeader("Content-Security-Policy", contentSecurityPolicy);
-  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  if (xFrameOptions) res.setHeader("X-Frame-Options", xFrameOptions);
   res.setHeader("X-Content-Type-Options", "nosniff");
   if (req.secure) res.setHeader("Strict-Transport-Security", "max-age=31536000");
   next();

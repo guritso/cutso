@@ -6,7 +6,7 @@ import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
 import { getTikTokPostingOptions, setTikTokPostPrivacy } from "./scheduleNChill.js";
-import { resolvePostChannels } from "./providers.js";
+import { getProvider, resolvePostChannels } from "./providers.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
 function sha256(val: string): string {
@@ -596,6 +596,7 @@ const MCP_TOOLS = [
         min_len: { type: "number", description: "Minimum clip duration in seconds (5 to 600)." },
         max_len: { type: "number", description: "Maximum clip duration in seconds (5 to 600)." },
         max_clips: { type: "number", description: "Maximum number of clips (integer 1 to 20)." },
+        caption_language: { type: "string", description: "Desired subtitle language tag. If translation is pending, inspect get_video_config_and_transcript and call save_caption_translation before rendering." },
         auto_render_on_ai: { type: "boolean", description: "If true, automatically queues 9:16 renders for selected clips when AI selection succeeds." },
       },
       required: ["video_id"],
@@ -754,7 +755,7 @@ const MCP_TOOLS = [
         smart_framing: { type: "string", enum: ["off", "auto"], description: "Overrides the clip/video framing setting for this render. Explicit mode or crop_x takes precedence." },
         face_min_height: { type: "number", exclusiveMinimum: 0, maximum: 1, description: "Minimum face height as a fraction of the frame. Default 0.1." },
         min_segment: { type: "number", exclusiveMinimum: 0, description: "Minimum automatic layout segment duration in seconds. Default 2." },
-        crop_x: { type: "number", description: "Horizontal crop alignment from 0.0 (left) to 1.0 (right)." },
+        crop_x: { type: "number", minimum: 0, maximum: 1, description: "Horizontal crop alignment from 0.0 (left) to 1.0 (right)." },
         captions: { type: "boolean" },
         caption_style: { type: "string", enum: ["yellow", "white", "violet"] },
         caption_position: { type: "string", enum: ["auto", "bottom", "center"] },
@@ -820,6 +821,20 @@ const MCP_TOOLS = [
     _meta: UI_TOOL_META,
   },
   {
+    name: "cancel_job",
+    description:
+      "Cancels a queued or active video processing job (download/transcription) or render job. Pass job_id, video_id, or render_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "Job ID returned by add_video_url, transcribe_video, or render_clip." },
+        video_id: { type: "string", description: "Video ID to cancel from the queue." },
+        render_id: { type: "string", description: "Render ID to cancel from the queue." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "wait_for_video",
     description:
       "Efficient server-side long-poll (no sleep needed): waits until the video changes state or finishes (ready/draft/failed), or until timeout_seconds (1 to 60s, default 45s). Returns status, progress (0-100), and estimated_remaining_seconds.",
@@ -870,12 +885,17 @@ const MCP_TOOLS = [
   },
   {
     name: "list_renders",
-    description: "Lists rendered MP4 files in Exports (optionally filtered by video_id or clip_id).",
+    description: "Lists rendered MP4 files in Exports (optionally filtered by video_id, clip_id, or scope).",
     inputSchema: {
       type: "object",
       properties: {
         video_id: { type: "string" },
         clip_id: { type: "string" },
+        scope: {
+          type: "string",
+          enum: ["all", "used"],
+          description: "Filter to 'all' renders (default) or 'used' (completed renders that were downloaded, scheduled, or published).",
+        },
       },
       additionalProperties: false,
     },
@@ -903,6 +923,18 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: "sync_account",
+    description: "Refreshes connected channels for a multi-channel publishing account (such as Postiz or Schedule & Chill).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        account_id: { type: "string", description: "Connected account ID from list_accounts." },
+      },
+      required: ["account_id"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "get_tiktok_posting_options",
     description: "Get the allowed visibility options for a Schedule & Chill TikTok channel. Ask the user to choose before scheduling.",
     inputSchema: {
@@ -915,12 +947,12 @@ const MCP_TOOLS = [
   {
     name: "schedule_post",
     description:
-      "Publishes immediately or schedules a rendered clip to a connected account. Future scheduled posts stay in Cutso's Schedule queue (status 'scheduled', result null) and are sent to the provider/Postiz only at the scheduled time.",
+      "Publishes immediately or schedules a rendered clip to one or more connected accounts. Future scheduled posts stay in Cutso's Schedule queue (status 'scheduled', result null) and are sent to the provider only at the scheduled time.",
     inputSchema: {
       type: "object",
       properties: {
         render_id: { type: "string" },
-        account_id: { type: "string" },
+        account_id: { type: "string", description: "Target account ID (required unless 'targets' is provided)." },
         title: { type: "string" },
         description: { type: "string" },
         scheduled_at: {
@@ -937,8 +969,23 @@ const MCP_TOOLS = [
           items: { type: "string" },
           description: "Optional for providers with synced channels: target channel IDs (omit to use all channels).",
         },
+        targets: {
+          type: "array",
+          minItems: 1,
+          description: "Optional batch targets to schedule/publish across multiple accounts in one call (overrides account_id/channel_ids/tiktok_privacy).",
+          items: {
+            type: "object",
+            properties: {
+              account_id: { type: "string" },
+              channel_ids: { type: "array", items: { type: "string" } },
+              tiktok_privacy: { type: "object", additionalProperties: { type: "string" } },
+            },
+            required: ["account_id"],
+            additionalProperties: false,
+          },
+        },
       },
-      required: ["render_id", "account_id", "title"],
+      required: ["render_id", "title"],
       additionalProperties: false,
     },
   },
@@ -1251,13 +1298,26 @@ async function executeMcpTool(
       if (typeof args.min_len === "number") override.min_len = args.min_len;
       if (typeof args.max_len === "number") override.max_len = args.max_len;
       if (typeof args.max_clips === "number") override.max_clips = args.max_clips;
+      if (typeof args.caption_language === "string") override.caption_language = args.caption_language;
       if (typeof args.auto_render_on_ai === "boolean") override.auto_render_on_ai = args.auto_render_on_ai;
       const result = await services.generateClipsForVideo(v.id, override);
       const admin = auth.isAdmin(uid);
+      const refreshed = db.videos.get(v.id) || v;
+      const tr = db.transcripts.get(v.id);
+      const pendingTranslation =
+        refreshed.options.caption_language &&
+        tr &&
+        tr.segments.length > 0 &&
+        !matchesCaptionLanguage(tr.language, refreshed.options.caption_language)
+          ? {
+              target: refreshed.options.caption_language,
+              revision: transcriptRevision(tr),
+              next_tool: "save_caption_translation",
+            }
+          : null;
       const autoRenderRequested = args.auto_render_on_ai === true;
       const queuedRenders: Array<Record<string, unknown>> = [];
       if (autoRenderRequested && (result.engine === "ai" || result.engine === "gemini") && result.clips.length > 0) {
-        const refreshed = db.videos.get(v.id) || v;
         const renderOpts: Record<string, unknown> = {
           smart_framing: refreshed.options.smart_framing,
           ...(refreshed.options.smart_framing !== "auto" ? { mode: refreshed.options.mode ?? "fill" } : {}),
@@ -1299,6 +1359,7 @@ async function executeMcpTool(
         warning: admin ? result.warning : services.sanitizeWarningForUser(result.warning),
         gemini_api_configured: isAiConfigured(uid),
         ai_configured: isAiConfigured(uid),
+        caption_translation: pendingTranslation,
         clips_count: result.clips.length,
         clips: result.clips,
         ...(autoRenderRequested ? { auto_rendered_count: queuedRenders.length, renders: queuedRenders } : {}),
@@ -1539,6 +1600,60 @@ async function executeMcpTool(
       return services.getJobSnapshot(jid, uid, reqOrigin);
     }
 
+    case "cancel_job": {
+      const admin = auth.isAdmin(uid);
+      const rawJobId = typeof args.job_id === "string" ? args.job_id.trim() : "";
+      const rawVideoId = typeof args.video_id === "string" ? args.video_id.trim() : "";
+      const rawRenderId = typeof args.render_id === "string" ? args.render_id.trim() : "";
+
+      let kind: "video" | "render";
+      let entityId: string;
+      let expectedJobId: string | undefined;
+
+      if (rawJobId) {
+        const j = db.jobs.get(rawJobId);
+        if (!j || j.user_id !== uid) throw new Error("job not found");
+        let payload: { video_id?: string; render_id?: string } = {};
+        try {
+          payload = JSON.parse(j.payload || "{}") as { video_id?: string; render_id?: string };
+        } catch {
+          // ignore
+        }
+        if (j.kind === "render" && payload.render_id) {
+          kind = "render";
+          entityId = payload.render_id;
+        } else if (payload.video_id) {
+          kind = "video";
+          entityId = payload.video_id;
+        } else {
+          throw new Error("queue item is no longer cancellable");
+        }
+        expectedJobId = j.id;
+      } else if (rawRenderId) {
+        const r = findOwnedRender(rawRenderId, uid);
+        if (!r) throw new Error("render not found");
+        kind = "render";
+        entityId = r.id;
+      } else if (rawVideoId) {
+        const v = requireOwnedVideo(rawVideoId);
+        kind = "video";
+        entityId = v.id;
+      } else {
+        throw new Error("provide job_id, video_id, or render_id");
+      }
+
+      if (!services.cancelQueueItem(kind, entityId, admin, expectedJobId)) {
+        throw new Error("queue item is no longer cancellable");
+      }
+      return {
+        ok: true,
+        kind,
+        id: entityId,
+        ...(expectedJobId ? { job_id: expectedJobId } : {}),
+        status: "cancelled",
+      };
+    }
+
     case "wait_for_video": {
       const vid = String(args.video_id || "");
       const timeoutSec = typeof args.timeout_seconds === "number" ? args.timeout_seconds : 45;
@@ -1590,8 +1705,20 @@ async function executeMcpTool(
       const admin = auth.isAdmin(uid);
       const filterVid = typeof args.video_id === "string" ? args.video_id : null;
       const filterCid = typeof args.clip_id === "string" ? args.clip_id : null;
+      const usedOnly = args.scope === "used";
+      const postedRenderIds = usedOnly
+        ? new Set(
+            db.posts
+              .where("user_id", uid)
+              .filter((post) => post.status === "published" || post.status === "scheduled")
+              .map((post) => post.render_id)
+          )
+        : new Set<string>();
       const renders = [...db.renders.values()]
         .map((r) => {
+          if (usedOnly && (r.status !== "completed" || (!r.downloaded_at && !postedRenderIds.has(r.id)))) {
+            return null;
+          }
           const clip = db.clips.get(r.clip_id);
           const video = clip ? db.videos.get(clip.video_id) : undefined;
           if (!clip || !video || video.user_id !== uid) return null;
@@ -1641,6 +1768,22 @@ async function executeMcpTool(
       };
     }
 
+    case "sync_account": {
+      const acc = db.accounts.get(String(args.account_id || ""));
+      if (!acc || acc.user_id !== uid) throw new Error("account not found");
+      const provider = getProvider(acc.provider);
+      if (!provider?.syncChannels) {
+        throw new Error("channel sync is unavailable for this provider");
+      }
+      const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+      const channels = await provider.syncChannels(creds);
+      acc.credentials = JSON.stringify(creds);
+      acc.channels = channels;
+      acc.network = [...new Set(channels.map((c) => c.identifier))].join(", ");
+      db.accounts.update(acc);
+      return { ok: true, account_id: acc.id, channels };
+    }
+
     case "get_tiktok_posting_options": {
       const account = db.accounts.get(String(args.account_id || ""));
       if (!account || account.user_id !== uid) throw new Error("account not found");
@@ -1651,32 +1794,54 @@ async function executeMcpTool(
       const r = findOwnedRender(String(args.render_id || ""), uid);
       if (!r) throw new Error("render not found");
       if (r.status !== "completed") throw new Error("render the clip before scheduling");
-      const acc = db.accounts.get(String(args.account_id || ""));
-      if (!acc || acc.user_id !== uid) throw new Error("account not found");
       if (args.scheduled_at !== undefined && !Number.isFinite(Number(args.scheduled_at))) {
         throw new Error("scheduled_at must be a Unix timestamp in seconds");
       }
+      const hasTargets = args.targets !== undefined;
+      const requested = hasTargets
+        ? (args.targets as Array<{ account_id?: unknown; channel_ids?: unknown; tiktok_privacy?: unknown }>)
+        : [{ account_id: args.account_id, channel_ids: args.channel_ids, tiktok_privacy: args.tiktok_privacy }];
+      if (!Array.isArray(requested) || !requested.length) {
+        throw new Error("Select at least one connected channel.");
+      }
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
-      const target = resolvePostChannels(acc, args.channel_ids);
-      if (!target) throw new Error("Select at least one connected channel.");
-      await setTikTokPostPrivacy(acc, target.channels, args.tiktok_privacy, r.duration);
-      const pid = newId();
-      db.posts.set(pid, {
-        id: pid,
-        user_id: uid,
-        render_id: r.id,
-        account_id: acc.id,
-        provider: acc.provider,
-        ...target,
-        title: String(args.title || ""),
-        description: String(args.description || ""),
-        scheduled_at: when,
-        status: "scheduled",
-        result: null,
-        error: null,
-        created_at: now(),
+      const posts: Array<Parameters<typeof db.posts.set>[1]> = [];
+      const seen = new Set<string>();
+      for (const selection of requested) {
+        const acc = db.accounts.get(String(selection?.account_id || ""));
+        if (!acc || acc.user_id !== uid) throw new Error("account not found");
+        const target = resolvePostChannels(acc, selection.channel_ids);
+        if (
+          !target ||
+          seen.has(acc.id) ||
+          (hasTargets && Array.isArray(selection.channel_ids) && !selection.channel_ids.length)
+        ) {
+          throw new Error("Select at least one connected channel.");
+        }
+        await setTikTokPostPrivacy(acc, target.channels, selection.tiktok_privacy, r.duration);
+        seen.add(acc.id);
+        posts.push({
+          id: newId(),
+          user_id: uid,
+          render_id: r.id,
+          account_id: acc.id,
+          provider: acc.provider,
+          ...target,
+          title: String(args.title || ""),
+          description: String(args.description || ""),
+          scheduled_at: when,
+          status: "scheduled",
+          result: null,
+          error: null,
+          created_at: now(),
+        });
+      }
+      transaction(() => {
+        for (const post of posts) db.posts.set(post.id, post);
       });
-      return { id: pid, scheduled_at: when, status: "scheduled" };
+      return hasTargets
+        ? { ids: posts.map((post) => post.id), scheduled_at: when, status: "scheduled" }
+        : { id: posts[0].id, scheduled_at: when, status: "scheduled" };
     }
 
     case "list_posts": {
@@ -2351,11 +2516,26 @@ export function mountMcpRoutes(app: Express): void {
         const rec = resolveUserTaskRecord(authCtx.userId, taskId, auth.getRequestOrigin(req));
         rec.cancelled = true;
         rec.lastUpdatedAt = new Date().toISOString();
-        if (rec.videoId) {
+        if (rec.renderId) {
           try {
-            services.skipTranscription(rec.videoId, authCtx.userId);
+            services.cancelQueueItem("render", rec.renderId, auth.isAdmin(authCtx.userId), rec.jobId ?? undefined);
           } catch {
-            // ignore if not transcribing
+            // ignore if no longer queued
+          }
+        }
+        if (rec.videoId) {
+          const cancelledVideo = services.cancelQueueItem(
+            "video",
+            rec.videoId,
+            auth.isAdmin(authCtx.userId),
+            rec.jobId ?? undefined
+          );
+          if (!cancelledVideo) {
+            try {
+              services.skipTranscription(rec.videoId, authCtx.userId);
+            } catch {
+              // ignore if not transcribing
+            }
           }
         }
         mcpTasks.set(rec.taskId, rec);

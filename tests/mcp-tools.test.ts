@@ -7,10 +7,11 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
-async function startServer(directory: string) {
+async function startServer(directory: string, extraEnv: Record<string, string> = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", "server.ts"], {
-    env: { ...process.env, CUTSO_DATA: directory, CUTSO_ALLOW_REGISTRATION: "1", PORT: "0" },
+    env: { ...process.env, ...extraEnv, CUTSO_DATA: directory, CUTSO_ALLOW_REGISTRATION: "1", PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const exited = once(child, "exit");
@@ -38,7 +39,7 @@ async function startServer(directory: string) {
   throw new Error("Server startup failed: " + diagnostic);
 }
 
-test("MCP tools expose updated clip/video options, smart_framing reset, and render_all_clips", async (t) => {
+test("MCP tools expose updated clip/video options, cancel_job, list_renders scope, and batch schedule_post", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-mcp-tools-"));
   const server = await startServer(directory);
   const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
@@ -68,8 +69,8 @@ test("MCP tools expose updated clip/video options, smart_framing reset, and rend
   };
 
   const listed = await mcpCall("tools/list");
-  const tools = new Map<string, { inputSchema: { properties: Record<string, Record<string, unknown>> } }>(
-    listed.result.tools.map((tool: { name: string; inputSchema: { properties: Record<string, Record<string, unknown>> } }) => [tool.name, tool])
+  const tools = new Map<string, { inputSchema: { properties: Record<string, Record<string, unknown>>; required?: string[] } }>(
+    listed.result.tools.map((tool: { name: string; inputSchema: { properties: Record<string, Record<string, unknown>>; required?: string[] } }) => [tool.name, tool])
   );
 
   const addVideoProps = tools.get("add_video_url")!.inputSchema.properties;
@@ -83,16 +84,37 @@ test("MCP tools expose updated clip/video options, smart_framing reset, and rend
   assert.ok(genClipsProps.trim_start);
   assert.ok(genClipsProps.trim_end);
   assert.ok(genClipsProps.auto_render_on_ai);
+  assert.ok(genClipsProps.caption_language);
 
   const updateClipProps = tools.get("update_clip")!.inputSchema.properties;
   assert.deepEqual(updateClipProps.smart_framing.enum, ["default", "off", "auto"]);
   assert.deepEqual(updateClipProps.caption_position.enum, ["auto", "bottom", "center"]);
+
+  const renderClipProps = tools.get("render_clip")!.inputSchema.properties;
+  assert.equal(renderClipProps.crop_x.minimum, 0);
+  assert.equal(renderClipProps.crop_x.maximum, 1);
 
   assert.ok(tools.has("render_all_clips"));
   const renderAllProps = tools.get("render_all_clips")!.inputSchema.properties;
   assert.ok(renderAllProps.only_unrendered);
   assert.ok(renderAllProps.smart_framing);
   assert.ok(renderAllProps.caption_position);
+
+  assert.ok(tools.has("cancel_job"));
+  const cancelJobProps = tools.get("cancel_job")!.inputSchema.properties;
+  assert.ok(cancelJobProps.job_id);
+  assert.ok(cancelJobProps.video_id);
+  assert.ok(cancelJobProps.render_id);
+
+  const listRendersProps = tools.get("list_renders")!.inputSchema.properties;
+  assert.deepEqual(listRendersProps.scope.enum, ["all", "used"]);
+
+  assert.ok(tools.has("sync_account"));
+  assert.ok(tools.get("sync_account")!.inputSchema.properties.account_id);
+
+  const scheduleSchema = tools.get("schedule_post")!.inputSchema;
+  assert.ok(scheduleSchema.properties.targets);
+  assert.deepEqual(scheduleSchema.required, ["render_id", "title"]);
 
   // Seed a video with real media file, transcript, and 2 clips
   const mediaPath = path.join(directory, "sample.mp4");
@@ -169,4 +191,181 @@ test("MCP tools expose updated clip/video options, smart_framing reset, and rend
     arguments: { video_id: "v1" },
   });
   assert.equal(cfgAfter.result.structuredContent.has_renders, true);
+
+  // Seed a queued render + job explicitly to test cancel_job without worker race
+  connection
+    .prepare(
+      `INSERT INTO jobs (id,kind,payload,user_id,status,progress,message,created_at,updated_at)
+       VALUES ('j-cancel','render','{"render_id":"r-cancel","clip_id":"c1"}',?,'queued',10,'queued',1,1)`
+    )
+    .run(reg.id);
+  connection
+    .prepare(
+      `INSERT INTO renders (id,clip_id,job_id,options,status,created_at)
+       VALUES ('r-cancel','c1','j-cancel','{}','queued',1)`
+    )
+    .run();
+
+  const cancelRes = await mcpCall("tools/call", {
+    name: "cancel_job",
+    arguments: { render_id: "r-cancel" },
+  });
+  assert.equal(cancelRes.result.isError, false);
+  assert.equal(cancelRes.result.structuredContent.ok, true);
+  assert.equal(cancelRes.result.structuredContent.kind, "render");
+  assert.equal(cancelRes.result.structuredContent.id, "r-cancel");
+  assert.equal(cancelRes.result.structuredContent.status, "cancelled");
+
+  const cancelAgainRes = await mcpCall("tools/call", {
+    name: "cancel_job",
+    arguments: { render_id: "r-cancel" },
+  });
+  assert.equal(cancelAgainRes.result.isError, true);
+
+  // tasks/cancel cancels a queued render task
+  connection
+    .prepare(
+      `INSERT INTO jobs (id,kind,payload,user_id,status,progress,message,created_at,updated_at)
+       VALUES ('j-task-cancel','render','{"render_id":"r-task-cancel","clip_id":"c2"}',?,'queued',10,'queued',1,1)`
+    )
+    .run(reg.id);
+  connection
+    .prepare(
+      `INSERT INTO renders (id,clip_id,job_id,options,status,created_at)
+       VALUES ('r-task-cancel','c2','j-task-cancel','{}','queued',1)`
+    )
+    .run();
+  const taskCancelRes = await mcpCall("tasks/cancel", { taskId: "j-task-cancel" });
+  assert.equal(taskCancelRes.result.status, "cancelled");
+  assert.equal(connection.prepare("SELECT status FROM renders WHERE id = 'r-task-cancel'").get(), undefined);
+  const cancelledJob = connection.prepare("SELECT status FROM jobs WHERE id = 'j-task-cancel'").get() as { status: string };
+  assert.equal(cancelledJob.status, "cancelled");
+
+  // list_renders scope="used" vs "all"
+  const exportPath = path.join(directory, "export.mp4");
+  fs.writeFileSync(exportPath, "mp4");
+  connection
+    .prepare(
+      `INSERT INTO renders (id,clip_id,path,options,status,duration,size,downloaded_at,created_at)
+       VALUES ('r-unused','c1',?,'{}','completed',15,3,NULL,100),
+              ('r-used','c2',?,'{}','completed',25,3,200,101)`
+    )
+    .run(exportPath, exportPath);
+
+  const allRenders = await mcpCall("tools/call", {
+    name: "list_renders",
+    arguments: { scope: "all" },
+  });
+  const allIds = allRenders.result.structuredContent.renders.map((r: { id: string }) => r.id);
+  assert.ok(allIds.includes("r-unused"));
+  assert.ok(allIds.includes("r-used"));
+
+  const usedRenders = await mcpCall("tools/call", {
+    name: "list_renders",
+    arguments: { scope: "used" },
+  });
+  assert.deepEqual(
+    usedRenders.result.structuredContent.renders.map((r: { id: string }) => r.id),
+    ["r-used"]
+  );
+
+  // schedule_post batch targets (atomic validation + multi-account creation)
+  connection
+    .prepare(
+      `INSERT INTO accounts (id,user_id,provider,network,label,credentials,created_at)
+       VALUES ('acc-1',?,'webhook','webhook','Hook 1','{"url":"https://example.test/h1"}',1),
+              ('acc-2',?,'webhook','webhook','Hook 2','{"url":"https://example.test/h2"}',1)`
+    )
+    .run(reg.id, reg.id);
+
+  const futureAt = Math.floor(Date.now() / 1000) + 3600;
+  const badBatch = await mcpCall("tools/call", {
+    name: "schedule_post",
+    arguments: {
+      render_id: "r-used",
+      title: "Batch post",
+      scheduled_at: futureAt,
+      targets: [{ account_id: "acc-1" }, { account_id: "missing-acc" }],
+    },
+  });
+  assert.equal(badBatch.result.isError, true);
+  assert.equal((connection.prepare("SELECT count(*) AS count FROM posts").get() as { count: number }).count, 0);
+
+  const okBatch = await mcpCall("tools/call", {
+    name: "schedule_post",
+    arguments: {
+      render_id: "r-used",
+      title: "Batch post",
+      description: "Desc",
+      scheduled_at: futureAt,
+      targets: [{ account_id: "acc-1" }, { account_id: "acc-2" }],
+    },
+  });
+  assert.equal(okBatch.result.isError, false);
+  assert.equal(okBatch.result.structuredContent.ids.length, 2);
+  assert.equal(okBatch.result.structuredContent.status, "scheduled");
+  assert.equal((connection.prepare("SELECT count(*) AS count FROM posts").get() as { count: number }).count, 2);
+
+  // sync_account rejects providers without channel sync
+  const badSync = await mcpCall("tools/call", {
+    name: "sync_account",
+    arguments: { account_id: "acc-1" },
+  });
+  assert.equal(badSync.result.isError, true);
 });
+
+test("MCP sync_account refreshes channels on multi-channel provider", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-mcp-sync-"));
+  const mockPath = path.join(directory, "mock.mjs");
+  fs.writeFileSync(
+    mockPath,
+    `
+    let reads = 0;
+    const base = "https://schedulenchill.com/api";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = String(typeof input === "string" ? input : input.url);
+      if (!url.startsWith(base)) return originalFetch(input, init);
+      const accounts = [{ id: 1, platform: "youtube", account_name: "Studio", is_active: true }];
+      if (++reads > 1) accounts.push({ id: 2, platform: "tiktok", account_name: "Work", is_active: true });
+      return Promise.resolve(Response.json({
+        accounts,
+        summary: { total: accounts.length, ok: accounts.length, needs_reconnect: 0 },
+      }));
+    };
+  `
+  );
+  const server = await startServer(directory, { NODE_OPTIONS: `--import=${pathToFileURL(mockPath).href}` });
+  t.after(async () => {
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const reg = await (await server.request("/api/auth/register", "POST", "", {
+    email: "mcpsync@example.test",
+    password: "test-password",
+  })).json();
+  const { id: accountId } = await (await server.request("/api/accounts", "POST", reg.token, {
+    provider: "schedule-n-chill",
+    credentials: { api_key: "test-key" },
+  })).json();
+  const { token: mcpToken } = await (await server.request("/api/settings/mcp/tokens", "POST", reg.token, {
+    label: "Sync Test",
+  })).json();
+
+  const syncResp = await server.request("/mcp", "POST", mcpToken, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "sync_account", arguments: { account_id: accountId } },
+  });
+  assert.equal(syncResp.status, 200);
+  const syncJson = await syncResp.json();
+  assert.equal(syncJson.result.isError, false);
+  assert.equal(syncJson.result.structuredContent.ok, true);
+  assert.deepEqual(
+    syncJson.result.structuredContent.channels.map((ch: { id: string }) => ch.id),
+    ["1", "2"]
+  );
+});
+
