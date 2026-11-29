@@ -53,6 +53,11 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
     let accountReads = 0;
     globalThis.fetch = (url, options) => {
       const base = "https://schedulenchill.com/api";
+      if (url === "https://schedulenchill.com/mcp") {
+        return Promise.resolve(Response.json({ result: { content: [{ text: JSON.stringify({
+          account_id: 2, can_post: true, privacy_level_options: ["SELF_ONLY"],
+        }) }] } }));
+      }
       if (!String(url).startsWith(base)) return fetchOriginal(url, options);
       if (new Headers(options.headers).get("Authorization") !== "Bearer test-key") {
         return Promise.resolve(Response.json({}, { status: 401 }));
@@ -60,7 +65,8 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
       if (url === base + "/media") return Promise.resolve(Response.json({ id: 12 }, { status: 201 }));
       if (url === base + "/posts") {
         const post = JSON.parse(options.body);
-        if (post.publish_now === true && String(post.account_ids) === "2" && String(post.media_ids) === "12") {
+        if (post.publish_now === true && String(post.account_ids) === "2" && String(post.media_ids) === "12" &&
+            post.platform_options?.[0]?.account_id === 2 && post.platform_options[0].options.privacy_level === "SELF_ONLY") {
           return Promise.resolve(Response.json({ id: 99, status: "scheduled" }, { status: 201 }));
         }
         return Promise.resolve(Response.json({ message: "Unexpected post payload" }, { status: 422 }));
@@ -72,7 +78,7 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
       }
       if (url !== base + "/accounts?per_page=200&page=1") throw new Error("Unexpected URL: " + url);
       const accounts = [{ id: 1, platform: "youtube", account_name: "Studio", is_active: true }];
-      if (++accountReads > 1) accounts.push({ id: 2, platform: "linkedin", account_name: "Work", is_active: true });
+      if (++accountReads > 1) accounts.push({ id: 2, platform: "tiktok", account_name: "Work", is_active: true });
       return Promise.resolve(Response.json({
         accounts,
         summary: { total: accounts.length, ok: accounts.length, needs_reconnect: 0 },
@@ -99,7 +105,7 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
   assert.deepEqual((await sync.json()).channels.map((channel: { id: string }) => channel.id), ["1", "2"]);
   const [account] = await (await server.request("/api/accounts", "GET", token)).json();
   assert.equal(account.label, "Schedule & Chill");
-  assert.equal(account.network, "youtube, linkedin");
+  assert.equal(account.network, "youtube, tiktok");
   assert.equal(account.credentials, undefined);
 
   const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
@@ -114,15 +120,21 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
   const post = { render_id: "r", account_id: id, title: "Example", scheduled_at: Date.now() / 1000 + 3600 };
   const empty = await server.request("/api/posts", "POST", token, { ...post, channel_ids: [] });
   assert.equal(empty.status, 400);
-  const scheduled = await server.request("/api/posts", "POST", token, { ...post, channel_ids: ["2"] });
+  const options = await server.request(`/api/accounts/${id}/channels/2/tiktok-options`, "GET", token);
+  assert.equal(options.status, 200);
+  assert.deepEqual((await options.json()).privacy_levels, ["SELF_ONLY"]);
+  const missingPrivacy = await server.request("/api/posts", "POST", token, { ...post, channel_ids: ["2"] });
+  assert.equal(missingPrivacy.status, 400);
+  const tiktokPrivacy = { tiktok_privacy: { "2": "SELF_ONLY" } };
+  const scheduled = await server.request("/api/posts", "POST", token, { ...post, channel_ids: ["2"], ...tiktokPrivacy });
   assert.equal(scheduled.status, 200);
   const [saved] = await (await server.request("/api/posts", "GET", token)).json();
   assert.equal(saved.status, "scheduled");
-  assert.deepEqual(saved.channels, [{ id: "2", identifier: "linkedin", name: "Work" }]);
+  assert.deepEqual(saved.channels, [{ id: "2", identifier: "tiktok", name: "Work", privacy_level: "SELF_ONLY" }]);
 
   connection.prepare(`INSERT INTO accounts (id, user_id, provider, label, credentials, created_at)
     VALUES ('other-account', ?, 'webhook', 'Other', '{}', 1)`).run(userId);
-  const targets = [{ account_id: id, channel_ids: ["2"] }, { account_id: "other-account" }];
+  const targets = [{ account_id: id, channel_ids: ["2"], ...tiktokPrivacy }, { account_id: "other-account" }];
   const batch = { ...post, account_id: undefined, targets };
   const invalidBatch = await server.request("/api/posts", "POST", token, {
     ...batch, targets: [targets[0], { account_id: "missing-account" }],
@@ -133,7 +145,7 @@ test("REST connects and syncs Schedule & Chill and schedules only the selected c
   assert.equal(scheduledBatch.status, 200);
   assert.equal((await scheduledBatch.json()).ids.length, 2);
 
-  const publish = await server.request("/api/posts", "POST", token, { ...post, scheduled_at: null, channel_ids: ["2"] });
+  const publish = await server.request("/api/posts", "POST", token, { ...post, scheduled_at: null, channel_ids: ["2"], ...tiktokPrivacy });
   assert.equal(publish.status, 200);
   const { id: publishId } = await publish.json();
   const deadline = Date.now() + 5000;

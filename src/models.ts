@@ -196,7 +196,7 @@ export interface Post {
   account_id: string;
   provider: string;
   network: string;
-  channels?: Array<Pick<PublishingChannel, "id" | "identifier" | "name">>;
+  channels?: Array<Pick<PublishingChannel, "id" | "identifier" | "name"> & { privacy_level?: string }>;
   title: string;
   description: string;
   scheduled_at: number;

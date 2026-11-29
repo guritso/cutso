@@ -36,7 +36,7 @@ export interface Provider {
     creds: Record<string, string>,
     network: string,
     publicUrl: string | null,
-    targetChannels?: Array<{ id: string; identifier: string; name?: string }>
+    targetChannels?: Array<{ id: string; identifier: string; name?: string; privacy_level?: string }>
   ): Promise<PublishResult>;
   checkPublishStatus?(
     postId: string,

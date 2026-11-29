@@ -1,7 +1,7 @@
 import { openAsBlob } from "node:fs";
 import path from "node:path";
 import type { Provider, PublishResult } from "./providers.js";
-import type { PublishingChannel } from "./models.js";
+import type { Account, Post, PublishingChannel } from "./models.js";
 
 const API_URL = "https://schedulenchill.com/api";
 const MULTIPART_LIMIT = 10_000_000;
@@ -166,6 +166,71 @@ interface RemotePost {
   }>;
 }
 
+export const tiktokPrivacyRequired = "Choose who can view each Schedule & Chill TikTok post.";
+const privacyLevels = new Set(["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"]);
+
+export async function getTikTokPostingOptions(account: Account, channelId: string) {
+  const id = Number(channelId);
+  if (account.provider !== ScheduleNChillProvider.id || !validId(id) ||
+    !account.channels?.some((channel) => channel.id === channelId && channel.identifier === "tiktok")) {
+    throw new Error("account not found");
+  }
+
+  const { api_key } = JSON.parse(account.credentials) as Record<string, string>;
+  const response = await fetch("https://schedulenchill.com/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${api_key}`,
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "get_tiktok_creator_info", arguments: { account_id: id } },
+    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 401 || response.status === 403) throw new Error(keyError);
+  if (!response.ok) throw new Error("Could not load TikTok posting options.");
+  try {
+    const body = await response.text();
+    const reply = JSON.parse(body.match(/^data: (.+)$/m)?.[1] ?? body);
+    const result = reply.result;
+    const info = result?.structuredContent ?? JSON.parse(result?.content?.[0]?.text ?? "null");
+    if (result?.isError || info?.account_id !== id || !Array.isArray(info?.privacy_level_options) ||
+      typeof info.can_post !== "boolean") throw new Error();
+    const publishable = info.publishable_privacy_levels;
+    return {
+      privacy_levels: info.privacy_level_options.filter((level: string) =>
+        privacyLevels.has(level) && (!Array.isArray(publishable) || publishable.includes(level))) as string[],
+      can_post: info.can_post as boolean,
+      max_duration: typeof info.max_video_post_duration_sec === "number" ? info.max_video_post_duration_sec : null,
+    };
+  } catch {
+    throw new Error("Could not load TikTok posting options.");
+  }
+}
+
+export async function setTikTokPostPrivacy(
+  account: Account, channels: Post["channels"], choices: unknown, duration: number | null | undefined
+): Promise<void> {
+  if (account.provider !== ScheduleNChillProvider.id || !channels) return;
+  const tiktok = channels.filter((channel) => channel.identifier === "tiktok");
+  const levels = choices && typeof choices === "object" ? choices as Record<string, unknown> : {};
+  for (const channel of tiktok) {
+    const level = levels[channel.id];
+    if (typeof level !== "string" || !privacyLevels.has(level)) throw new Error(tiktokPrivacyRequired);
+    const options = await getTikTokPostingOptions(account, channel.id);
+    if (!options.can_post) throw new Error("This TikTok account cannot publish right now.");
+    if (!options.privacy_levels.includes(level)) throw new Error(tiktokPrivacyRequired);
+    if (duration && options.max_duration && duration > options.max_duration) {
+      throw new Error("The clip exceeds this TikTok account's maximum video duration.");
+    }
+    channel.privacy_level = level;
+  }
+}
+
 export const ScheduleNChillProvider: Provider = {
   id: "schedule-n-chill",
   name: "Schedule & Chill",
@@ -183,9 +248,15 @@ export const ScheduleNChillProvider: Provider = {
   async publish(videoPath, title, description, creds, _network, _publicUrl, targetChannels) {
     const accountIds = targetChannels?.map((channel) => Number(channel.id)) ?? [];
     if (!accountIds.length || !accountIds.every(validId)) throw new Error("Select at least one connected channel.");
+    const platformOptions = (targetChannels || []).filter((channel) => channel.identifier === "tiktok").map((channel) => {
+      if (!channel.privacy_level || !privacyLevels.has(channel.privacy_level)) throw new Error(tiktokPrivacyRequired);
+      return { account_id: Number(channel.id), options: { privacy_level: channel.privacy_level } };
+    });
     const content = [title.trim(), description.trim()].filter(Boolean).join("\n\n") || "Cutso";
     const mediaId = await uploadVideo(creds.api_key, videoPath);
-    const createPost = postJson({ content, account_ids: accountIds, media_ids: [mediaId], publish_now: true });
+    const createPost = postJson({ content, account_ids: accountIds, media_ids: [mediaId], publish_now: true,
+      ...(platformOptions.length ? { platform_options: platformOptions } : {}),
+    });
     let post: RemotePost;
     try {
       post = await request<RemotePost>(creds.api_key, "/posts", createPost);

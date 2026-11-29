@@ -42,6 +42,7 @@ import {
 } from "./src/oauth.js";
 import { getOAuthRegistrationPolicy, saveOAuthRegistrationPolicy } from "./src/oauthPolicy.js";
 import { describeProviders, getProvider, resolvePostChannels } from "./src/providers.js";
+import { getTikTokPostingOptions, setTikTokPostPrivacy } from "./src/scheduleNChill.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
 import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, transaction, type Account, type Clip, type Post, type Render, type User, type Video } from "./src/store.js";
@@ -937,14 +938,28 @@ app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) =>
   res.json({ ok: true });
 });
 
-app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
-  const { render_id, account_id, title, description, scheduled_at, channel_ids, targets } = req.body || {};
+app.get("/api/accounts/:accountId/channels/:channelId/tiktok-options", currentUser, async (req: AuthedRequest, res) => {
+  const account = db.accounts.get(String(req.params.accountId));
+  if (!account || account.user_id !== req.uid) {
+    res.status(404).json({ detail: "account not found" });
+    return;
+  }
+  noStore(res);
+  try {
+    res.json(await getTikTokPostingOptions(account, String(req.params.channelId)));
+  } catch (error) {
+    res.status(400).json({ detail: error instanceof Error ? error.message : "Could not load TikTok posting options." });
+  }
+});
+
+app.post("/api/posts", currentUser, async (req: AuthedRequest, res) => {
+  const { render_id, account_id, title, description, scheduled_at, channel_ids, targets, tiktok_privacy } = req.body || {};
   const r = ownRender(String(render_id || ""), req.uid!);
   if (r.status !== "completed") {
     res.status(400).json({ detail: "render the clip before scheduling" });
     return;
   }
-  const requested = targets === undefined ? [{ account_id, channel_ids }] : targets;
+  const requested = targets === undefined ? [{ account_id, channel_ids, tiktok_privacy }] : targets;
   if (!Array.isArray(requested) || !requested.length) {
     res.status(400).json({ detail: "Select at least one connected channel." });
     return;
@@ -961,6 +976,12 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     const target = resolvePostChannels(acc, selection.channel_ids);
     if (!target || seen.has(acc.id) || (targets !== undefined && Array.isArray(selection.channel_ids) && !selection.channel_ids.length)) {
       res.status(400).json({ detail: "Select at least one connected channel." });
+      return;
+    }
+    try {
+      await setTikTokPostPrivacy(acc, target.channels, selection.tiktok_privacy, r.duration);
+    } catch (error) {
+      res.status(400).json({ detail: error instanceof Error ? error.message : "Could not load TikTok posting options." });
       return;
     }
     seen.add(acc.id);

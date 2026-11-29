@@ -5,6 +5,7 @@ import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
+import { getTikTokPostingOptions, setTikTokPostPrivacy } from "./scheduleNChill.js";
 import { resolvePostChannels } from "./providers.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
@@ -902,6 +903,16 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: "get_tiktok_posting_options",
+    description: "Get the allowed visibility options for a Schedule & Chill TikTok channel. Ask the user to choose before scheduling.",
+    inputSchema: {
+      type: "object",
+      properties: { account_id: { type: "string" }, channel_id: { type: "string" } },
+      required: ["account_id", "channel_id"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "schedule_post",
     description:
       "Publishes immediately or schedules a rendered clip to a connected account. Future scheduled posts stay in Cutso's Schedule queue (status 'scheduled', result null) and are sent to the provider/Postiz only at the scheduled time.",
@@ -915,6 +926,11 @@ const MCP_TOOLS = [
         scheduled_at: {
           type: "number",
           description: "Unix timestamp in seconds (optional; omit to publish now. If in the future, Cutso queues it until the scheduled time).",
+        },
+        tiktok_privacy: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Required for each selected Schedule & Chill TikTok channel. Map the channel ID to the user's chosen visibility from get_tiktok_posting_options.",
         },
         channel_ids: {
           type: "array",
@@ -1625,6 +1641,12 @@ async function executeMcpTool(
       };
     }
 
+    case "get_tiktok_posting_options": {
+      const account = db.accounts.get(String(args.account_id || ""));
+      if (!account || account.user_id !== uid) throw new Error("account not found");
+      return getTikTokPostingOptions(account, String(args.channel_id || ""));
+    }
+
     case "schedule_post": {
       const r = findOwnedRender(String(args.render_id || ""), uid);
       if (!r) throw new Error("render not found");
@@ -1637,6 +1659,7 @@ async function executeMcpTool(
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
       const target = resolvePostChannels(acc, args.channel_ids);
       if (!target) throw new Error("Select at least one connected channel.");
+      await setTikTokPostPrivacy(acc, target.channels, args.tiktok_privacy, r.duration);
       const pid = newId();
       db.posts.set(pid, {
         id: pid,

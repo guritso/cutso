@@ -28,17 +28,68 @@ function renderChannelPicker(hostEl, accounts, showAll) {
       ${channels
         .map(
           (ch) => `
+        <div data-channel>
         <label class="schedule-channel-option">
           <input type="checkbox" value="${esc(ch.id)}" data-account-id="${esc(ch.account.id)}" checked>
           <span><strong>${esc(SHORT_NAMES[ch.identifier] || ch.identifier)}</strong> <span aria-hidden="true">·</span> <span class="mut">${esc(ch.name)}${showAll ? ` · ${esc(SHORT_NAMES[ch.account.provider] || ch.account.provider)}` : ""}</span></span>
-        </label>`
+        </label>
+        ${ch.account.provider === "schedule-n-chill" && ch.identifier === "tiktok" ? `
+          <label class="field-label">
+            ${I18N.ui("tiktok_privacy")}
+            <select class="field" data-tiktok-privacy disabled>
+              <option value="">${I18N.ui("loading")}</option>
+            </select>
+            <span data-tiktok-error class="err" role="status"></span>
+          </label>` : ""}
+        </div>`
         )
         .join("")}
     </div>
   `;
-  const allBoxes = () => [...hostEl.querySelectorAll('input[type="checkbox"]')];
-  $("[data-ch-all]", hostEl).onclick = () => allBoxes().forEach((b) => (b.checked = true));
-  $("[data-ch-none]", hostEl).onclick = () => allBoxes().forEach((b) => (b.checked = false));
+  const rows = [...hostEl.querySelectorAll("[data-channel]")];
+  for (const row of rows) {
+    const checkbox = $('input[type="checkbox"]', row);
+    const select = $("[data-tiktok-privacy]", row);
+    if (!select) continue;
+    const label = select.closest("label");
+    checkbox.onchange = () => { label.hidden = !checkbox.checked; };
+    void loadTikTokPrivacy(checkbox, select, $("[data-tiktok-error]", row));
+  }
+  const checkAll = (checked) => {
+    for (const row of rows) {
+      const checkbox = $('input[type="checkbox"]', row);
+      checkbox.checked = checked;
+      checkbox.onchange?.();
+    }
+  };
+  $("[data-ch-all]", hostEl).onclick = () => checkAll(true);
+  $("[data-ch-none]", hostEl).onclick = () => checkAll(false);
+}
+
+const TIKTOK_PRIVACY_LABELS = {
+  PUBLIC_TO_EVERYONE: "tiktok_privacy_everyone",
+  MUTUAL_FOLLOW_FRIENDS: "tiktok_privacy_friends",
+  FOLLOWER_OF_CREATOR: "tiktok_privacy_followers",
+  SELF_ONLY: "tiktok_privacy_only_me",
+};
+
+async function loadTikTokPrivacy(checkbox, select, errorEl) {
+  try {
+    const accountId = encodeURIComponent(checkbox.dataset.accountId);
+    const channelId = encodeURIComponent(checkbox.value);
+    const options = await api(`/accounts/${accountId}/channels/${channelId}/tiktok-options`);
+    if (!options.can_post) throw new Error("This TikTok account cannot publish right now.");
+    select.replaceChildren(new Option(I18N.ui("tiktok_privacy_choose"), ""));
+    for (const value of options.privacy_levels) {
+      select.add(new Option(I18N.ui(TIKTOK_PRIVACY_LABELS[value]), value));
+    }
+    if (!options.privacy_levels.length) throw new Error("Could not load TikTok posting options.");
+    if (options.privacy_levels.includes("PUBLIC_TO_EVERYONE")) select.value = "PUBLIC_TO_EVERYONE";
+    select.disabled = false;
+  } catch (error) {
+    select.replaceChildren(new Option(I18N.ui("tiktok_privacy_choose"), ""));
+    errorEl.textContent = I18N.error(error);
+  }
 }
 
 export async function openScheduleModal({
@@ -155,14 +206,21 @@ export async function openScheduleModal({
       const selected = new Map();
       for (const checkbox of channelsHost.querySelectorAll('input[type="checkbox"]:checked')) {
         const accountId = checkbox.dataset.accountId;
-        if (!selected.has(accountId)) selected.set(accountId, []);
-        if (checkbox.value) selected.get(accountId).push(checkbox.value);
+        if (!selected.has(accountId)) selected.set(accountId, { account_id: accountId, channel_ids: [], tiktok_privacy: {} });
+        const target = selected.get(accountId);
+        if (checkbox.value) target.channel_ids.push(checkbox.value);
+        const privacy = $("[data-tiktok-privacy]", checkbox.closest("[data-channel]"));
+        if (privacy) {
+          if (!privacy.value) throw new Error("Choose who can view each Schedule & Chill TikTok post.");
+          target.tiktok_privacy[checkbox.value] = privacy.value;
+        }
       }
-      if (channelsHost.hidden) selected.set(accSelect.value, []);
+      if (channelsHost.hidden) selected.set(accSelect.value, { account_id: accSelect.value });
       if (!selected.size) throw new Error("Select at least one connected channel.");
-      const targets = [...selected].map(([account_id, ids]) => ({
+      const targets = [...selected.values()].map(({ account_id, channel_ids, tiktok_privacy }) => ({
         account_id,
-        ...(ids.length ? { channel_ids: ids } : {}),
+        ...(channel_ids?.length ? { channel_ids } : {}),
+        ...(tiktok_privacy && Object.keys(tiktok_privacy).length ? { tiktok_privacy } : {}),
       }));
       await api("/posts", {
         method: "POST",
