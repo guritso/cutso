@@ -1,6 +1,7 @@
 # Send only the application inputs used by the Dockerfile.
 **
 !package.json
+!package-lock.json
 !tsconfig.json
 !server.ts
 !LICENSE
