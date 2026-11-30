@@ -3685,11 +3685,21 @@ input[type="range"] {
   margin-top: 14px;
 }
 
+.q > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .q label {
   font-size: 13px;
   color: var(--mut);
   display: block;
   margin-bottom: 6px;
+}
+
+.q .step {
+  margin-top: auto;
 }
 
 .step {
