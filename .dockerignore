@@ -10,6 +10,7 @@
 !src/**/*.ts
 !scripts/
 !scripts/*.py
+!scripts/docker-entrypoint.sh
 !public/
 !public/*.html
 !public/*.js

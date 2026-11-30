@@ -70,7 +70,9 @@ RUN groupadd --system --gid 10001 cutso \
  && mkdir -p /data /home/cutso/.insightface/models \
  && cp -r /root/.insightface/models/buffalo_s /home/cutso/.insightface/models/buffalo_s \
  && chmod -R a+rX /opt/venv /opt/framing /opt/whisper-models \
- && chown -R cutso:cutso /app /data /home/cutso
+ && chown -R cutso:cutso /app /data /home/cutso \
+ && cp /app/scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh \
+ && chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
 ENV NODE_ENV=production \
     HOME=/home/cutso \
@@ -82,6 +84,5 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD curl -fsS http://127.0.0.1:3000/api/config || exit 1
 
-USER cutso
-
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node_modules/.bin/tsx", "server.ts"]
