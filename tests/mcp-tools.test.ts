@@ -43,6 +43,7 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-mcp-tools-"));
   const server = await startServer(directory);
   const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  connection.exec("PRAGMA busy_timeout = 5000");
   t.after(async () => {
     connection.close();
     await server.stop();
