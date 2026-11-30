@@ -404,7 +404,6 @@ button, input, select, textarea {
 .main {
   flex: 1;
   width: 100%;
-  max-width: 1180px;
   padding: 24px 28px 96px;
 }
 
@@ -2598,8 +2597,8 @@ input[type="range"] {
     grid-template-columns: 1fr;
   }
   .save {
-    left: 12px;
-    right: 12px;
+    left: 14px;
+    right: 14px;
   }
   .card-row {
     flex-wrap: wrap;
@@ -3818,7 +3817,7 @@ input[type="range"] {
 .save {
   position: fixed;
   left: 268px;
-  right: 20px;
+  right: 28px;
   bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   background: var(--card);
   border: 1px solid var(--acc);
@@ -3829,7 +3828,6 @@ input[type="range"] {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  max-width: 900px;
   box-shadow: var(--shadow);
   z-index: 40;
   transform: translateY(160%);
