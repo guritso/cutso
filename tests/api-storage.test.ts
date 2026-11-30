@@ -894,6 +894,14 @@ test("admin OAuth policy controls discovery and new grants while preserving prev
   ]) {
     assert.equal((await register(invalid)).status, 400, invalid);
   }
+  const omittedScopeRegistration = await register(publicCallback, {
+    grant_types: ["authorization_code", "refresh_token"],
+  });
+  assert.equal(omittedScopeRegistration.status, 201);
+  const omittedScopeClient = await omittedScopeRegistration.json();
+  assert.equal(omittedScopeClient.scope, "mcp:tools mcp:resources offline_access");
+  assert.deepEqual(omittedScopeClient.grant_types, ["authorization_code", "refresh_token"]);
+
   const registration = await register(publicCallback, {
     grant_types: ["authorization_code", "refresh_token"], scope: "mcp:resources offline_access",
   });

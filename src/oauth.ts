@@ -328,9 +328,19 @@ export function mountOAuthRoutes(app: Express): void {
 
     let scope: string;
     try {
-      const allowed = oauthOfflineAccessEnabled() && Array.isArray(body.grant_types) && body.grant_types.includes("refresh_token")
-        ? `${DEFAULT_OAUTH_SCOPE} ${OFFLINE_SCOPE}` : DEFAULT_OAUTH_SCOPE;
-      scope = validateScope(body.scope, allowed);
+      const requestedRefresh =
+        oauthOfflineAccessEnabled() &&
+        Array.isArray(body.grant_types) &&
+        body.grant_types.includes("refresh_token");
+      const allowed = requestedRefresh
+        ? `${DEFAULT_OAUTH_SCOPE} ${OFFLINE_SCOPE}`
+        : DEFAULT_OAUTH_SCOPE;
+      // RFC 7591 clients (including ChatGPT) may omit `scope` when registering with refresh_token.
+      const rawScope =
+        requestedRefresh && (body.scope == null || (typeof body.scope === "string" && !body.scope.trim()))
+          ? allowed
+          : body.scope;
+      scope = validateScope(rawScope, allowed);
     } catch {
       res.status(400).json({ error: "invalid_client_metadata", error_description: "Invalid or unapproved OAuth scope." });
       return;
