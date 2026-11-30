@@ -139,7 +139,7 @@ export async function viewPosts() {
 
   const renderDraftsBody = () => `
     <div class="settings-compact">
-      <div class="compact-card">
+      <div class="card">
         <div class="section-bar section-bar-compact">
           <h2 class="heading-flush">${I18N.ui("ready_to_schedule_count", { count: readyRenders.length })}</h2>
         </div>
@@ -161,7 +161,7 @@ export async function viewPosts() {
       </div>
       ${
         mcpDrafts.length
-          ? `<div class="compact-card">
+          ? `<div class="card">
               <h2 class="heading-spaced">${I18N.ui("mcp_drafts_count", { count: mcpDrafts.length })}</h2>
               ${mcpDrafts
                 .map(

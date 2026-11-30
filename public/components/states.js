@@ -115,20 +115,20 @@ export function renderLoadingSkeleton(variant = "default") {
   }
 
   return `
-    <div class="settings-columns" aria-busy="true" aria-label="${I18N.ui("loading")}">
-      <div class="settings-column">
-        <div class="compact-card skeleton-panel">
+    <div class="cols" aria-busy="true" aria-label="${I18N.ui("loading")}">
+      <div class="stack">
+        <div class="card skeleton-panel">
           <div class="skeleton-block skeleton-line-md"></div>
           <div class="skeleton-block skeleton-line-lg"></div>
           <div class="skeleton-block skeleton-line-sm"></div>
         </div>
-        <div class="compact-card skeleton-panel">
+        <div class="card skeleton-panel">
           <div class="skeleton-block skeleton-line-md"></div>
           <div class="skeleton-block skeleton-line-lg"></div>
         </div>
       </div>
-      <div class="settings-column">
-        <div class="compact-card skeleton-panel">
+      <div class="stack">
+        <div class="card skeleton-panel">
           <div class="skeleton-block skeleton-line-md"></div>
           <div class="skeleton-block skeleton-line-lg"></div>
           <div class="skeleton-block skeleton-line-lg"></div>

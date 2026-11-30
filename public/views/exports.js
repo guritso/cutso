@@ -19,7 +19,7 @@ export async function viewExports() {
     app.innerHTML = `
       <div class="section-bar clip-toolbar">
         <h2 class="section-title"></h2>
-        <label class="row">
+        <label class="config-toggle">
           <input type="checkbox" data-exports-all>
           <span>${I18N.ui("exports_show_all")}</span>
         </label>

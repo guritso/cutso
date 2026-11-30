@@ -4,11 +4,46 @@ import { ICONS, iconLabel } from "../core/icons.js";
 import { isAdmin, state } from "../core/state.js";
 import { accountRoleBadge } from "../core/status.js";
 
-// App shell, sidebar navigation, topbar, maintenance banner, and sign-out controls.
+// App shell, sidebar navigation, topbar, theme switcher, maintenance banner, and sign-out controls.
 let routeCallback = () => {};
+let themeListenerBound = false;
 
 export function registerShellRouteCallback(fn) {
   routeCallback = typeof fn === "function" ? fn : () => {};
+}
+
+function currentTheme() {
+  return window.CutsoTheme?.get?.() === "light" ? "light" : "dark";
+}
+
+function syncThemeToggleButton(btn) {
+  const isLight = currentTheme() === "light";
+  const label = I18N.ui(isLight ? "switch_to_dark_theme" : "switch_to_light_theme");
+  btn.innerHTML = isLight ? ICONS.moon : ICONS.sun;
+  btn.setAttribute("aria-label", label);
+  btn.setAttribute("title", label);
+  btn.setAttribute("aria-pressed", String(isLight));
+}
+
+export function renderThemeToggleHtml() {
+  const isLight = currentTheme() === "light";
+  const label = I18N.ui(isLight ? "switch_to_dark_theme" : "switch_to_light_theme");
+  return `<button type="button" class="theme-btn" data-theme-toggle aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="${isLight}">${isLight ? ICONS.moon : ICONS.sun}</button>`;
+}
+
+export function wireThemeToggles(root = document) {
+  if (!themeListenerBound) {
+    themeListenerBound = true;
+    const syncAll = () => document.querySelectorAll("[data-theme-toggle]").forEach(syncThemeToggleButton);
+    window.addEventListener("cutso:themechange", syncAll);
+    window.addEventListener("cutso:langchange", syncAll);
+  }
+  root.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+    syncThemeToggleButton(btn);
+    btn.onclick = () => {
+      window.CutsoTheme?.toggle?.();
+    };
+  });
 }
 
 export function renderMaintCardHtml(st) {
@@ -30,32 +65,37 @@ export function renderMaintCardHtml(st) {
     renders: I18N.ui("render_count", { count: rends }),
   });
 
-  let statusHtml = `<span class="status-text ok">${I18N.ui("normal_operation")}</span> <span aria-hidden="true">·</span> <span class="num">${esc(countTxt)}</span>`;
-  if (s.maintenance_mode || s.shutting_down) {
+  const isMaintOn = Boolean(s.maintenance_mode || s.shutting_down);
+  let badgeCls = "status-badge";
+  let dotCls = "dot";
+  let badgeText = I18N.ui("admin_maintenance_badge_normal", { count: countTxt });
+  if (isMaintOn) {
     if (total === 0 && !s.shutting_down) {
-      statusHtml = `<span class="status-text ok">${I18N.ui("ready_to_update")}</span> <span aria-hidden="true">·</span> <span class="num">${esc(countTxt)}</span>`;
+      badgeText = I18N.ui("admin_maintenance_badge_ready", { count: countTxt });
     } else {
-      statusHtml = `<span class="status-text warn">${I18N.ui("maintenance_mode_active")}</span> <span aria-hidden="true">·</span> <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
+      badgeCls = "status-badge wn";
+      dotCls = "dot wn";
+      badgeText = I18N.ui("admin_maintenance_badge_active", { count: countTxt });
     }
-  } else if (total > 0) {
-    statusHtml = `<span class="status-text ok">${I18N.ui("normal_operation")}</span> <span aria-hidden="true">·</span> <span class="num">${esc(countTxt)}</span> (${esc(breakdownTxt)})`;
   }
+  const suffix = total > 0 ? ` (${esc(breakdownTxt)})` : "";
 
   const btnHtml = s.env_locked
     ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_cutso_maintenance_1")}</button>`
-    : `<button class="admin-switch" type="button" id="toggleMaintBtn" role="switch" aria-checked="${Boolean(s.maintenance_mode)}" aria-label="${I18N.ui("server_updates_maintenance")}" ${s.shutting_down ? "disabled" : ""}></button>`;
+    : `<button class="sw" type="button" id="toggleMaintBtn" role="switch" aria-checked="${Boolean(s.maintenance_mode)}" aria-label="${I18N.ui("server_updates_maintenance")}" ${s.shutting_down ? "disabled" : ""}></button>`;
 
   return `
-    <div class="cookie-row">
+    <div class="card-row">
       <div>
-        <div class="card-heading-sm">${I18N.ui("server_updates_maintenance")}</div>
-        <div class="mut card-sub-sm">${statusHtml}</div>
+        <h3>${I18N.ui("server_updates_maintenance")}</h3>
+        <span class="${badgeCls}" id="maintBadge"><span class="${dotCls}"></span><span class="num">${esc(badgeText)}${suffix}</span></span>
       </div>
-      <div class="row row-gap-sm">${btnHtml}</div>
+      ${btnHtml}
     </div>
-    <div class="mut card-note-sm">
+    <p class="card-desc">
       ${I18N.ui("blocks_new_uploads_and_renders_while_active_tasks_finish_on")}
-    </div>
+    </p>
+    <div class="warn" id="maintWarn"${isMaintOn ? "" : " hidden"}>${I18N.ui("admin_maintenance_warning")}</div>
   `;
 }
 
@@ -268,9 +308,10 @@ export function renderShell(activeRoute, topTitle, backHref = null) {
       ${backHref ? `<a class="btn ghost sm" href="${backHref}">${iconLabel(ICONS.back, I18N.ui("back"))}</a>` : ""}
       <span>${esc(topTitle)}</span>
     </div>
-    <div class="topbar-actions"></div>
+    <div class="topbar-actions">${renderThemeToggleHtml()}</div>
   `;
   $("#menuBtn", topbar).onclick = () => sidebar.classList.toggle("open");
+  wireThemeToggles(topbar);
   renderMaintBanner();
 }
 

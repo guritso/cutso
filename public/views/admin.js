@@ -12,9 +12,9 @@ import { renderLoadingSkeleton } from "../components/states.js";
 import { viewError } from "./error.js";
 
 const PROCESSING_LIMITS = [
-  { stage: "download", name: "download_concurrency", label: "concurrent_downloads" },
-  { stage: "transcribe", name: "transcribe_concurrency", label: "concurrent_transcriptions_whisper" },
-  { stage: "render", name: "render_concurrency", label: "concurrent_renders" },
+  { stage: "download", name: "download_concurrency", shortLabel: "admin_concurrent_downloads_short" },
+  { stage: "transcribe", name: "transcribe_concurrency", shortLabel: "concurrent_transcriptions_whisper" },
+  { stage: "render", name: "render_concurrency", shortLabel: "admin_concurrent_renders_short" },
 ];
 
 const OAUTH_MODE_LABELS = {
@@ -23,22 +23,47 @@ const OAUTH_MODE_LABELS = {
   public_https: "oauth_registration_public_https",
 };
 
-// Site administration console: maintenance, concurrency queues, framing engine, AI/cookie defaults, and user management.
+const FRAMING_ENGINES = [
+  { id: "pyautoflip", label: "PyAutoFlip", i18n: false },
+  { id: "builtin", label: "smart_framing_builtin", i18n: true },
+];
+
+// Site administration console: health, inline processing controls with floating save bar, integrations, and access.
 function adminUsersCount(total) {
   return I18N.ui("signups_users_count", { count: total.toLocaleString(I18N.locale()) });
 }
 
-function renderConcurrencySummary(settings) {
-  return PROCESSING_LIMITS.map(({ stage, name, label }) => {
-    const queue = settings.queues?.[stage];
-    return `
-      <div>
-        <div class="mut">${I18N.ui(label)}</div>
-        <strong class="num">${esc(settings[name])}</strong>
-        <div class="mut conc-stat-note">${I18N.ui("admin_queue_active")} <span class="num">${queue?.active ?? 0}</span>
-          <span aria-hidden="true">·</span> ${I18N.ui("admin_queue_waiting")} <span class="num">${queue?.waiting ?? 0}</span></div>
-      </div>`;
-  }).join("");
+function clampConcurrency(value) {
+  return Math.max(1, Math.min(16, Math.round(Number(value) || 1)));
+}
+
+function queuePercent(active, limit) {
+  if (!active || limit <= 0) return 0;
+  return Math.min(100, Math.round((active / limit) * 100));
+}
+
+function renderRegBadgeHtml(reg) {
+  if (reg.env_locked) {
+    return `${ICONS.lock}<span>${I18N.ui("signups_locked_by_cutso_allow_registration_0")}</span>`;
+  }
+  return `<span class="dot${reg.open ? "" : " wn"}"></span><span>${I18N.ui(reg.open ? "signups_open" : "signups_closed")}</span>`;
+}
+
+function renderRegHintText(reg) {
+  if (reg.env_locked) return I18N.ui("admin_signups_locked_hint");
+  return I18N.ui(reg.open ? "signups_open_default_role" : "signups_closed_existing_users");
+}
+
+function renderPoTokenStatusText(pot) {
+  if (!pot.configured) return I18N.ui("not_set");
+  if (pot.available) {
+    return pot.latency_ms !== undefined
+      ? I18N.ui("po_token_latency_short", { latency: pot.latency_ms })
+      : I18N.ui("active");
+  }
+  return pot.error
+    ? I18N.ui("po_token_unavailable_detail", { detail: I18N.message(pot.error) })
+    : I18N.ui("unavailable");
 }
 
 function wireEditorDialog(dialog, trigger, save) {
@@ -122,136 +147,148 @@ export async function viewAdmin() {
     providers: [],
   };
 
+  const baseline = {
+    download_concurrency: clampConcurrency(conc.download_concurrency),
+    transcribe_concurrency: clampConcurrency(conc.transcribe_concurrency),
+    render_concurrency: clampConcurrency(conc.render_concurrency),
+    engine: data.smart_framing_engine || "pyautoflip",
+  };
+  const draft = { ...baseline };
+  const queues = conc.queues || {};
+
   app.innerHTML = `
     <div class="admin-layout">
-      <div class="admin-status-strip">
-        <div class="admin-status-chip ${whisper.available ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_transcription_label")}</span> <strong>${
-          whisper.available ? I18N.ui("local_whisper_model", { model: whisper.model || "small" }) : I18N.ui("faster_whisper_unavailable")
-        }</strong></div>
-        <div class="admin-status-chip row ${pot.available ? "ok" : "warn"}">
-          <span><span class="mut">${I18N.ui("po_token_bgutil")}</span> <strong>${
-            !pot.configured
-              ? I18N.ui("not_set")
-              : pot.available
-                ? pot.latency_ms !== undefined
-                  ? I18N.ui("po_token_active_latency", { latency: pot.latency_ms })
-                  : I18N.ui("active")
-                : pot.error
-                  ? I18N.ui("po_token_unavailable_detail", { detail: I18N.message(pot.error) })
-                  : I18N.ui("unavailable")
-          }</strong></span>
-          ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">${I18N.ui("test")}</button>` : ""}
+      <h2 class="section-kicker">${I18N.ui("admin_section_health")}</h2>
+      <div class="health">
+        <div class="card hc">
+          <small>${I18N.ui("transcription")}</small>
+          <b><span class="dot${whisper.available ? "" : " wn"}"></span><span>${
+            whisper.available
+              ? I18N.ui("local_whisper_model", { model: whisper.model || "small" })
+              : I18N.ui("faster_whisper_unavailable")
+          }</span></b>
         </div>
-        <div class="admin-status-chip ${defaultAi.configured ? "ok" : "warn"}"><span class="mut">${I18N.ui("default_server_ai")}</span> <strong>${
-          defaultAi.configured ? esc(defaultAi.provider_name) : I18N.ui("not_configured")
-        }</strong></div>
-        <div class="admin-status-chip ${serverCookies.configured ? "ok" : "warn"}"><span class="mut">${I18N.ui("admin_cookies")}</span> <strong>${
-          serverCookies.configured ? I18N.ui("admin_cookies_configured") : I18N.ui("not_set")
-        }</strong></div>
+        <div class="card hc">
+          <small>${I18N.ui("po_token_bgutil")}</small>
+          <div class="card-row">
+            <b><span class="dot${pot.configured && pot.available ? "" : " wn"}" id="poDot"></span><span id="poText">${esc(renderPoTokenStatusText(pot))}</span></b>
+            ${pot.configured ? `<button class="btn ghost sm" type="button" id="testPotBtn">${I18N.ui("test")}</button>` : ""}
+          </div>
+        </div>
+        <div class="card hc">
+          <small>${I18N.ui("default_server_ai")}</small>
+          <b><span class="dot${defaultAi.configured ? "" : " wn"}"></span><span>${
+            defaultAi.configured ? esc(defaultAi.provider_name) : I18N.ui("not_configured")
+          }</span></b>
+        </div>
+        <div class="card hc">
+          <small>${I18N.ui("admin_cookies")}</small>
+          <b><span class="dot${serverCookies.configured ? "" : " wn"}"></span><span>${
+            serverCookies.configured ? I18N.ui("admin_cookies_configured") : I18N.ui("not_set")
+          }</span></b>
+        </div>
       </div>
-      <div class="settings-columns">
-        <div class="settings-column">
-          <div class="compact-card" id="maintCard">
+
+      <h2 class="section-kicker">${I18N.ui("admin_section_processing")}</h2>
+      <div class="cols">
+        <div class="stack">
+          <div class="card" id="maintCard">
             ${renderMaintCardHtml(state.sysStatus)}
           </div>
-
-          <div class="compact-card">
-            <header class="heading-spaced">
-              <h2 class="card-heading-sm">${I18N.ui("concurrent_processing_queues")}</h2>
-              <div class="mut card-sub-sm">${I18N.ui("set_how_many_downloads_transcriptions_whisper_and_renders_run_at")}</div>
-            </header>
-            <div class="conc-grid" id="adminConcurrencySummary">${renderConcurrencySummary(conc)}</div>
-            <div class="settings-actions">
-              <button class="btn ghost sm" id="openAdminQueue" type="button">${I18N.ui("admin_queue_manage")}</button>
-              <button class="btn ghost sm" id="editAdminConcurrency" type="button" aria-haspopup="dialog">${I18N.ui("edit")}</button>
+          <div class="card">
+            <h3>${I18N.ui("smart_framing_engine")}</h3>
+            <p class="card-desc">${I18N.ui("admin_smart_framing_hint")}</p>
+            <div class="seg" role="group" aria-label="${I18N.ui("smart_framing_engine")}">
+              ${FRAMING_ENGINES.map((engine) => {
+                const label = engine.i18n ? I18N.ui(engine.label) : engine.label;
+                return `<button type="button" data-engine="${engine.id}" aria-pressed="${draft.engine === engine.id}">${label}</button>`;
+              }).join("")}
             </div>
           </div>
-
-          <form class="compact-card" id="smartFramingEngineForm">
-            <header class="heading-spaced">
-              <h2 class="card-heading-sm">${I18N.ui("smart_framing_engine")}</h2>
-              <div class="mut card-sub-sm">${I18N.ui("smart_framing_engine_description")}</div>
-            </header>
-            <select class="field" name="engine" aria-label="${I18N.ui("smart_framing_engine")}">
-              ${Object.entries({
-                pyautoflip: "PyAutoFlip",
-                builtin: I18N.ui("smart_framing_builtin"),
-              })
-                .map(
-                  ([engine, label]) =>
-                    `<option value="${engine}" ${(data.smart_framing_engine || "pyautoflip") === engine ? "selected" : ""}>${label}</option>`
-                )
-                .join("")}
-            </select>
-            <div class="settings-actions">
-              <button class="btn sm" type="submit">${I18N.ui("save")}</button>
-            </div>
-          </form>
-
-          ${renderAiCardHtml({
-            scope: "admin",
-            ai: defaultAi,
-            idPrefix: "adminAi",
-          })}
         </div>
-        <div class="settings-column">
+        <div class="card">
+          <div class="card-row">
+            <div>
+              <h3>${I18N.ui("concurrent_processing_queues")}</h3>
+              <p class="card-desc">${I18N.ui("admin_queue_limit_hint")}</p>
+            </div>
+            <button class="btn ghost" id="openAdminQueue" type="button">${I18N.ui("admin_queue_manage")}</button>
+          </div>
+          <div class="q">
+            ${PROCESSING_LIMITS.map(({ stage, name, shortLabel }) => {
+              const val = draft[name];
+              const q = queues[stage] || { active: 0, waiting: 0 };
+              const labelHtml = I18N.ui(shortLabel);
+              const labelPlain = I18N.resolve(labelHtml);
+              return `
+                <div>
+                  <label id="concLabel_${stage}">${labelHtml}</label>
+                  <div class="step" data-conc-step="${name}" data-stage="${stage}" data-v="${val}">
+                    <button type="button" data-step-delta="-1" aria-label="${esc(I18N.ui("admin_decrease_limit", { label: labelPlain }))}" ${val <= 1 ? "disabled" : ""}>−</button>
+                    <output aria-labelledby="concLabel_${stage}" class="mono">${val}</output>
+                    <button type="button" data-step-delta="1" aria-label="${esc(I18N.ui("admin_increase_limit", { label: labelPlain }))}" ${val >= 16 ? "disabled" : ""}>+</button>
+                  </div>
+                  <div class="bar"><i data-conc-bar="${name}" style="width:${queuePercent(q.active || 0, val)}%"></i></div>
+                  <small class="mono">${I18N.ui("admin_queue_summary", { active: q.active ?? 0, waiting: q.waiting ?? 0 })}</small>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>
+      </div>
+
+      <h2 class="section-kicker">${I18N.ui("admin_section_integrations")}</h2>
+      <div class="cols">
+        ${renderAiCardHtml({
+          scope: "admin",
+          ai: defaultAi,
+          idPrefix: "adminAi",
+        })}
+        <div class="stack">
           ${renderCookiesCardHtml({
             scope: "admin",
             cookies: serverCookies,
             idPrefix: "adminCookie",
           })}
-
-          <div class="compact-card">
-            <div class="cookie-row">
+          <div class="card">
+            <div class="card-row">
               <div>
-                <h2 class="card-heading-sm">${I18N.ui("oauth_admin_title")}</h2>
-                <div class="mut card-sub-sm" id="adminOauthMode">${I18N.ui(OAUTH_MODE_LABELS[oauth.mode])}</div>
+                <h3>${I18N.ui("oauth_admin_title")}</h3>
+                <p class="card-desc" id="adminOauthMode">${I18N.ui(OAUTH_MODE_LABELS[oauth.mode])}</p>
               </div>
-              <button class="btn ghost sm" id="editAdminOauth" type="button" aria-haspopup="dialog">${I18N.ui("edit")}</button>
+              <button class="btn ghost" id="editAdminOauth" type="button" aria-haspopup="dialog">${I18N.ui("edit")}</button>
             </div>
-          </div>
-
-          <div class="compact-card">
-            <div class="cookie-row cookie-row-spaced">
-              <div>
-                <div id="adminUsersHeading" class="card-heading-sm">${adminUsersCount(data.users_pagination.total)}</div>
-                <div class="mut card-sub-sm">
-                  ${
-                    reg.env_locked
-                      ? `<span class="status-text warn">${I18N.ui("signups_locked_by_cutso_allow_registration_0")}</span>`
-                      : reg.open
-                        ? `<span class="status-text ok">${I18N.ui("signups_open")}</span> ${I18N.ui("signups_open_default_role")}`
-                        : `<span class="status-text warn">${I18N.ui("signups_closed")}</span> ${I18N.ui("signups_closed_existing_users")}`
-                  }
-                </div>
-              </div>
-              <div class="row row-gap-sm">
-                ${
-                  reg.env_locked
-                    ? `<button class="btn ghost sm" type="button" disabled>${I18N.ui("locked_by_environment")}</button>`
-                    : `<button class="admin-switch" type="button" id="toggleRegBtn" role="switch" aria-checked="${reg.open}" aria-label="${I18N.ui("signups_open")}"></button>`
-                }
-              </div>
-            </div>
-
-            <button class="btn ghost sm" type="button" id="openAdminUsers">${I18N.ui("admin_manage_users")}</button>
           </div>
         </div>
       </div>
-    </div>
-    <dialog class="ai-config-dialog" id="adminConcurrencyDialog" aria-labelledby="adminConcurrencyTitle">
-      <h2 id="adminConcurrencyTitle">${I18N.ui("concurrent_processing_queues")}</h2>
-      <form>
-        ${PROCESSING_LIMITS.map(({ name, label }) => `
-          <label class="field-label">${I18N.ui(label)}
-            <input class="field num" name="${name}" type="number" min="1" max="16" required value="${esc(conc[name])}">
-          </label>`).join("")}
-        <div class="settings-actions">
-          <button class="btn ghost sm" type="button" data-cancel>${I18N.ui("cancel")}</button>
-          <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+
+      <h2 class="section-kicker">${I18N.ui("admin_section_access")}</h2>
+      <div class="card">
+        <div class="card-row">
+          <div>
+            <h3 id="adminUsersHeading">${adminUsersCount(data.users_pagination.total)}</h3>
+            <span class="status-badge${reg.env_locked || !reg.open ? " wn" : ""}" id="adminRegBadge">${renderRegBadgeHtml(reg)}</span>
+          </div>
+          <div class="acts">
+            ${
+              reg.env_locked
+                ? ""
+                : `<button class="sw" type="button" id="toggleRegBtn" role="switch" aria-checked="${reg.open}" aria-label="${I18N.ui("signups_open")}"></button>`
+            }
+            <button class="btn ghost" type="button" id="openAdminUsers">${I18N.ui("admin_manage_users")}</button>
+          </div>
         </div>
-      </form>
-    </dialog>
+        <p class="lock" id="adminRegHint">${renderRegHintText(reg)}</p>
+      </div>
+    </div>
+
+    <div class="save" id="adminSaveBar" role="status" aria-live="polite" aria-hidden="true">
+      <span>${I18N.ui("unsaved_changes")}</span>
+      <div class="acts">
+        <button class="btn ghost" type="button" id="adminDiscardBtn">${I18N.ui("discard")}</button>
+        <button class="btn" type="button" id="adminSaveBtn">${I18N.ui("save_changes")}</button>
+      </div>
+    </div>
+
     <dialog class="ai-config-dialog" id="adminOauthDialog" aria-labelledby="adminOauthTitle">
       <h2 id="adminOauthTitle">${I18N.ui("oauth_admin_title")}</h2>
       <div class="mut card-sub-sm">${I18N.ui("oauth_admin_description")}</div>
@@ -317,21 +354,114 @@ export async function viewAdmin() {
 
   wireMaintCard();
 
-  const framingForm = $("#smartFramingEngineForm");
-  framingForm.onsubmit = async (event) => {
-    event.preventDefault();
-    const button = $('button[type="submit"]', framingForm);
-    button.disabled = true;
+  const saveBar = $("#adminSaveBar", app);
+  const saveBtn = $("#adminSaveBtn", app);
+  const discardBtn = $("#adminDiscardBtn", app);
+
+  function isConcurrencyDirty() {
+    return PROCESSING_LIMITS.some(({ name }) => draft[name] !== baseline[name]);
+  }
+
+  function isEngineDirty() {
+    return draft.engine !== baseline.engine;
+  }
+
+  function syncProcessingControls() {
+    for (const { stage, name } of PROCESSING_LIMITS) {
+      const val = draft[name];
+      const stepEl = app.querySelector(`[data-conc-step="${name}"]`);
+      if (stepEl) {
+        stepEl.dataset.v = String(val);
+        const out = $("output", stepEl);
+        if (out) out.textContent = String(val);
+        const decBtn = $('[data-step-delta="-1"]', stepEl);
+        const incBtn = $('[data-step-delta="1"]', stepEl);
+        if (decBtn) decBtn.disabled = val <= 1;
+        if (incBtn) incBtn.disabled = val >= 16;
+      }
+      const barEl = app.querySelector(`[data-conc-bar="${name}"]`);
+      if (barEl) {
+        const q = queues[stage] || { active: 0 };
+        barEl.style.width = `${queuePercent(q.active || 0, val)}%`;
+      }
+    }
+
+    app.querySelectorAll("[data-engine]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.engine === draft.engine));
+    });
+
+    const dirty = isConcurrencyDirty() || isEngineDirty();
+    saveBar.classList.toggle("on", dirty);
+    saveBar.setAttribute("aria-hidden", String(!dirty));
+  }
+
+  app.querySelectorAll("[data-conc-step]").forEach((stepEl) => {
+    const name = stepEl.dataset.concStep;
+    stepEl.querySelectorAll("[data-step-delta]").forEach((btn) => {
+      btn.onclick = () => {
+        const delta = Number(btn.dataset.stepDelta) || 0;
+        draft[name] = clampConcurrency(draft[name] + delta);
+        syncProcessingControls();
+      };
+    });
+  });
+
+  app.querySelectorAll("[data-engine]").forEach((btn) => {
+    btn.onclick = () => {
+      draft.engine = btn.dataset.engine;
+      syncProcessingControls();
+    };
+  });
+
+  discardBtn.onclick = () => {
+    Object.assign(draft, baseline);
+    syncProcessingControls();
+  };
+
+  saveBtn.onclick = async () => {
+    const concChanged = isConcurrencyDirty();
+    const engineChanged = isEngineDirty();
+    if (!concChanged && !engineChanged) return;
+
+    saveBtn.disabled = true;
+    discardBtn.disabled = true;
+    saveBtn.textContent = I18N.ui("saving_changes");
     try {
-      await api("/admin/smart-framing", {
-        method: "PUT",
-        body: { engine: framingForm.elements.engine.value },
-      });
-      toast(I18N.ui("profile_saved"));
+      const requests = [];
+      if (concChanged) {
+        requests.push(
+          api("/admin/concurrency", {
+            method: "PUT",
+            body: Object.fromEntries(PROCESSING_LIMITS.map(({ name }) => [name, draft[name]])),
+          }).then((saved) => {
+            for (const { name } of PROCESSING_LIMITS) {
+              const nextVal = clampConcurrency(saved?.[name] ?? draft[name]);
+              baseline[name] = nextVal;
+              draft[name] = nextVal;
+            }
+            if (saved?.queues) Object.assign(queues, saved.queues);
+          })
+        );
+      }
+      if (engineChanged) {
+        requests.push(
+          api("/admin/smart-framing", {
+            method: "PUT",
+            body: { engine: draft.engine },
+          }).then(() => {
+            baseline.engine = draft.engine;
+          })
+        );
+      }
+      await Promise.all(requests);
+      syncProcessingControls();
+      toast(I18N.ui(concChanged ? "processing_limits_updated" : "profile_saved"));
     } catch (error) {
       toast(I18N.error(error));
     } finally {
-      button.disabled = false;
+      saveBtn.disabled = false;
+      discardBtn.disabled = false;
+      saveBtn.textContent = I18N.ui("save_changes");
     }
   };
 
@@ -352,18 +482,6 @@ export async function viewAdmin() {
     toast(I18N.ui("oauth_registration_saved"));
   });
 
-  const concurrencySummary = $("#adminConcurrencySummary", app);
-  wireEditorDialog($("#adminConcurrencyDialog", app), $("#editAdminConcurrency", app), async (form) => {
-    const limits = PROCESSING_LIMITS.map(({ name }) => form.elements.namedItem(name));
-    const saved = await api("/admin/concurrency", {
-      method: "PUT",
-      body: Object.fromEntries(limits.map((input) => [input.name, Number(input.value)])),
-    });
-    for (const input of limits) input.defaultValue = saved[input.name];
-    concurrencySummary.innerHTML = renderConcurrencySummary(saved);
-    toast(I18N.ui("processing_limits_updated"));
-  });
-
   wireCookiesCard({
     root: app,
     endpoint: "/admin/cookies",
@@ -382,37 +500,56 @@ export async function viewAdmin() {
     onReload: () => refreshAdmin(),
   });
 
-  if ($("#testPotBtn")) {
-    $("#testPotBtn").onclick = async () => {
-      const btn = $("#testPotBtn");
-      btn.disabled = true;
-      btn.textContent = I18N.ui("testing");
+  const testPotBtn = $("#testPotBtn", app);
+  if (testPotBtn) {
+    testPotBtn.onclick = async () => {
+      testPotBtn.disabled = true;
+      testPotBtn.textContent = I18N.ui("testing");
       try {
         const res = await api("/admin/pot/test", { method: "POST" });
-        toast(I18N.ui("po_token_test_success", { latency: res.latency_ms ?? 0 }));
-        refreshAdmin();
+        const latency = res.latency_ms ?? 0;
+        const poDot = $("#poDot", app);
+        const poText = $("#poText", app);
+        if (poDot) poDot.className = "dot";
+        if (poText) poText.textContent = I18N.resolve(I18N.ui("po_token_latency_short", { latency }));
+        toast(I18N.ui("po_token_test_success", { latency }));
       } catch (e) {
+        const poDot = $("#poDot", app);
+        if (poDot) poDot.className = "dot bad";
         toast(I18N.error(e));
-        btn.disabled = false;
-        btn.textContent = I18N.ui("test");
+      } finally {
+        testPotBtn.disabled = false;
+        testPotBtn.textContent = I18N.ui("test");
       }
     };
   }
 
-  const toggleRegBtn = $("#toggleRegBtn");
+  const toggleRegBtn = $("#toggleRegBtn", app);
   if (toggleRegBtn) {
     toggleRegBtn.onclick = async () => {
       toggleRegBtn.disabled = true;
+      const nextOpen = !reg.open;
       try {
         await api("/admin/registration", {
           method: "POST",
-          body: { enabled: !reg.open },
+          body: { enabled: nextOpen },
         });
+        reg.open = nextOpen;
         await refreshConfig();
-        toast(reg.open ? I18N.ui("signups_closed") : I18N.ui("signups_open"));
-        refreshAdmin();
+        toggleRegBtn.setAttribute("aria-checked", String(reg.open));
+        const badge = $("#adminRegBadge", app);
+        const hint = $("#adminRegHint", app);
+        if (badge) {
+          badge.className = `status-badge${reg.open ? "" : " wn"}`;
+          badge.innerHTML = renderRegBadgeHtml(reg);
+        }
+        if (hint) {
+          hint.innerHTML = renderRegHintText(reg);
+        }
+        toast(reg.open ? I18N.ui("signups_open") : I18N.ui("signups_closed"));
       } catch (e) {
         toast(I18N.error(e));
+      } finally {
         toggleRegBtn.disabled = false;
       }
     };
@@ -460,11 +597,11 @@ export async function viewAdmin() {
         <button class="btn danger sm" type="button" data-queue-cancel="${index}">${I18N.ui("cancel")}</button>
       </div>`;
     },
-    afterRender: ({ data, reload }) => {
+    afterRender: ({ data: qData, reload }) => {
       queueResults.querySelectorAll("[data-queue-cancel]").forEach((button) => {
         button.onclick = async () => {
           if (queueResults.hasAttribute("aria-busy")) return;
-          const item = data.items[Number(button.dataset.queueCancel)];
+          const item = qData.items[Number(button.dataset.queueCancel)];
           const title = item.title || I18N.resolve(I18N.ui(item.kind === "render" ? "clip" : "video"));
           const confirmed = await openConfirmDialog({
             title: I18N.ui("cancel"),
@@ -544,8 +681,8 @@ export async function viewAdmin() {
         </div>
       `;
     },
-    afterRender: ({ data, reload }) => {
-      usersHeading.textContent = adminUsersCount(data.total_users ?? data.users_pagination.total);
+    afterRender: ({ data: uData, reload }) => {
+      usersHeading.textContent = adminUsersCount(uData.total_users ?? uData.users_pagination.total);
       usersResults.querySelectorAll("[data-role-uid]").forEach((select) => {
         select.onchange = async () => {
           select.disabled = true;

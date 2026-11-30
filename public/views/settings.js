@@ -10,7 +10,7 @@ import { renderLoadingSkeleton } from "../components/states.js";
 export async function viewSettings(freshToken = null) {
   const app = $("#app");
   renderShell("settings", I18N.ui("settings_mcp_cookies"));
-  if (!app.querySelector(".settings-columns")) {
+  if (!app.querySelector(".settings-layout")) {
     app.innerHTML = renderLoadingSkeleton("settings");
   }
 
@@ -38,24 +38,28 @@ export async function viewSettings(freshToken = null) {
   );
 
   app.innerHTML = `
-    <div class="settings-columns">
-      <div class="settings-column">
-        ${renderCookiesCardHtml({
-          scope: "user",
-          idPrefix: "userCookie",
-        })}
-        ${renderAiCardHtml({
-          scope: "user",
-          ai,
-          idPrefix: "settingsAi",
-        })}
+    <div class="settings-layout cols">
+      <div class="settings-col">
+        <h2 class="section-kicker">${I18N.ui("settings_section_integrations")}</h2>
+        <div class="stack">
+          ${renderCookiesCardHtml({
+            scope: "user",
+            idPrefix: "userCookie",
+          })}
+          ${renderAiCardHtml({
+            scope: "user",
+            ai,
+            idPrefix: "settingsAi",
+          })}
+        </div>
       </div>
-      <div class="settings-column">
-        <div class="compact-card">
-          <div class="section-bar section-bar-compact">
+      <div class="settings-col">
+        <h2 class="section-kicker">${I18N.ui("settings_section_mcp")}</h2>
+        <div class="card">
+          <div class="card-row">
             <div>
-              <h2 class="card-heading-sm">${I18N.ui("mcp_server_model_context_protocol")}</h2>
-              <div class="mut stage-sub-note">${I18N.ui("use_oauth_or_bearer_token")}</div>
+              <h3>${I18N.ui("mcp_server_model_context_protocol")}</h3>
+              <p class="card-desc">${I18N.ui("use_oauth_or_bearer_token")}</p>
             </div>
             <button type="button" class="btn ghost sm" id="refreshMcp">${iconLabel(ICONS.refresh, I18N.ui("refresh"))}</button>
           </div>

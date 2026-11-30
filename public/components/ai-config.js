@@ -19,25 +19,35 @@ export function renderAiCardHtml({ scope = "user", ai, idPrefix = "settingsAi" }
   const isAdminScope = scope === "admin";
   const headingKey = isAdminScope ? "default_server_ai" : "ai_for_clip_selection";
 
+  let badgeCls = "status-badge";
+  let dotCls = "dot";
+  let badgeText;
   let summaryHtml;
+
   if (!ai.configured) {
-    summaryHtml = `<span class="status-text warn">${I18N.ui("not_configured")}</span> ${I18N.ui(
+    badgeCls = "status-badge wn";
+    dotCls = "dot wn";
+    badgeText = I18N.ui("not_configured");
+    summaryHtml = I18N.ui(
       isAdminScope
         ? "set_default_provider_model_and_key_for_all_users"
         : "configure_gemini_openai_claude_openrouter_or_compatible_api"
-    )}`;
+    );
   } else if (isAdminScope) {
-    summaryHtml = `<span class="status-text ok">${I18N.ui("active_in_panel")}</span> <span aria-hidden="true">·</span> <strong>${esc(ai.provider_name)}</strong>${
-      ai.model ? ` <span aria-hidden="true">·</span> <span class="mono">${esc(ai.model)}</span>` : ""
-    }${ai.api_key_hint ? ` <span aria-hidden="true">·</span> <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
+    badgeText = I18N.ui("active_in_panel");
+    summaryHtml = `${esc(ai.provider_name)}${
+      ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""
+    }${ai.api_key_hint ? ` · ${I18N.ui("ai_saved_key_hint")}` : ""}`;
   } else if (ai.source === "server") {
-    summaryHtml = `<span class="status-text ok">${I18N.ui("active")}</span> <span aria-hidden="true">·</span> <strong>${I18N.ui("default_server_ai")}</strong>${
-      ai.model ? ` <span class="mut">(${esc(ai.provider_name)} <span aria-hidden="true">·</span> <span class="mono">${esc(ai.model)}</span>)</span>` : ""
+    badgeText = I18N.ui("active");
+    summaryHtml = `${I18N.ui("default_server_ai")}${
+      ai.model ? ` · ${esc(ai.provider_name)} · <span class="mono">${esc(ai.model)}</span>` : ""
     }`;
   } else {
-    summaryHtml = `<span class="status-text ok">${I18N.ui("active")}</span> <span aria-hidden="true">·</span> <strong>${esc(ai.provider_name)}</strong>${
-      ai.model ? ` <span aria-hidden="true">·</span> <span class="mono">${esc(ai.model)}</span>` : ""
-    }${ai.api_key_hint ? ` <span aria-hidden="true">·</span> <span class="mono">${esc(ai.api_key_hint)}</span>` : ""}`;
+    badgeText = I18N.ui("active");
+    summaryHtml = `${esc(ai.provider_name)}${
+      ai.model ? ` · <span class="mono">${esc(ai.model)}</span>` : ""
+    }${ai.api_key_hint ? ` · ${I18N.ui("ai_saved_key_hint")}` : ""}`;
   }
 
   const showQuickTest = isAdminScope ? ai.configured : ai.configured && ai.source !== "server";
@@ -47,18 +57,20 @@ export function renderAiCardHtml({ scope = "user", ai, idPrefix = "settingsAi" }
   const showDelete = isAdminScope ? ai.source === "server" : ai.configured && ai.source === "web";
 
   return `
-    <div class="compact-card">
-      <div class="cookie-row">
+    <div class="card">
+      <div class="card-row">
         <div>
-          <div class="card-heading-sm">${I18N.ui(headingKey)}</div>
-          <div class="mut card-sub-sm">${summaryHtml}</div>
-        </div>
-        <div class="row row-gap-sm">
-          ${showQuickTest ? `<button class="btn ghost sm" type="button" id="${idPrefix}QuickTestBtn">${I18N.ui("test")}</button>` : ""}
-          <button class="btn ghost sm" type="button" id="${idPrefix}EditBtn">${editLabel}</button>
-          ${showDelete ? `<button class="btn danger sm" type="button" id="${idPrefix}DelBtn">${I18N.ui("remove")}</button>` : ""}
+          <h3>${I18N.ui(headingKey)}</h3>
+          <span class="${badgeCls}"><span class="${dotCls}"></span>${esc(badgeText)}</span>
         </div>
       </div>
+      <p class="card-desc">${summaryHtml}</p>
+      <div class="acts">
+        ${showQuickTest ? `<button class="btn ghost" type="button" id="${idPrefix}QuickTestBtn">${I18N.ui("test")}</button>` : ""}
+        <button class="btn ghost" type="button" id="${idPrefix}EditBtn">${editLabel}</button>
+        ${showDelete ? `<button class="btn danger" type="button" id="${idPrefix}DelBtn">${I18N.ui("remove")}</button>` : ""}
+      </div>
+      <div class="inline-result" id="${idPrefix}TestResult" hidden></div>
     </div>
   `;
 }
@@ -178,14 +190,27 @@ export function wireAiConfig({
     };
   }
 
+  const testResultEl = $(`#${idPrefix}TestResult`, root);
   const runTest = async (btn, body) => {
     btn.disabled = true;
     btn.textContent = I18N.ui("testing");
     try {
       const res = await api(testEndpoint, { method: "POST", body });
-      toast(I18N.ui("api_test_success", { model: res.model, latency: res.latency_ms }));
+      const msg = I18N.ui("api_test_success", { model: res.model, latency: res.latency_ms });
+      if (testResultEl) {
+        testResultEl.hidden = false;
+        testResultEl.className = "inline-result ok";
+        testResultEl.textContent = `${I18N.ui("connection_ok")} · ${msg}`;
+      }
+      toast(msg);
     } catch (e) {
-      toast(I18N.error(e));
+      const errMsg = I18N.error(e);
+      if (testResultEl) {
+        testResultEl.hidden = false;
+        testResultEl.className = "inline-result bad";
+        testResultEl.textContent = errMsg;
+      }
+      toast(errMsg);
     } finally {
       btn.disabled = false;
       btn.textContent = I18N.ui("test");

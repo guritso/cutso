@@ -18,7 +18,8 @@ export async function viewProfile() {
 
   app.innerHTML = `
     <div class="profile-layout">
-      <header class="compact-card profile-summary">
+      <h2 class="section-kicker">${I18N.ui("profile_section_overview")}</h2>
+      <header class="card profile-summary">
         <div class="profile-identity">
           <div class="profile-avatar" id="profileAvatar" aria-hidden="true" data-no-i18n></div>
           <div class="profile-identity-text">
@@ -30,17 +31,18 @@ export async function viewProfile() {
           </div>
         </div>
         <dl class="profile-facts">
-          <div><dt>${I18N.ui("profile_member_since")}</dt><dd>${I18N.date(profile.created_at * 1000, { dateStyle: "medium" })}</dd></div>
+          <div><dt>${I18N.ui("profile_member_since")}</dt><dd class="mono">${I18N.date(profile.created_at * 1000, { dateStyle: "medium" })}</dd></div>
         </dl>
-        <div class="row profile-summary-actions">
+        <div class="acts profile-summary-actions">
           <a class="btn ghost sm" href="#/settings">${I18N.ui("settings")}</a>
           <button type="button" class="btn ghost sm" id="profileSignOut">${I18N.ui("sign_out")}</button>
         </div>
       </header>
 
-      <div class="profile-panels">
-        <section class="compact-card profile-panel profile-personal">
-          <h2>${I18N.ui("profile_personal_details")}</h2>
+      <h2 class="section-kicker">${I18N.ui("profile_section_account")}</h2>
+      <div class="cols">
+        <section class="card profile-panel">
+          <h3>${I18N.ui("profile_personal_details")}</h3>
           <form class="profile-form" id="profileNameForm">
             <div>
               <label class="field-label" for="profileDisplayName">${I18N.ui("profile_display_name")}</label>
@@ -61,10 +63,10 @@ export async function viewProfile() {
           </div>
         </section>
 
-        <section class="compact-card profile-panel profile-security">
-          <h2>${I18N.ui("profile_security")}</h2>
+        <section class="card profile-panel">
+          <h3>${I18N.ui("profile_security")}</h3>
           <form class="profile-form" id="profileEmailForm">
-            <h3>${I18N.ui("profile_change_email")}</h3>
+            <h4>${I18N.ui("profile_change_email")}</h4>
             <div class="profile-fields">
               <div>
                 <label class="field-label" for="profileEmail">${I18N.ui("email")}</label>
@@ -82,7 +84,7 @@ export async function viewProfile() {
           </form>
 
           <form class="profile-form" id="profilePasswordForm">
-            <h3>${I18N.ui("profile_change_password")}</h3>
+            <h4>${I18N.ui("profile_change_password")}</h4>
             <p class="mut">${I18N.ui("profile_credential_sessions_note")}</p>
             <div class="profile-fields">
               <div>
@@ -104,14 +106,16 @@ export async function viewProfile() {
             </div>
           </form>
         </section>
-        <section class="compact-card profile-danger">
-          <div>
-            <h2>${I18N.ui("profile_delete_account")}</h2>
-            <p class="mut">${I18N.ui("profile_delete_description")}</p>
-          </div>
-          <button type="button" class="btn danger sm" id="profileOpenDelete">${I18N.ui("profile_delete_account")}</button>
-        </section>
       </div>
+
+      <h2 class="section-kicker">${I18N.ui("profile_section_danger")}</h2>
+      <section class="card profile-danger">
+        <div>
+          <h3>${I18N.ui("profile_delete_account")}</h3>
+          <p class="card-desc">${I18N.ui("profile_delete_description")}</p>
+        </div>
+        <button type="button" class="btn danger sm" id="profileOpenDelete">${I18N.ui("profile_delete_account")}</button>
+      </section>
     </div>
     <dialog class="result-dialog profile-delete-dialog" id="profileDeleteDialog" aria-labelledby="profileDeleteHeading">
       <h2 id="profileDeleteHeading">${I18N.ui("profile_delete_account")}</h2>

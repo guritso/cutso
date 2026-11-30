@@ -2,7 +2,7 @@ import { api } from "../core/api.js";
 import { $, esc, I18N, isSafeRedirectTarget } from "../core/format.js";
 import { ICONS, iconLabel } from "../core/icons.js";
 import { state } from "../core/state.js";
-import { renderShell } from "../components/shell.js";
+import { renderShell, renderThemeToggleHtml, wireThemeToggles } from "../components/shell.js";
 import { getOAuthQueryString } from "./login.js";
 
 // MCP OAuth 2.1 consent screen.
@@ -17,12 +17,14 @@ export async function viewOAuthConsent() {
     app.innerHTML = `
       <div class="auth-wrap">
         <div class="auth-card">
+          <div class="auth-card-tools">${renderThemeToggleHtml()}</div>
           <h1 class="heading-flush">${I18N.ui("invalid_oauth_request")}</h1>
           <p class="err oauth-err-block">${esc(I18N.error(e) || I18N.ui("invalid_parameters"))}</p>
           <a class="btn ghost" href="#/">${iconLabel(ICONS.back, I18N.ui("back_to_cutso"))}</a>
         </div>
       </div>
     `;
+    wireThemeToggles(app);
     return;
   }
 
@@ -31,6 +33,7 @@ export async function viewOAuthConsent() {
   app.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card auth-card-wide">
+        <div class="auth-card-tools">${renderThemeToggleHtml()}</div>
         <div class="brand-mark brand-mark-auth">
           <span class="brand-icon">${ICONS.scissors}</span>
           <span>Cutso</span>
@@ -63,6 +66,7 @@ export async function viewOAuthConsent() {
       </div>
     </div>
   `;
+  wireThemeToggles(app);
 
   $("#oauthApprove").onclick = async () => {
     const btn = $("#oauthApprove");

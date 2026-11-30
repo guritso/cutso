@@ -539,7 +539,7 @@
   }
 
   function ensureMenus() {
-    document.querySelectorAll(".topbar-actions,.auth-card").forEach(function (host) {
+    document.querySelectorAll(".topbar-actions,.auth-card-tools").forEach(function (host) {
       if (!host.querySelector(":scope > .lang-menu")) host.appendChild(makeMenu());
     });
   }

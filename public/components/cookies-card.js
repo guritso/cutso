@@ -5,14 +5,14 @@ export function renderCookiesCardHtml({ scope, cookies, idPrefix }) {
   const admin = scope === "admin";
   const title = admin ? I18N.ui("global_cookies_title") : "Cookies";
   const description = I18N.ui(admin ? "global_cookies_description" : "personal_cookies_description");
-  return `<div class="compact-card">
-    <div class="cookie-row">
+  return `<div class="card">
+    <div class="card-row">
       <div>
         <h2 class="card-heading-sm">${esc(title)}</h2>
-        <div class="mut card-sub-sm">${esc(description)}</div>
-        ${admin && cookies?.source === "env" ? `<div class="mut card-sub-sm">${I18N.ui("server_cookies")} (.env)</div>` : ""}
+        <p class="card-desc">${esc(description)}</p>
+        ${admin && cookies?.source === "env" ? `<p class="card-desc">${I18N.ui("server_cookies")} (.env)</p>` : ""}
       </div>
-      <button type="button" class="btn ghost sm" id="${idPrefix}EditBtn" aria-haspopup="dialog">${I18N.ui("edit")}</button>
+      <button type="button" class="btn ghost" id="${idPrefix}EditBtn" aria-haspopup="dialog">${I18N.ui("edit")}</button>
     </div>
     <dialog class="ai-config-dialog" id="${idPrefix}Dialog" aria-labelledby="${idPrefix}Title">
       <h2 id="${idPrefix}Title">${esc(title)}</h2>

@@ -41,12 +41,13 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Cutso — ${status} · ${escapeHtml(opts.title)}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&family=Fira+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="/theme.js"></script>
 <style>
   :root {
     --bg: #0b0b0e;
@@ -62,6 +63,23 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
     --acc-fg: #041513;
     --acc-soft: rgba(45, 212, 191, 0.14);
     --bad: #ef4444;
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f6f8f9;
+    --bg-elev: #eef2f3;
+    --card: #ffffff;
+    --card-hover: #eef2f3;
+    --line: #d5dde0;
+    --line-strong: #bcc8cc;
+    --fg: #0f1a1d;
+    --mut: #4b5b60;
+    --acc: #0d9488;
+    --acc-hover: #0f766e;
+    --acc-fg: #ffffff;
+    --acc-soft: #ccfbf1;
+    --bad: #b91c1c;
+    color-scheme: light;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -70,9 +88,9 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
     min-height: 100%;
     background: var(--bg);
     color: var(--fg);
-    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-    font-size: 14px;
-    line-height: 1.55;
+    font-family: "Fira Sans", system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
   body {
@@ -86,38 +104,38 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
     max-width: 500px;
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 28px;
+    border-radius: 12px;
+    padding: 24px;
   }
   .brand-mark {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    font-weight: 700;
+    gap: 10px;
+    font-weight: 600;
     font-size: 15px;
     letter-spacing: -0.01em;
     color: var(--fg);
     text-decoration: none;
-    margin-bottom: 22px;
+    margin-bottom: 20px;
   }
   .brand-icon {
-    width: 26px;
-    height: 26px;
-    border-radius: 7px;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
     background: var(--acc);
     color: var(--acc-fg);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 600;
   }
   .err-meta {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "Fira Code", ui-monospace, monospace;
     font-variant-numeric: tabular-nums;
     font-size: 12.5px;
     color: var(--mut);
@@ -134,8 +152,8 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
   h1 {
     margin: 0 0 10px;
     font-size: 22px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
+    font-weight: 600;
+    letter-spacing: -0.01em;
     line-height: 1.25;
     text-wrap: balance;
   }
@@ -156,20 +174,22 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 9px 18px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 16px;
     border-radius: 8px;
-    border: 1px solid transparent;
+    border: 1px solid var(--acc);
     background: var(--acc);
     color: var(--acc-fg);
     font-family: inherit;
-    font-size: 13.5px;
-    font-weight: 600;
+    font-size: 14px;
+    font-weight: 500;
     text-decoration: none;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.15s ease, border-color 0.15s ease;
+    transition: background 0.2s ease, border-color 0.2s ease;
   }
-  .btn:hover { background: var(--acc-hover); }
+  .btn:hover { background: var(--acc-hover); border-color: var(--acc-hover); }
   .btn:focus-visible {
     outline: 2px solid var(--acc);
     outline-offset: 2px;
@@ -177,9 +197,9 @@ export function renderErrorPage(opts: ErrorPageOptions): string {
   .btn.ghost {
     background: var(--bg-elev);
     color: var(--fg);
-    border-color: var(--line-strong);
+    border-color: var(--line);
   }
-  .btn.ghost:hover { background: var(--card-hover); }
+  .btn.ghost:hover { background: var(--card-hover); border-color: var(--acc); }
 </style>
 </head>
 <body data-error-kind="${escapeHtml(kind)}">

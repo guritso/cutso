@@ -2,7 +2,7 @@ import { api, IN_IFRAME, refreshConfig, setToken, toast } from "../core/api.js";
 import { $, esc, I18N } from "../core/format.js";
 import { ICONS } from "../core/icons.js";
 import { state } from "../core/state.js";
-import { renderShell } from "../components/shell.js";
+import { renderShell, renderThemeToggleHtml, wireThemeToggles } from "../components/shell.js";
 
 // Authentication and MCP OAuth sign-in screen.
 export function getOAuthQueryString() {
@@ -28,6 +28,7 @@ export function viewLogin(onSuccessRoute) {
   app.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card">
+        <div class="auth-card-tools">${renderThemeToggleHtml()}</div>
         <div class="brand-mark brand-mark-auth">
           <span class="brand-icon">${ICONS.scissors}</span>
           <span>Cutso</span>
@@ -59,6 +60,7 @@ export function viewLogin(onSuccessRoute) {
       </div>
     </div>
   `;
+  wireThemeToggles(app);
 
   const emailEl = $("#em");
   const pwEl = $("#pw");
