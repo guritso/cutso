@@ -79,6 +79,8 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
   assert.ok(addVideoProps.auto_render_on_ai);
   assert.ok(addVideoProps.caption_position);
   assert.ok(addVideoProps.smart_framing);
+  assert.equal(addVideoProps.force_whisper.type, "boolean");
+  assert.equal(tools.get("transcribe_video")!.inputSchema.properties.force_whisper.type, "boolean");
 
   const genClipsProps = tools.get("generate_clips_with_ai")!.inputSchema.properties;
   assert.ok(genClipsProps.trim_start);

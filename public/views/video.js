@@ -355,6 +355,7 @@ export async function viewVideo(id, polling = false) {
         <div class="row row-mt-sm">
           <button class="btn sm" id="saveTr">${I18N.ui("save_transcript")}</button>
           <button class="btn ghost sm" id="reTr" ${v.has_real_media && !isProcessing ? "" : "disabled"}>${I18N.ui("transcribe_again")}</button>
+          <button class="btn ghost sm" id="reTrWhisper" ${v.has_real_media && !isProcessing ? "" : "disabled"}>${I18N.ui("transcribe_with_whisper")}</button>
         </div>
       </div>
     </dialog>
@@ -516,19 +517,22 @@ export async function viewVideo(id, polling = false) {
     }
   };
 
-  $("#reTr").onclick = async () => {
-    const btn = $("#reTr");
-    btn.disabled = true;
+  const reTranscribe = async (forceWhisper) => {
+    $("#reTr").disabled = true;
+    $("#reTrWhisper").disabled = true;
     try {
-      await api(`/videos/${id}/transcribe`, { method: "POST", body: {} });
+      await api(`/videos/${id}/transcribe`, { method: "POST", body: { force_whisper: forceWhisper } });
       toast(I18N.ui("transcription_started"));
       state.openLogs.add(id);
       void viewVideo(id);
     } catch (e) {
       toast(I18N.error(e));
-      btn.disabled = false;
+      $("#reTr").disabled = false;
+      $("#reTrWhisper").disabled = false;
     }
   };
+  $("#reTr").onclick = () => reTranscribe(false);
+  $("#reTrWhisper").onclick = () => reTranscribe(true);
 
   $("#saveTr").onclick = async () => {
     try {

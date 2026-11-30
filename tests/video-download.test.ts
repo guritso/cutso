@@ -84,8 +84,14 @@ if (url.includes("douyin.com")) {
     process.exit(1);
   }
   require("node:assert/strict").ok(args.includes("--write-auto-subs"));
-  const track = args[args.indexOf("-o") + 1].replace("%(ext)s", tag + ".srt");
-  fs.writeFileSync(track, ["1", "00:00:01,000 --> 00:00:03,000", tag === "en-orig" ? "Cached sample" : "Amostra", ""].join(String.fromCharCode(10)));
+  require("node:assert/strict").equal(args[args.indexOf("--sub-format") + 1], "json3/srv1/vtt/srt");
+  const track = args[args.indexOf("-o") + 1].replace("%(ext)s", tag + ".json3");
+  fs.writeFileSync(track, JSON.stringify({ events: [
+    { tStartMs: 1000, dDurationMs: 5000, segs: tag === "en-orig" ? [
+      { utf8: "Cached" }, { utf8: " sample", tOffsetMs: 300 }
+    ] : [{ utf8: "Amostra" }] },
+    { tStartMs: 1500, dDurationMs: 4500, segs: [{ utf8: String.fromCharCode(10) }] },
+  ] }));
 } else if (url.includes("cachetest01")) {
   const format = args[args.indexOf("-f") + 1];
   console.log("CUTSO_AUDIO=" + (format.includes("^pt") ? "pt-BR" : format.includes("^fr") ? "fr-FR" : "en-US"));
@@ -115,7 +121,7 @@ if (url.includes("douyin.com")) {
 }
 `, { mode: 0o755 });
 
-  const { addVideoUrl, cancelQueueItem, findDownloadedVideo, getAdminQueue, probeUrlMetadata } = await import("../src/services.js");
+  const { addVideoUrl, cancelQueueItem, findDownloadedVideo, getAdminQueue, probeUrlMetadata, startTranscription, validateAndSanitizeAnalysisOptions } = await import("../src/services.js");
   const { register } = await import("../src/auth.js");
   const { db, loadStore } = await import("../src/store.js");
   const { VIDEOS_DIR } = await import("../src/config.js");
@@ -167,8 +173,9 @@ console.log(JSON.stringify({ format: { duration: "8940" }, streams: [{ codec_typ
   fs.writeFileSync(path.join(bin, "python-fixture"), `#!${process.execPath}
 if (!process.argv.includes("-c")) {
   const lang = process.argv[process.argv.indexOf("--language") + 1];
-  require("node:assert/strict").equal(lang, "fr");
-  console.log(JSON.stringify({ language: lang, segments: [{ start: 0, end: 2, text: "Bonjour" }] }));
+  require("node:assert/strict").ok(["fr", "en"].includes(lang));
+  const text = lang === "fr" ? "Bonjour" : "Whisper";
+  console.log(JSON.stringify({ language: lang, segments: [{ start: 0, end: 2, text, words: [{ w: text, start: 0.1, end: 0.6 }] }] }));
 }
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(bin, "ffmpeg"), `#!${process.execPath}
@@ -277,7 +284,13 @@ if (process.argv.at(-1).endsWith(".wav")) require("node:fs").writeFileSync(proce
   assert.deepEqual(fs.readFileSync(reused.path), fs.readFileSync(fresh.path));
   assert.ok(reused.logs?.some((entry) => entry.text === "Reused cached transcript"));
   assert.equal(db.transcripts.get(reused.id)?.segments[0]?.text, "Cached sample");
+  assert.equal(db.transcripts.get(reused.id)?.caption_format, "json3");
+  assert.equal(db.transcripts.get(reused.id)?.segments[0]?.words[1]?.start, 1.3);
   assert.deepEqual(db.transcripts.get(reused.id), db.transcripts.get(fresh.id));
+  const currentTranscript = db.transcripts.get(reused.id)!;
+  db.transcripts.set(reused.id, { ...currentTranscript, caption_format: undefined });
+  assert.equal(findDownloadedVideo(alias, thirdUser), undefined, "Legacy YouTube timings must not be reused");
+  db.transcripts.set(reused.id, currentTranscript);
 
   assert.ok(fresh.logs?.some(entry => entry.text.includes("Caption download failed (en):") && entry.text.includes("429")));
   assert.equal(fresh.audio_language, "en-US");
@@ -296,6 +309,21 @@ if (process.argv.at(-1).endsWith(".wav")) require("node:fs").writeFileSync(proce
   assert.equal(whisper?.language, "fr");
   assert.equal(whisper?.source, "whisper");
   assert.ok(french.logs?.some(entry => entry.text.includes("No matching YouTube caption track (language=fr)")));
+
+  assert.throws(() => validateAndSanitizeAnalysisOptions({ force_whisper: true, skip_transcription: true }), /Cannot force Whisper/);
+  assert.equal(findDownloadedVideo(alias, thirdUser, undefined, true), undefined);
+  const forced = await saveDraft(thirdUser, alias, { force_whisper: true });
+  assert.ok(forced.logs?.some(entry => entry.text === "Reused cached source media"));
+  assert.ok(forced.logs?.some(entry => entry.text === "Using local Whisper as requested"));
+  assert.ok(!forced.logs?.some(entry => entry.text === "Reused cached transcript" || entry.text === "Checking YouTube captions first..."));
+  assert.equal(db.transcripts.get(forced.id)?.source, "whisper");
+  assert.equal(findDownloadedVideo(alias, thirdUser, undefined, true)?.id, forced.id);
+  const reTranscribe = startTranscription(reused.id, thirdUser, { force_whisper: true });
+  for (let i = 0; i < 250 && db.jobs.get(reTranscribe.job_id)?.status !== "done"; i++) await delay(25);
+  assert.equal(db.jobs.get(reTranscribe.job_id)?.status, "done");
+  assert.equal(db.transcripts.get(reused.id)?.source, "whisper");
+  assert.equal(db.videos.get(reused.id)?.options.force_whisper, true);
+  assert.ok(!db.jobs.get(reTranscribe.job_id)?.logs?.some(entry => entry.text === "Checking YouTube captions first..."));
 
   const skipped = await saveDraft(thirdUser, alias, { skip_transcription: true });
   assert.ok(skipped.logs?.some((entry) => entry.text === "Reused cached source media"));

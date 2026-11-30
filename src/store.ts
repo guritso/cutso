@@ -117,7 +117,8 @@ const tables = {
      duration REAL NOT NULL,
      source TEXT,
      segments TEXT NOT NULL,
-     shareable INTEGER`, { json: "segments", boolean: "shareable", optional: "source shareable", externalKey: true }),
+     shareable INTEGER,
+     caption_format TEXT`, { json: "segments", boolean: "shareable", optional: "source shareable caption_format", externalKey: true }),
   mcpTokens: new Table<string, McpToken>("mcp_tokens", "id",
     `id TEXT PRIMARY KEY,
      user_id INTEGER NOT NULL,
@@ -401,7 +402,7 @@ function initializeDatabase(file: string): void {
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
         backfillYouTubeIds();
         expireLegacyOAuthTokens();
-        connection.exec("PRAGMA user_version = 12");
+        connection.exec("PRAGMA user_version = 13");
       });
     } finally {
       connection.close();
@@ -443,7 +444,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11 && version !== 12) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11 && version !== 12 && version !== 13) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -506,6 +507,10 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE videos ADD COLUMN audio_language TEXT;
           ALTER TABLE videos ADD COLUMN audio_selection TEXT;
           PRAGMA user_version = 12;`);
+      }
+      if (Number(version) < 13) {
+        connection.exec(`ALTER TABLE transcripts ADD COLUMN caption_format TEXT;
+          PRAGMA user_version = 13;`);
       }
       pruneExpiredOAuthClients(now());
       connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");

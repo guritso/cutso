@@ -458,6 +458,7 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       DROP INDEX videos_youtube_id;
       ALTER TABLE videos DROP COLUMN youtube_id;
       ALTER TABLE transcripts DROP COLUMN shareable;
+      ALTER TABLE transcripts DROP COLUMN caption_format;
       ALTER TABLE mcp_tokens DROP COLUMN expires_at;
       ALTER TABLE mcp_tokens DROP COLUMN oauth_client_id;
       ALTER TABLE mcp_tokens DROP COLUMN oauth_scope;

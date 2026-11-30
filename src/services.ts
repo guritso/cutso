@@ -50,6 +50,7 @@ import {
   type TranscriptWord,
   type Video,
 } from "./store.js";
+import { parseYouTubeJson3 } from "./youtubeCaptions.js";
 
 const execFileAsync = promisify(execFile);
 const stateEmitter = new EventEmitter();
@@ -1481,7 +1482,9 @@ async function fetchYouTubeTranscript(
     if (!track?.baseUrl || !isYouTubeHost(assertVideoSourceUrl(track.baseUrl).hostname)) return null;
 
     const capCombo = combineAbortSignals(AbortSignal.timeout(8000), workerSignal);
-    const capRes = await fetchMediaUrl(track.baseUrl, {
+    const captionUrl = new URL(track.baseUrl);
+    captionUrl.searchParams.set("fmt", "json3");
+    const capRes = await fetchMediaUrl(captionUrl.toString(), {
       headers: {
         Cookie: cookieHeader,
         "User-Agent":
@@ -1495,6 +1498,11 @@ async function fetchYouTubeTranscript(
       return null;
     }
     const xml = await capRes.text();
+    const json3 = parseYouTubeJson3(xml, track.languageCode || "und", duration);
+    if (json3) {
+      report?.(`Loaded YouTube caption track ${track.languageCode} (json3)`, "info");
+      return { ...json3, shareable: cookieHeader === youtubeConsentCookies };
+    }
 
     const segments: TranscriptSegment[] = [];
     const re = /<text start="([\d.]+)" dur="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g;
@@ -1570,6 +1578,7 @@ async function fetchYouTubeTranscript(
       language: track.languageCode || "und",
       duration: duration || segments[segments.length - 1].end,
       source: "youtube",
+      caption_format: xml.includes("<p ") ? "srv3" : "srv1",
       shareable: cookieHeader === youtubeConsentCookies,
       segments,
     };
@@ -1742,7 +1751,7 @@ export function skipTranscription(videoId: string, userId: number): { skipped: b
   const video = db.videos.get(videoId);
   if (!video || video.user_id !== userId) throw new Error("video not found");
   return transaction(() => {
-    video.options = { ...(video.options || {}), skip_transcription: true };
+    video.options = { ...(video.options || {}), skip_transcription: true, force_whisper: false };
     const active = activeTranscriptions.get(videoId);
     const job = findEntityJob("analyze", videoId, true);
     if (active) onCommit(() => {
@@ -2530,7 +2539,9 @@ async function transcribeMedia(
   }
 
   const isYouTube = Boolean(captions && extractYouTubeId(captions.url));
-  if (captions && isYouTube) {
+  const forceWhisper = video?.options.force_whisper === true;
+  if (forceWhisper) appendLog(video, job, "transcribe", "Using local Whisper as requested", "info");
+  if (captions && isYouTube && !forceWhisper) {
     const yt = await importYouTubeCaptions(captions, duration, job, video, workerSignal);
     if (workerSignal?.aborted || shuttingDown) {
       throw new ShutdownInterruptedError();
@@ -2553,7 +2564,7 @@ async function transcribeMedia(
     appendLog(video, job, "transcribe", "Falling back to local Whisper for the downloaded audio", "info");
   }
 
-  if (!isYouTube && video?.options.caption_language) {
+  if (!forceWhisper && !isYouTube && video?.options.caption_language) {
     const embedded = await embeddedCaptions(mediaPath, video.options.caption_language, duration, workerSignal);
     if (embedded) return localizeCaptions(video, { ...embedded, shareable: true });
   }
@@ -2572,7 +2583,7 @@ async function transcribeMedia(
     throw new ShutdownInterruptedError();
   }
   const warning = `local transcription failed: ${w.error}`;
-  if (captions && !isYouTube) {
+  if (captions && !isYouTube && !forceWhisper) {
     setJob(job, 70, "fetching captions");
     appendLog(video, job, "transcribe", "Trying subtitle download fallback...", "warn");
     const subs = await downloadSubsWithYtDlp(captions.url, captions.dir, duration, captions.userId, workerSignal);
@@ -2969,6 +2980,10 @@ function parseSubtitleFileToTranscript(
   try {
     const raw = fs.readFileSync(filePath, "utf-8");
     const ext = path.extname(filePath).toLowerCase();
+    const base = path.basename(filePath);
+    const langMatch = base.match(/\.([a-zA-Z0-9-]+)\.(json3|srv1|vtt|srt)$/i);
+    const language = langMatch?.[1].replace(/-orig$/, "") || "und";
+    if (ext === ".json3") return parseYouTubeJson3(raw, language, fallbackDuration);
     const segments: TranscriptSegment[] = [];
 
     if (ext === ".srv1" || raw.includes("<text ")) {
@@ -3026,12 +3041,11 @@ function parseSubtitleFileToTranscript(
     }
 
     if (!segments.length) return null;
-    const base = path.basename(filePath);
-    const langMatch = base.match(/\.([a-zA-Z0-9-]+)\.(srv1|vtt|srt)$/i);
     return {
-      language: langMatch?.[1].replace(/-orig$/, "") || "und",
+      language,
       duration: Math.max(fallbackDuration || 0, segments[segments.length - 1].end),
       source: "youtube",
+      caption_format: ext.slice(1),
       segments,
     };
   } catch {
@@ -3167,13 +3181,13 @@ async function downloadSubsWithYtDlp(
               : ["--write-subs", "--write-auto-subs"];
             let failure: string | undefined;
             try {
-              await run(["--skip-download", ...flags, "--sub-langs", track.tag, "--sub-format", "srv1/vtt/srt", "-o", outTpl]);
+              await run(["--skip-download", ...flags, "--sub-langs", track.tag, "--sub-format", isYouTube ? "json3/srv1/vtt/srt" : "srv1/vtt/srt", "-o", outTpl]);
             } catch (err) {
               workerSignal?.throwIfAborted();
               failure = captionFailure(err);
             }
             // A multi-track download can leave a usable file before a later track fails.
-            const files = fs.readdirSync(subtitleDir).filter(file => /^subs\..+\.(srv1|vtt|srt)$/i.test(file));
+            const files = fs.readdirSync(subtitleDir).filter(file => /^subs\..+\.(json3|srv1|vtt|srt)$/i.test(file));
             if (!isYouTube) {
               const rank = (file: string) => file.startsWith("subs.pt") ? 0 : file.startsWith("subs.en") ? 1 : 2;
               files.sort((a, b) => rank(a) - rank(b));
@@ -3182,7 +3196,7 @@ async function downloadSubsWithYtDlp(
               if (isYouTube && file.split(".")[1] !== track.tag) continue;
               const tr = parseSubtitleFileToTranscript(path.join(subtitleDir, file), fallbackDuration);
               if (tr) {
-                report?.(`Loaded ${track.automatic ? "automatic" : "manual"} caption track ${track.tag}`, "info");
+                report?.(`Loaded ${track.automatic ? "automatic" : "manual"} caption track ${track.tag} (${tr.caption_format})`, "info");
                 return { ...tr, shareable: !(strat.useCookies && hasCookies) };
               }
             }
@@ -3301,6 +3315,11 @@ export function validateAndSanitizeAnalysisOptions(
   if (raw.skip_transcription !== undefined && raw.skip_transcription !== null) {
     out.skip_transcription = Boolean(raw.skip_transcription);
   }
+  if (raw.force_whisper !== undefined && raw.force_whisper !== null) {
+    if (typeof raw.force_whisper !== "boolean") throw new Error("force_whisper must be a boolean");
+    out.force_whisper = raw.force_whisper;
+  }
+  if (out.force_whisper && out.skip_transcription) throw new Error("Cannot force Whisper and skip transcription at the same time");
 
   if (raw.auto_render_on_ai !== undefined && raw.auto_render_on_ai !== null) {
     out.auto_render_on_ai = Boolean(raw.auto_render_on_ai);
@@ -3752,13 +3771,22 @@ export function videoLanguageInfo(video: Video, includeDetails = false) {
   };
 }
 
-export function findDownloadedVideo(url: string, userId: number, language?: string): Video | undefined {
+export function findDownloadedVideo(url: string, userId: number, language?: string, forceWhisper = false): Video | undefined {
   return videosFromSource(url)
     .filter((video) => video.user_id === userId &&
+      Boolean(video.options.force_whisper) === forceWhisper &&
+      reusableTranscriptTiming(video, forceWhisper) &&
       (video.options.caption_language || "") === (language?.toLowerCase() || "") &&
       (!video.youtube_id || video.audio_selection === (language?.toLowerCase() || "original")) && video.has_real_media && video.path &&
       fs.statSync(video.path, { throwIfNoEntry: false })?.isFile())
     .sort((a, b) => b.created_at - a.created_at)[0];
+}
+
+function reusableTranscriptTiming(video: Video, forceWhisper: boolean): boolean {
+  const transcript = db.transcripts.get(video.id);
+  if (forceWhisper && transcript?.source !== "whisper") return false;
+  // Older YouTube transcripts distribute words over the entire display cue.
+  return !(video.youtube_id && transcript?.source === "youtube" && !transcript.caption_format);
 }
 
 function reusableSourceVideos(video: Video, meta: MediaProbe): Video[] {
@@ -3796,6 +3824,7 @@ function cachedSourceTranscript(video: Video, candidates: Video[], duration: num
     if (video.youtube_id && source.audio_selection !== (target || "original")) continue;
     const transcript = db.transcripts.get(source.id);
     if (!transcript?.shareable || !transcript.segments.length) continue;
+    if (!reusableTranscriptTiming(source, video.options.force_whisper === true)) continue;
     if (target ? !matchesCaptionLanguage(transcript.language, target) : source.options.caption_language) continue;
     if (transcript.segments.some((segment) => segment.start < 0 || segment.end > duration + 1)) continue;
     return transcript;
@@ -4441,7 +4470,7 @@ function normalizeLanguage(raw?: string): string | undefined {
 export function startTranscription(
   videoId: string,
   userId: number,
-  opts: { language?: string } = {}
+  opts: { language?: string; force_whisper?: boolean } = {}
 ): { job_id: string } {
   assertAcceptingNewJobs();
   const video = db.videos.get(videoId);
@@ -4456,6 +4485,9 @@ export function startTranscription(
     throw new Error("previous video task is still stopping");
   }
   const language = normalizeLanguage(opts.language);
+  if (opts.force_whisper !== undefined) {
+    video.options = { ...video.options, force_whisper: opts.force_whisper, skip_transcription: false };
+  }
 
   const jid = newId();
   const ts = now();
@@ -4525,14 +4557,16 @@ async function processTranscribeJob(
 
   try {
     const preferredLanguage = language ?? video.transcribe_language ?? undefined;
+    const forceWhisper = video.options.force_whisper === true;
+    if (forceWhisper) appendLog(video, job, "transcribe", "Using local Whisper as requested", "info");
     const sourceUrl = video.source_url;
-    const online = !preferredLanguage && sourceUrl && extractYouTubeId(sourceUrl)
+    const online = !forceWhisper && !preferredLanguage && sourceUrl && extractYouTubeId(sourceUrl)
       ? await importYouTubeCaptions(
           { url: sourceUrl, dir: path.dirname(video.path), userId: video.user_id },
           video.duration || 60, job, video, workerSignal
         )
       : null;
-    const captions = online ?? (!preferredLanguage && video.options.caption_language
+    const captions = online ?? (!forceWhisper && !preferredLanguage && video.options.caption_language
       ? await embeddedCaptions(video.path, video.options.caption_language, video.duration || 60, workerSignal) : null);
     const skipped = () => db.videos.get(video.id)?.options.skip_transcription;
     // Keep explicit language requests on Whisper and avoid replacing an existing

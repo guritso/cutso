@@ -91,6 +91,7 @@ export function viewConfigure() {
     showCredits: Boolean(savedPrefs?.showCredits),
     creditsText: typeof savedPrefs?.creditsText === "string" ? savedPrefs.creditsText : "",
     skipTranscription: Boolean(savedPrefs?.skipTranscription),
+    forceWhisper: Boolean(savedPrefs?.forceWhisper) && !savedPrefs?.skipTranscription,
     autoRenderOnAi: Boolean(savedPrefs?.autoRenderOnAi),
   };
 
@@ -324,6 +325,10 @@ export function viewConfigure() {
             <input type="checkbox" id="cfgSkipTr" ${cfgState.skipTranscription ? "checked" : ""}>
             <span>${I18N.ui("skip_transcription_no_speech_video")}</span>
           </label>
+          <label class="config-toggle">
+            <input type="checkbox" id="cfgForceWhisper" ${cfgState.forceWhisper ? "checked" : ""}>
+            <span>${I18N.ui("force_whisper")}</span>
+          </label>
           ${
             aiReady
               ? `<label class="config-toggle">
@@ -544,6 +549,18 @@ export function viewConfigure() {
     };
     $("#cfgSkipTr").onchange = (e) => {
       cfgState.skipTranscription = e.target.checked;
+      if (cfgState.skipTranscription) {
+        cfgState.forceWhisper = false;
+        $("#cfgForceWhisper").checked = false;
+      }
+      saveConfigurePrefs(cfgState);
+    };
+    $("#cfgForceWhisper").onchange = (e) => {
+      cfgState.forceWhisper = e.target.checked;
+      if (cfgState.forceWhisper) {
+        cfgState.skipTranscription = false;
+        $("#cfgSkipTr").checked = false;
+      }
       saveConfigurePrefs(cfgState);
     };
     if ($("#cfgAutoRender")) {
@@ -595,6 +612,7 @@ export function viewConfigure() {
         show_credits: cfgState.showCredits,
         credits_text: cfgState.creditsText,
         skip_transcription: cfgState.skipTranscription,
+        force_whisper: cfgState.forceWhisper,
         auto_render_on_ai: saveAsDraft ? false : Boolean(cfgState.autoRenderOnAi && aiReady),
         save_as_draft: saveAsDraft,
       };

@@ -78,6 +78,7 @@ export function saveConfigurePrefs(st) {
         showCredits: st.showCredits,
         creditsText: st.creditsText,
         skipTranscription: st.skipTranscription,
+        forceWhisper: st.forceWhisper,
         autoRenderOnAi: Boolean(st.autoRenderOnAi),
       })
     );

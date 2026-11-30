@@ -501,7 +501,7 @@ app.post("/api/videos/probe", currentUser, async (req: AuthedRequest, res) => {
   const url = String(req.body?.url || "").trim();
   try {
     services.assertValidVideoCandidateUrl(url);
-    const existing = services.findDownloadedVideo(url, req.uid!, req.body?.options?.caption_language);
+    const existing = services.findDownloadedVideo(url, req.uid!, req.body?.options?.caption_language, req.body?.options?.force_whisper === true);
     if (existing) {
       res.json({ video_id: existing.id, reused: true });
       return;
@@ -520,10 +520,10 @@ app.post("/api/videos", currentUser, async (req: AuthedRequest, res) => {
   const rawMeta = (req.body?.meta && typeof req.body.meta === "object") ? req.body.meta : undefined;
   try {
     services.assertValidVideoCandidateUrl(url);
-    const { caption_language } = services.validateAndSanitizeAnalysisOptions(options);
-    let existing = services.findDownloadedVideo(url, req.uid!, caption_language);
+    const { caption_language, force_whisper } = services.validateAndSanitizeAnalysisOptions(options);
+    let existing = services.findDownloadedVideo(url, req.uid!, caption_language, force_whisper);
     const verifiedMeta = existing ? undefined : await services.ensureSupportedVideoUrl(url, req.uid!, rawMeta);
-    existing ??= services.findDownloadedVideo(url, req.uid!, caption_language);
+    existing ??= services.findDownloadedVideo(url, req.uid!, caption_language, force_whisper);
     if (existing) {
       res.json({ video_id: existing.id, job_id: services.findLatestVideoJob(existing.id)?.id ?? null, reused: true });
       return;
@@ -670,7 +670,9 @@ app.post("/api/videos/:videoId/transcribe", currentUser, (req: AuthedRequest, re
   const v = ownVideo(String(req.params.videoId), req.uid!);
   try {
     const language = typeof req.body?.language === "string" ? req.body.language : undefined;
-    res.json(services.startTranscription(v.id, req.uid!, { language }));
+    const force_whisper = req.body?.force_whisper;
+    if (force_whisper !== undefined && typeof force_whisper !== "boolean") throw new Error("force_whisper must be a boolean");
+    res.json(services.startTranscription(v.id, req.uid!, { language, force_whisper }));
   } catch (err) {
     const status = err instanceof services.MaintenanceModeError ? 503 : 400;
     res.status(status).json({ detail: err instanceof Error ? err.message : "transcription failed" });

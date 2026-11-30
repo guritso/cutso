@@ -81,6 +81,7 @@ export interface AnalysisOptions extends SmartFramingOptions {
   show_credits?: boolean;
   credits_text?: string;
   skip_transcription?: boolean;
+  force_whisper?: boolean;
   save_as_draft?: boolean;
   auto_render_on_ai?: boolean;
 }
@@ -242,6 +243,7 @@ export interface Transcript {
   duration: number;
   /** Audio and Gemini are legacy transcript sources. */
   source?: "embedded" | "whisper" | "youtube" | "manual" | "none" | "gemini" | "audio";
+  caption_format?: string;
   segments: TranscriptSegment[];
   shareable?: boolean;
 }

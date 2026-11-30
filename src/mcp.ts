@@ -462,7 +462,7 @@ const MCP_TOOLS = [
   {
     name: "get_video_config_and_transcript",
     description:
-      "Fetches video metadata, active analysis_engine, settings (trim_start, trim_end, focus, min_len, max_len, auto_render_on_ai, smart_framing, mode, caption_style, caption_position, caption_size, show_title, title_position, title_duration, title_background, show_credits, skip_transcription), queue info, warnings, and the full timestamped transcript.",
+      "Fetches video metadata, active analysis_engine, settings (trim_start, trim_end, focus, min_len, max_len, auto_render_on_ai, smart_framing, mode, caption_style, caption_position, caption_size, show_title, title_position, title_duration, title_background, show_credits, skip_transcription, force_whisper), queue info, warnings, and the full timestamped transcript.",
     inputSchema: {
       type: "object",
       properties: {
@@ -496,6 +496,7 @@ const MCP_TOOLS = [
           description: "Legacy parameter (prefer 'selection'): true equals selection='manual' (default) and false equals selection='ai'.",
         },
         skip_transcription: { type: "boolean", description: "If true, skips audio transcription (ideal for speech-free videos)." },
+        force_whisper: { type: "boolean", description: "Use local Whisper word timestamps instead of YouTube or embedded captions. Cannot be combined with skip_transcription." },
         auto_render_on_ai: { type: "boolean", description: "If true (only applies when selection='ai'), automatically queues 9:16 renders for all selected clips when AI selection succeeds." },
         trim_start: { type: "number", minimum: 0, description: "Optional start timestamp in seconds to restrict clip analysis/extraction." },
         trim_end: { type: "number", exclusiveMinimum: 0, description: "Optional end timestamp in seconds (must be > trim_start) to restrict clip analysis/extraction." },
@@ -607,11 +608,12 @@ const MCP_TOOLS = [
   {
     name: "transcribe_video",
     description:
-      "Re-runs local audio transcription with faster-whisper (with word-level timestamps). Runs in background returning job_id — track via wait_for_job, wait_for_video, or get_job_status.",
+      "Re-transcribes an imported video. Set force_whisper=true to use local faster-whisper with word-level timestamps instead of online or embedded captions. Runs in background returning job_id — track via wait_for_job, wait_for_video, or get_job_status.",
     inputSchema: {
       type: "object",
       properties: {
         video_id: { type: "string", description: "Video or draft ID." },
+        force_whisper: { type: "boolean", description: "If true, bypass captions and run local Whisper. If omitted, uses the video's saved setting." },
         language: {
           type: "string",
           description: "Audio language: 'auto' (default, auto-detect) or a language code such as en, pt, es.",
@@ -1142,6 +1144,7 @@ async function executeMcpTool(
         transcript: {
           language: tr.language,
           source: !admin && rawSrc === "whisper" ? "automatic" : rawSrc,
+          caption_format: tr.caption_format,
           segments_count: tr.segments.length,
           segments: tr.segments.map((s) => ({
             start: s.start,
@@ -1182,9 +1185,9 @@ async function executeMcpTool(
       });
       opts.caption_translation_mcp = true;
       const selectionMode = opts.save_as_draft ? "manual" : "ai";
-      let existing = services.findDownloadedVideo(url, uid, opts.caption_language);
+      let existing = services.findDownloadedVideo(url, uid, opts.caption_language, opts.force_whisper);
       const meta = existing ? undefined : await services.probeUrlMetadata(url, uid);
-      existing ??= services.findDownloadedVideo(url, uid, opts.caption_language);
+      existing ??= services.findDownloadedVideo(url, uid, opts.caption_language, opts.force_whisper);
       if (existing) {
         const { job_id: progressJobId, ...progressRest } = services.getVideoProgressInfo(existing, admin);
         return {
@@ -1357,6 +1360,7 @@ async function executeMcpTool(
       const v = requireOwnedVideo(String(args.video_id || ""));
       const started = services.startTranscription(v.id, uid, {
         language: typeof args.language === "string" ? args.language : undefined,
+        force_whisper: typeof args.force_whisper === "boolean" ? args.force_whisper : undefined,
       });
       return { ok: true, video_id: v.id, job_id: started.job_id, status: "transcribing" };
     }
