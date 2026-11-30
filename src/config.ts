@@ -92,6 +92,42 @@ function normalizePublicUrl(raw: string | undefined, port: number): { explicit: 
   }
 }
 
+export function parseByteSize(raw: string | undefined, fallbackBytes: number): number {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return fallbackBytes;
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?$/i);
+  if (!match) return fallbackBytes;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return fallbackBytes;
+  const unit = (match[2] || "b").toLowerCase();
+  const multiplier =
+    unit.startsWith("g") ? 1024 * 1024 * 1024 :
+    unit.startsWith("m") ? 1024 * 1024 :
+    unit.startsWith("k") ? 1024 : 1;
+  const bytes = Math.floor(value * multiplier);
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : fallbackBytes;
+}
+
+export const MAX_UPLOAD_BYTES = parseByteSize(
+  process.env.CUTSO_MAX_UPLOAD_SIZE,
+  2 * 1024 * 1024 * 1024
+);
+
+export function parseTrustProxy(raw: string | undefined): boolean | number | string | string[] {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "loopback, linklocal, uniquelocal";
+  const lower = trimmed.toLowerCase();
+  if (lower === "true") return true;
+  if (lower === "false" || lower === "0") return false;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  if (trimmed.includes(",")) {
+    return trimmed.split(",").map((part) => part.trim()).filter(Boolean);
+  }
+  return trimmed;
+}
+
+export const TRUST_PROXY = parseTrustProxy(process.env.CUTSO_TRUST_PROXY);
+
 export const PORT = Number(process.env.PORT || 3000);
 const normalizedPublic = normalizePublicUrl(process.env.CUTSO_PUBLIC_URL, PORT);
 export const HAS_EXPLICIT_PUBLIC_URL = normalizedPublic.explicit;

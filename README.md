@@ -43,7 +43,9 @@ Full list in [`.env.example`](.env.example). Main options:
 |---|---|
 | `CUTSO_PUBLIC_URL` | Public HTTPS origin (Instagram publishing, MCP, OAuth) |
 | `CUTSO_SECRET_KEY` | Session cookie signing secret |
-| `CUTSO_ALLOW_REGISTRATION` | Allow new sign-ups (`1` / `0`) |
+| `CUTSO_ALLOW_REGISTRATION` | Allow new sign-ups (`1` = open, `0` = locked, empty = auto-close after admin setup) |
+| `CUTSO_MAX_UPLOAD_SIZE` | Max direct upload size (default `2G`) |
+| `CUTSO_TRUST_PROXY` | Reverse proxy trust policy (default `loopback, linklocal, uniquelocal`) |
 | `CUTSO_WHISPER_MODEL` | `tiny`, `base`, `small`, `medium`, or `large-v3` |
 | `CUTSO_VIDEO_HOSTS` | Extra comma-separated HTTPS hostnames for URL imports |
 

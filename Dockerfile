@@ -55,8 +55,8 @@ ENV CUTSO_WHISPER_MODEL=${WHISPER_MODEL} \
 
 FROM cutso-base AS cutso-app
 WORKDIR /app
-COPY package.json ./
-RUN --mount=type=cache,target=/root/.npm npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 COPY server.ts tsconfig.json ./
 COPY src/ ./src/
@@ -65,7 +65,15 @@ COPY public/ ./public/
 COPY scripts/ ./scripts/
 COPY LICENSE metadata.json ./
 
+RUN groupadd --system --gid 10001 cutso \
+ && useradd --system --uid 10001 --gid cutso --home-dir /home/cutso --create-home cutso \
+ && mkdir -p /data /home/cutso/.insightface/models \
+ && cp -r /root/.insightface/models/buffalo_s /home/cutso/.insightface/models/buffalo_s \
+ && chmod -R a+rX /opt/venv /opt/framing /opt/whisper-models \
+ && chown -R cutso:cutso /app /data /home/cutso
+
 ENV NODE_ENV=production \
+    HOME=/home/cutso \
     CUTSO_DATA=/data \
     PORT=3000
 VOLUME /data
@@ -73,5 +81,7 @@ EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD curl -fsS http://127.0.0.1:3000/api/config || exit 1
+
+USER cutso
 
 CMD ["node_modules/.bin/tsx", "server.ts"]

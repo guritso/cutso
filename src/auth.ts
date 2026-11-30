@@ -75,23 +75,43 @@ export class AuthError extends Error {
 }
 
 export function register(email: string, password: string): number {
+  if (typeof email !== "string" || typeof password !== "string") {
+    throw new AuthError(400, "Invalid email or password");
+  }
   const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail.includes("@") || password.length < 8) {
-    throw new AuthError(400, "Invalid email or password under 8 characters");
+  if (cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new AuthError(400, "Enter a valid email address.");
+  }
+  if (password.length < 8 || password.length > 256) {
+    throw new AuthError(400, "Use 8 to 256 characters for your password.");
   }
   const passwordHash = hashPassword(password);
   return transaction(() => {
     if (!registrationOpen()) {
       throw new AuthError(403, "Registration is disabled on this server");
     }
+    const wasEmpty = db.users.size === 0;
     if (db.users.where("email", cleanEmail).length) {
       throw new AuthError(400, "Email is already registered");
     }
-    return insertUser(cleanEmail, passwordHash);
+    const userId = insertUser(cleanEmail, passwordHash);
+    if (wasEmpty && process.env.CUTSO_ALLOW_REGISTRATION !== "1") {
+      db.settings.set(1, { ...db.siteSettings, allow_registration: false });
+    }
+    return userId;
   });
 }
 
 export function login(email: string, password: string): number | null {
+  if (
+    typeof email !== "string" ||
+    typeof password !== "string" ||
+    email.length > 320 ||
+    password.length === 0 ||
+    password.length > 256
+  ) {
+    return null;
+  }
   const cleanEmail = email.trim().toLowerCase();
   const user = db.users.where("email", cleanEmail)[0];
   return user && verifyPassword(password, user.password_hash) ? user.id : null;
@@ -128,7 +148,12 @@ export function updateProfile(userId: number, input: {
     const changingCredentials = email !== user.email || input.new_password !== undefined;
     let token: string | undefined;
     if (changingCredentials) {
-      if (typeof input.current_password !== "string" || !verifyPassword(input.current_password, user.password_hash)) {
+      if (
+        typeof input.current_password !== "string" ||
+        input.current_password.length === 0 ||
+        input.current_password.length > 256 ||
+        !verifyPassword(input.current_password, user.password_hash)
+      ) {
         throw new AuthError(403, "The current password is incorrect.", "profile_incorrect_password");
       }
       if (email !== user.email && db.users.where("email", email).length) {

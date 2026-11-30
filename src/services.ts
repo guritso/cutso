@@ -17,8 +17,22 @@ import { assertVideoSourceUrl, fetchMediaUrl, getMediaProxyUrl, isPlatformVideoU
 import { assertSafeExternalUrl, extractYouTubeId } from "./net.js";
 import { getProvider, type PublishResult } from "./providers.js";
 import { renderClip } from "./render.js";
-import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, reframeExternally, sanitizeSmartFraming, SMART_FRAMING_REVISION } from "./smartFraming.js";
+import { analyzeFraming, DEFAULT_FACE_MIN_HEIGHT, DEFAULT_MIN_SEGMENT, reframeExternally, SMART_FRAMING_REVISION } from "./smartFraming.js";
 import { selectClips, type SelectedClip } from "./select.js";
+import { clipView, resolveClipCreditsText, sanitizeClipOptions } from "./clipOptions.js";
+import {
+  buildTranscriptFromPlainText,
+  decodeXmlEntities,
+  parseSubtitleFileToTranscript,
+  patchTranscriptSegments,
+} from "./transcriptUtils.js";
+import {
+  getAiGenerationError,
+  getRenderWarnings,
+  sanitizeErrorForUser,
+  sanitizeMessageForUser,
+  sanitizeWarningForUser,
+} from "./userSanitize.js";
 import {
   getDefaultTranscribeConcurrency,
   getTranscribeConcurrency as getTranscribePoolConcurrency,
@@ -51,6 +65,18 @@ import {
   type Video,
 } from "./store.js";
 import { parseYouTubeJson3 } from "./youtubeCaptions.js";
+
+export {
+  buildTranscriptFromPlainText,
+  getAiGenerationError,
+  getRenderWarnings,
+  patchTranscriptSegments,
+  resolveClipCreditsText,
+  sanitizeClipOptions,
+  sanitizeErrorForUser,
+  sanitizeMessageForUser,
+  sanitizeWarningForUser,
+};
 
 const execFileAsync = promisify(execFile);
 const stateEmitter = new EventEmitter();
@@ -641,18 +667,6 @@ export interface MediaProbe {
   thumbnail_url: string | null;
   thumbnail_proxy_url?: string | null;
   is_live?: boolean;
-}
-
-function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function parseIsoDuration(iso: string): number {
@@ -2006,77 +2020,6 @@ export function findRenderJob(renderId: string): Job | undefined {
   return findEntityJob("render", renderId);
 }
 
-const INTERNAL_TOOL_PATTERN =
-  /(yt-dlp|faster-whisper|whisper|bgutil|ffprobe|ffmpeg|opencv|POT provider|ENOENT|EACCES|spawn |\/tmp\/|\/app\/|cookies_u\d+|Traceback \(most recent call last\)|ModuleNotFoundError|API_KEY_INVALID|API key not valid)/i;
-
-export function sanitizeMessageForUser(msg: string | null | undefined): string | null {
-  if (!msg) return null;
-  let s = String(msg).trim();
-  if (!s) return null;
-  s = s.replace(/\s*\(Whisper\)/gi, "");
-  if (/^selecting clips with .+$/i.test(s)) return "selecting best clips";
-  if (/^fetching YouTube captions$/i.test(s)) return "fetching captions";
-  if (/^YouTube captions loaded$/i.test(s)) return "captions loaded";
-  if (/^resuming download after server restart$/i.test(s)) return "resuming download";
-  if (/^resuming transcription after server restart$/i.test(s)) return "resuming transcription";
-  if (/^resuming clip selection after server restart$/i.test(s)) return "resuming clip selection";
-  if (/^paused for server update; will resume on startup$/i.test(s)) return "queued";
-  if (INTERNAL_TOOL_PATTERN.test(s)) return "processing";
-  return s;
-}
-
-export function sanitizeErrorForUser(err: string | null | undefined): string | null {
-  if (!err) return null;
-  const s = String(err).trim();
-  if (!s) return null;
-  if (/^Could not download video:/i.test(s)) return "Could not download video.";
-  if (/^local transcription failed:/i.test(s)) return "Audio transcription failed.";
-  if (/^ffmpeg failed:/i.test(s)) return "Video processing failed.";
-  if (/^failed to extract audio:/i.test(s)) return "Audio extraction failed.";
-  if (INTERNAL_TOOL_PATTERN.test(s)) return "Processing failed on server.";
-  return s;
-}
-
-export function sanitizeWarningForUser(warn: string | null | undefined): string | null {
-  if (!warn) return null;
-  const parts = String(warn)
-    .replace(
-      /(^| · )(?:(?! · )[\s\S])+? failed \([\s\S]*?\); generated clips using automatic mode\.(?= · |$)/gi,
-      "$1AI could not generate clips. Clips were generated automatically."
-    )
-    .split(" · ")
-    .map((part) => {
-      const p = part.trim();
-      if (!p) return null;
-      if (/^local transcription failed:/i.test(p)) {
-        return /using YouTube captions/i.test(p)
-          ? "Captions loaded automatically."
-          : "Audio transcription failed.";
-      }
-      if (/video file missing on disk after server restart/i.test(p)) {
-        return "Original video is unavailable on the server; import it again.";
-      }
-      if (INTERNAL_TOOL_PATTERN.test(p)) return "Automatic processing warning.";
-      return p;
-    })
-    .filter((p): p is string => Boolean(p));
-  return parts.length ? parts.join(" · ") : null;
-}
-
-export function getRenderWarnings(render: Render, includeDetails: boolean): string[] {
-  const warnings = render.warnings ?? [];
-  if (includeDetails) return warnings;
-  return [...new Set(warnings.map((warning) =>
-    /^smart_framing (?:indisponível|unavailable):/i.test(warning.trim())
-      ? "Smart framing was unavailable. The clip was rendered with standard framing."
-      : "Automatic processing warning."
-  ))];
-}
-
-export function getAiGenerationError(error: string | null, includeDetails: boolean): string | null {
-  return error && !includeDetails ? "AI could not generate clips." : error;
-}
-
 export function buildGenericVideoLogs(video: Video, job?: Job): JobLogEntry[] {
   const baseTs = job?.created_at ?? video.created_at;
   const logs: JobLogEntry[] = [
@@ -2604,195 +2547,6 @@ async function transcribeMedia(
   return { transcript: { language: "und", duration, source: "none", segments: [] }, warning };
 }
 
-export function buildTranscriptFromPlainText(
-  text: string,
-  duration: number
-): Transcript {
-  const cleaned = text.replace(/\r\n/g, "\n").trim();
-  const safeDur = Math.max(10, duration || 60);
-  if (!cleaned) return { language: "und", duration: safeDur, source: "none", segments: [] };
-
-  const lines = cleaned
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  // Support optional [mm:ss] or [hh:mm:ss] prefix per line
-  const timestamped: Array<{ start?: number; text: string }> = lines.map((line) => {
-    const m = line.match(/^\[?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\.\d+)?\]?\s+(.+)$/);
-    if (m) {
-      const h = m[1] ? Number(m[1]) : 0;
-      const min = Number(m[2]);
-      const sec = Number(m[3]);
-      return { start: h * 3600 + min * 60 + sec, text: m[4].trim() };
-    }
-    return { text: line };
-  });
-
-  const segments: TranscriptSegment[] = [];
-  const hasTimestamps = timestamped.some((t) => typeof t.start === "number");
-
-  if (hasTimestamps) {
-    for (let i = 0; i < timestamped.length; i++) {
-      const cur = timestamped[i];
-      const start = cur.start ?? (i === 0 ? 0 : segments[segments.length - 1]?.end ?? 0);
-      const nextStart = timestamped[i + 1]?.start;
-      const end =
-        typeof nextStart === "number" && nextStart > start
-          ? nextStart
-          : Math.min(safeDur, start + Math.max(2, cur.text.split(/\s+/).length * 0.45));
-      const wordsArr = cur.text.split(/\s+/).filter(Boolean);
-      const wDur = (end - start) / Math.max(wordsArr.length, 1);
-      segments.push({
-        start,
-        end,
-        text: cur.text,
-        words: wordsArr.map((w, wi) => ({
-          w,
-          start: start + wi * wDur,
-          end: start + (wi + 1) * wDur,
-        })),
-      });
-    }
-  } else {
-    const totalChars = lines.reduce((acc, l) => acc + l.length, 0) || 1;
-    let cursor = 0;
-    for (const line of lines) {
-      const start = (cursor / totalChars) * safeDur;
-      cursor += line.length;
-      const end = Math.max(start + 0.5, (cursor / totalChars) * safeDur);
-      const wordsArr = line.split(/\s+/).filter(Boolean);
-      const wDur = (end - start) / Math.max(wordsArr.length, 1);
-      segments.push({
-        start: Math.round(start * 100) / 100,
-        end: Math.round(end * 100) / 100,
-        text: line,
-        words: wordsArr.map((w, wi) => ({
-          w,
-          start: start + wi * wDur,
-          end: start + (wi + 1) * wDur,
-        })),
-      });
-    }
-  }
-
-  return {
-    language: "und",
-    duration: Math.max(safeDur, segments[segments.length - 1]?.end ?? safeDur),
-    source: "manual",
-    segments,
-  };
-}
-
-function splitWordPunct(token: string): { lead: string; core: string; trail: string } {
-  const m = token.match(/^([^\p{L}\p{N}]*)([\p{L}\p{N}'’.-]+?)([^\p{L}\p{N}]*)$/u);
-  if (m) return { lead: m[1], core: m[2], trail: m[3] };
-  return { lead: "", core: token, trail: "" };
-}
-
-/**
- * Apply word and phrase replacements to the transcript while preserving
- * the original word-level timestamps generated by Whisper as much as possible.
- */
-export function patchTranscriptSegments(
-  transcript: Transcript,
-  replacements: Array<{ find: string; replace: string }>
-): { transcript: Transcript; replacements_applied: number } {
-  const cloned: Transcript = {
-    language: transcript.language || "und",
-    duration: transcript.duration || 0,
-    source: transcript.source || "manual",
-    segments: (transcript.segments || []).map((seg) => ({
-      start: seg.start,
-      end: seg.end,
-      text: seg.text,
-      words: (seg.words || []).map((w) => ({ ...w })),
-    })),
-  };
-
-  let totalApplied = 0;
-
-  for (const rawRule of replacements) {
-    const findStr = String(rawRule?.find || "").trim();
-    const replaceStr = String(rawRule?.replace ?? "").trim();
-    if (!findStr) continue;
-
-    const findTokens = findStr.split(/\s+/).filter(Boolean);
-    const repTokens = replaceStr ? replaceStr.split(/\s+/).filter(Boolean) : [];
-    const findCores = findTokens.map((t) => splitWordPunct(t).core.toLowerCase() || t.toLowerCase());
-    const findExacts = findTokens.map((t) => t.toLowerCase());
-
-    for (const seg of cloned.segments) {
-      if (seg.words.length === 0) {
-        const parts = seg.text.trim().split(/\s+/).filter(Boolean);
-        const wDur = (seg.end - seg.start) / Math.max(parts.length, 1);
-        seg.words = parts.map((p, idx) => ({
-          w: p,
-          start: seg.start + idx * wDur,
-          end: seg.start + (idx + 1) * wDur,
-        }));
-      }
-
-      const words = seg.words;
-      if (words.length >= findTokens.length && findTokens.length > 0) {
-        const nextWords: TranscriptWord[] = [];
-        let i = 0;
-        let segChanged = false;
-        while (i < words.length) {
-          let matched = false;
-          if (i + findTokens.length <= words.length) {
-            matched = true;
-            for (let k = 0; k < findTokens.length; k++) {
-              const cand = words[i + k].w.trim();
-              const candCore = splitWordPunct(cand).core.toLowerCase();
-              if (cand.toLowerCase() !== findExacts[k] && candCore !== findCores[k]) {
-                matched = false;
-                break;
-              }
-            }
-          }
-
-          if (matched) {
-            const first = words[i];
-            const last = words[i + findTokens.length - 1];
-            const leadPunct = splitWordPunct(first.w.trim()).lead;
-            const trailPunct = splitWordPunct(last.w.trim()).trail;
-            const spanStart = first.start;
-            const spanEnd = Math.max(first.start + 0.04, last.end);
-
-            if (repTokens.length > 0) {
-              const step = (spanEnd - spanStart) / repTokens.length;
-              for (let r = 0; r < repTokens.length; r++) {
-                let tok = repTokens[r];
-                if (r === 0 && leadPunct && !tok.startsWith(leadPunct)) tok = `${leadPunct}${tok}`;
-                if (r === repTokens.length - 1 && trailPunct && !tok.endsWith(trailPunct)) tok = `${tok}${trailPunct}`;
-                nextWords.push({
-                  w: tok,
-                  start: spanStart + r * step,
-                  end: Math.max(spanStart + r * step + 0.02, spanStart + (r + 1) * step),
-                });
-              }
-            }
-            i += findTokens.length;
-            totalApplied++;
-            segChanged = true;
-          } else {
-            nextWords.push(words[i]);
-            i++;
-          }
-        }
-        if (segChanged) {
-          seg.words = nextWords;
-          seg.text = nextWords.map((w) => w.w).join(" ").trim();
-        }
-      }
-    }
-  }
-
-  cloned.segments = cloned.segments.filter((s) => s.text.length > 0);
-  return { transcript: cloned, replacements_applied: totalApplied };
-}
-
 export async function fetchSafeImageBuffer(
   url: string,
   refererUrl?: string
@@ -2959,97 +2713,6 @@ async function tryDownloadDirectMedia(
   } finally {
     outStream?.destroy();
     fs.rmSync(partPath, { force: true });
-  }
-}
-
-function parseVttTimestamp(ts: string): number {
-  const parts = ts.trim().replace(",", ".").split(":");
-  if (parts.length === 3) {
-    return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
-  }
-  if (parts.length === 2) {
-    return Number(parts[0]) * 60 + Number(parts[1]);
-  }
-  return Number(ts) || 0;
-}
-
-function parseSubtitleFileToTranscript(
-  filePath: string,
-  fallbackDuration: number
-): Transcript | null {
-  try {
-    const raw = fs.readFileSync(filePath, "utf-8");
-    const ext = path.extname(filePath).toLowerCase();
-    const base = path.basename(filePath);
-    const langMatch = base.match(/\.([a-zA-Z0-9-]+)\.(json3|srv1|vtt|srt)$/i);
-    const language = langMatch?.[1].replace(/-orig$/, "") || "und";
-    if (ext === ".json3") return parseYouTubeJson3(raw, language, fallbackDuration);
-    const segments: TranscriptSegment[] = [];
-
-    if (ext === ".srv1" || raw.includes("<text ")) {
-      const re = /<text start="([\d.]+)" dur="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(raw)) !== null) {
-        const start = Number(m[1]);
-        const dur = Number(m[2]);
-        const text = decodeXmlEntities(m[3]);
-        if (!text) continue;
-        const end = start + Math.max(0.2, dur);
-        const wordsArr = text.split(/\s+/).filter(Boolean);
-        const wDur = (end - start) / Math.max(wordsArr.length, 1);
-        segments.push({
-          start,
-          end,
-          text,
-          words: wordsArr.map((w, i) => ({
-            w,
-            start: start + i * wDur,
-            end: start + (i + 1) * wDur,
-          })),
-        });
-      }
-    } else {
-      // WebVTT and SRT share the same cue structure.
-      const blocks = raw.replace(/\r\n/g, "\n").split(/\n{2,}/);
-      for (const block of blocks) {
-        const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
-        const timeIdx = lines.findIndex((l) => l.includes("-->"));
-        if (timeIdx === -1) continue;
-        const [rawStart, rawEnd] = lines[timeIdx].split("-->").map((s) => s.trim().split(/\s+/)[0]);
-        const start = parseVttTimestamp(rawStart);
-        const end = Math.max(start + 0.2, parseVttTimestamp(rawEnd));
-        const text = lines
-          .slice(timeIdx + 1)
-          .join(" ")
-          .replace(/<[^>]+>/g, "")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!text || (segments.length > 0 && segments[segments.length - 1].text === text)) continue;
-        const wordsArr = text.split(/\s+/).filter(Boolean);
-        const wDur = (end - start) / Math.max(wordsArr.length, 1);
-        segments.push({
-          start,
-          end,
-          text,
-          words: wordsArr.map((w, i) => ({
-            w,
-            start: start + i * wDur,
-            end: start + (i + 1) * wDur,
-          })),
-        });
-      }
-    }
-
-    if (!segments.length) return null;
-    return {
-      language,
-      duration: Math.max(fallbackDuration || 0, segments[segments.length - 1].end),
-      source: "youtube",
-      caption_format: ext.slice(1),
-      segments,
-    };
-  } catch {
-    return null;
   }
 }
 
@@ -4917,104 +4580,6 @@ export function listClips(
     return rows.sort((a, b) => a.start - b.start || a.end - b.end);
   }
   return rows.sort((a, b) => b.score - a.score);
-}
-
-export function sanitizeClipOptions(
-  raw: Record<string, unknown>,
-  base?: ClipRenderOptions
-): ClipRenderOptions {
-  const out: ClipRenderOptions = { ...(base || {}) };
-  sanitizeSmartFraming(raw, out);
-  if (raw.mode !== undefined && raw.mode !== null) {
-    const mode = String(raw.mode);
-    if (!["fill", "blur"].includes(mode)) {
-      throw new Error("Framing mode must be fill or blur.");
-    }
-    out.mode = mode as "fill" | "blur";
-  }
-  if (raw.caption_style !== undefined && raw.caption_style !== null) {
-    const cs = String(raw.caption_style);
-    if (!["yellow", "white", "violet"].includes(cs)) {
-      throw new Error("Choose a supported caption style.");
-    }
-    out.caption_style = cs as "yellow" | "white" | "violet";
-  }
-  if (raw.caption_position != null) {
-    const position = raw.caption_position;
-    if (position !== "auto" && position !== "bottom" && position !== "center") throw new Error("invalid caption_position");
-    out.caption_position = position;
-  }
-  if (raw.caption_size !== undefined && raw.caption_size !== null) {
-    const csz = String(raw.caption_size);
-    if (!["sm", "md", "lg", "xl"].includes(csz)) {
-      throw new Error("Choose a supported caption size.");
-    }
-    out.caption_size = csz as "sm" | "md" | "lg" | "xl";
-  }
-  if (raw.title_position !== undefined && raw.title_position !== null) {
-    const tp = String(raw.title_position);
-    if (!["top", "center", "bottom"].includes(tp)) {
-      throw new Error("Choose a supported title position.");
-    }
-    out.title_position = tp as "top" | "center" | "bottom";
-  }
-  if (raw.title_duration !== undefined && raw.title_duration !== null) {
-    const td = String(raw.title_duration);
-    if (!["always", "start"].includes(td)) {
-      throw new Error("Choose a supported title duration.");
-    }
-    out.title_duration = td as "always" | "start";
-  }
-  if (raw.title_background !== undefined && raw.title_background !== null) {
-    const tb = String(raw.title_background);
-    if (!["none", "dark", "accent"].includes(tb)) {
-      throw new Error("Choose a supported title background.");
-    }
-    out.title_background = tb as "none" | "dark" | "accent";
-  }
-  if (raw.crop_x !== undefined && raw.crop_x !== null) {
-    const cx = Number(raw.crop_x);
-    if (!Number.isFinite(cx) || cx < 0 || cx > 1) {
-      throw new Error("crop_x must be between 0.0 and 1.0");
-    }
-    out.crop_x = cx;
-  }
-  if (raw.captions !== undefined && raw.captions !== null) {
-    out.captions = Boolean(raw.captions);
-  }
-  if (raw.uppercase !== undefined && raw.uppercase !== null) {
-    out.uppercase = Boolean(raw.uppercase);
-  }
-  if (raw.show_title !== undefined && raw.show_title !== null) {
-    out.show_title = Boolean(raw.show_title);
-  }
-  if (raw.show_credits !== undefined && raw.show_credits !== null) {
-    out.show_credits = Boolean(raw.show_credits);
-  }
-  if (raw.credits_text !== undefined && raw.credits_text !== null) {
-    out.credits_text = String(raw.credits_text).trim().slice(0, 80);
-  }
-  return out;
-}
-
-export function resolveClipCreditsText(video: Video, explicit?: string): string {
-  const custom = String(explicit || "").trim().slice(0, 80);
-  if (custom) return custom;
-  const author = String(video.author || "").trim();
-  const generic = ["imported from url", "importado por link", "local file", "arquivo local", "link externo", "external link"];
-  if (author && !generic.includes(author.toLowerCase())) {
-    return `Credits: ${author}`.slice(0, 80);
-  }
-  return "";
-}
-
-function clipView(clip: Clip, video?: Video): Clip {
-  const { layout_key, ...fields } = clip;
-  return {
-    ...fields,
-    smart_framing: clip.options?.smart_framing ?? video?.options.smart_framing ?? "off",
-    layout: clip.layout ?? null,
-  };
 }
 
 export function updateClip(c: Clip, body: Record<string, unknown>): Clip {

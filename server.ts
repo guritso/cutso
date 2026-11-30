@@ -15,7 +15,8 @@ import {
   testServerDefaultAiConfig,
   testUserAiConfig,
 } from "./src/ai.js";
-import { COOKIES_FILE, PORT, RENDERS_DIR, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
+import { COOKIES_FILE, MAX_UPLOAD_BYTES, PORT, RENDERS_DIR, TRUST_PROXY, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
+import { SlidingWindowRateLimiter, getClientIp } from "./src/rateLimit.js";
 import {
   checkPotProvider,
   addCookieEntry,
@@ -54,7 +55,7 @@ ensureDirs();
 loadStore();
 
 const app = express();
-app.set("trust proxy", true);
+app.set("trust proxy", TRUST_PROXY);
 app.disable("x-powered-by");
 app.set("json escape", true);
 
@@ -151,7 +152,28 @@ app.use("/api", (req, res, next) => {
   res.status(403).json({ detail: "request blocked by origin check" });
 });
 
-const upload = multer({ dest: UPLOADS_DIR });
+const upload = multer({
+  dest: UPLOADS_DIR,
+  limits: {
+    fileSize: MAX_UPLOAD_BYTES,
+    files: 1,
+    fields: 10,
+    fieldSize: 1024 * 1024,
+  },
+});
+
+const registerLimiter = new SlidingWindowRateLimiter(15 * 60_000, 20);
+const loginIpLimiter = new SlidingWindowRateLimiter(15 * 60_000, 40);
+const loginAccountLimiter = new SlidingWindowRateLimiter(15 * 60_000, 10);
+const passwordCheckLimiter = new SlidingWindowRateLimiter(15 * 60_000, 10);
+
+function sendRateLimited(res: Response, retryAfterSeconds: number): void {
+  res.setHeader("Retry-After", String(retryAfterSeconds));
+  res.status(429).json({
+    detail: "Too many attempts. Please try again later.",
+    code: "rate_limited",
+  });
+}
 
 interface AuthedRequest extends Request {
   uid?: number;
@@ -361,6 +383,11 @@ app.post("/api/system/maintenance", currentUser, requireAdmin, (req: AuthedReque
 
 app.post("/api/auth/register", (req, res) => {
   noStore(res);
+  const rate = registerLimiter.consume(getClientIp(req));
+  if (!rate.allowed) {
+    sendRateLimited(res, rate.retryAfterSeconds);
+    return;
+  }
   try {
     const email = String(req.body?.email || "");
     const password = String(req.body?.password || "");
@@ -383,13 +410,27 @@ app.post("/api/auth/register", (req, res) => {
 
 app.post("/api/auth/login", (req, res) => {
   noStore(res);
+  const ip = getClientIp(req);
+  const ipRate = loginIpLimiter.consume(ip);
+  if (!ipRate.allowed) {
+    sendRateLimited(res, ipRate.retryAfterSeconds);
+    return;
+  }
   const email = String(req.body?.email || "");
   const password = String(req.body?.password || "");
+  const accountKey = `${ip}:${email.trim().toLowerCase()}`;
+  const acctRate = loginAccountLimiter.check(accountKey);
+  if (!acctRate.allowed) {
+    sendRateLimited(res, acctRate.retryAfterSeconds);
+    return;
+  }
   const uid = auth.login(email, password);
   if (uid === null) {
+    loginAccountLimiter.recordFailure(accountKey);
     res.status(401).json({ detail: "incorrect email or password" });
     return;
   }
+  loginAccountLimiter.reset(accountKey);
   const token = auth.makeToken(uid);
   setSessionCookie(req, res, token);
   res.json({
@@ -443,12 +484,26 @@ app.get("/api/profile", currentUser, (req: AuthedRequest, res) => {
 
 app.patch("/api/profile", currentUser, (req: AuthedRequest, res) => {
   noStore(res);
+  const body = req.body ?? {};
+  const changingCredentials = body.email !== undefined || body.new_password !== undefined;
+  const rateKey = `user:${req.uid!}`;
+  if (changingCredentials) {
+    const rate = passwordCheckLimiter.check(rateKey);
+    if (!rate.allowed) {
+      sendRateLimited(res, rate.retryAfterSeconds);
+      return;
+    }
+  }
   try {
-    const { user, token } = auth.updateProfile(req.uid!, req.body ?? {});
+    const { user, token } = auth.updateProfile(req.uid!, body);
+    if (changingCredentials) passwordCheckLimiter.reset(rateKey);
     if (token) setSessionCookie(req, res, token);
     res.json({ ...publicProfile(user), ...(token ? { token } : {}) });
   } catch (error) {
     if (error instanceof auth.AuthError) {
+      if (error.code === "profile_incorrect_password") {
+        passwordCheckLimiter.recordFailure(rateKey);
+      }
       res.status(error.status).json({ detail: error.message, code: error.code });
       return;
     }
@@ -458,13 +513,26 @@ app.patch("/api/profile", currentUser, (req: AuthedRequest, res) => {
 
 app.delete("/api/profile", currentUser, (req: AuthedRequest, res) => {
   noStore(res);
+  const rateKey = `user:${req.uid!}`;
+  const rate = passwordCheckLimiter.check(rateKey);
+  if (!rate.allowed) {
+    sendRateLimited(res, rate.retryAfterSeconds);
+    return;
+  }
   try {
     transaction(() => {
       const user = db.users.get(req.uid!)!;
       const password = req.body?.current_password;
-      if (typeof password !== "string" || !auth.verifyPassword(password, user.password_hash)) {
+      if (
+        typeof password !== "string" ||
+        password.length === 0 ||
+        password.length > 256 ||
+        !auth.verifyPassword(password, user.password_hash)
+      ) {
+        passwordCheckLimiter.recordFailure(rateKey);
         throw new auth.AuthError(403, "The current password is incorrect.", "profile_incorrect_password");
       }
+      passwordCheckLimiter.reset(rateKey);
       deleteUserAccount(user.id);
     });
     clearSessionCookies(res);
@@ -538,6 +606,11 @@ app.post("/api/videos", currentUser, async (req: AuthedRequest, res) => {
 app.post("/api/videos/upload", currentUser, upload.single("file"), async (req: AuthedRequest, res) => {
   if (!req.file) {
     res.status(400).json({ detail: "missing file" });
+    return;
+  }
+  if (req.file.size <= 0) {
+    fs.rmSync(req.file.path, { force: true });
+    res.status(400).json({ detail: "uploaded file is empty" });
     return;
   }
   try {
@@ -1491,10 +1564,21 @@ app.use((req: Request, res: Response) => {
   res.status(404).json({ error: "not_found", detail: "Route not found" });
 });
 
-// Error handler for helper throws (e.g. ownVideo/ownClip 404) and unexpected errors
-app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, next: NextFunction) => {
+// Error handler for helper throws (e.g. ownVideo/ownClip 404), Multer limits, and unexpected errors
+app.use((err: Error & { status?: number; type?: string; code?: string }, req: Request, res: Response, next: NextFunction) => {
+  if (req.file?.path) {
+    fs.rmSync(req.file.path, { force: true });
+  }
   if (res.headersSent) {
     next(err);
+    return;
+  }
+  if (err instanceof multer.MulterError) {
+    const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+    const detail = err.code === "LIMIT_FILE_SIZE"
+      ? "Uploaded file exceeds the server size limit."
+      : err.message || "Invalid upload request.";
+    res.status(status).json({ detail, code: err.code.toLowerCase() });
     return;
   }
   const status = err.status && err.status >= 400 && err.status < 600 ? err.status : 500;

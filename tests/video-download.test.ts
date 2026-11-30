@@ -28,6 +28,7 @@ test("URL jobs reuse eligible media and preserve download failure details", asyn
   });
   process.env.CUTSO_DATA = directory;
   process.env.CUTSO_PYTHON = path.join(bin, "python-fixture");
+  process.env.CUTSO_ALLOW_REGISTRATION = "1";
   process.env.CUTSO_MAINTENANCE = "0";
   process.env.CUTSO_POT_PROVIDER_URL = "https://pot.example.test";
   process.env.PATH = bin + path.delimiter + process.env.PATH;
