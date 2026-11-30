@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assertSafeExternalUrl } from "./net.js";
-import { ScheduleNChillProvider } from "./scheduleNChill.js";
+import { ScheduleNChillProvider, SCHEDULE_N_CHILL_TIKTOK_PRIVACY } from "./scheduleNChill.js";
 import type { Account, Post, PublishingChannel } from "./store.js";
 
 export interface ProviderField {
@@ -780,7 +780,11 @@ export function resolvePostChannels(account: Account, channelIds: unknown): Pick
   }
 
   return {
-    channels: matched.map(({ id, identifier, name }) => ({ id, identifier, name })),
+    channels: matched.map(({ id, identifier, name }) => ({
+      id, identifier, name,
+      ...(provider === ScheduleNChillProvider && identifier === "tiktok"
+        ? { privacy_level: SCHEDULE_N_CHILL_TIKTOK_PRIVACY } : {}),
+    })),
     network: matched.map((channel) => channel.identifier).join(", "),
   };
 }

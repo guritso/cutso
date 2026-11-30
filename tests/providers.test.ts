@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { getProvider, resolvePostChannels } from "../src/providers.js";
-import { setTikTokPostPrivacy } from "../src/scheduleNChill.js";
 import type { Account } from "../src/models.js";
 
 test("Postiz sends boolean brand disclosure settings for TikTok posts", async (t) => {
@@ -94,24 +93,15 @@ test("Schedule & Chill syncs active accounts across pages and validates channel 
   assert.equal(resolvePostChannels({ ...account, channels: [] }, undefined), null);
 });
 
-test("Schedule & Chill uploads an MP4, sends explicit TikTok privacy and reports partial delivery", async (t) => {
+test("Schedule & Chill defaults TikTok posts to public, preserves saved privacy and reports partial delivery", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-schedule-n-chill-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const videoPath = path.join(directory, "clip.mp4");
   fs.writeFileSync(videoPath, "test video");
 
   let checks = 0;
+  const publishedPrivacy: string[] = [];
   const fetchMock = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    if (url === "https://schedulenchill.com/mcp") {
-      assert.deepEqual(JSON.parse(String(init.body)).params, {
-        name: "get_tiktok_creator_info", arguments: { account_id: 3 },
-      });
-      return Response.json({ result: { isError: false, content: [{ type: "text", text: JSON.stringify({
-        account_id: 3, can_post: true, max_video_post_duration_sec: 60,
-        privacy_level_options: ["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS"],
-        publishable_privacy_levels: ["SELF_ONLY"],
-      }) }] } });
-    }
     assert.equal(new Headers(init.headers).get("Accept"), "application/json");
     if (url === `${scheduleNChillApi}/media`) {
       assert.equal(init.method, "POST");
@@ -123,10 +113,12 @@ test("Schedule & Chill uploads an MP4, sends explicit TikTok privacy and reports
     }
     if (url === `${scheduleNChillApi}/posts`) {
       assert.equal(init.method, "POST");
+      const privacy = publishedPrivacy.length ? "SELF_ONLY" : "PUBLIC_TO_EVERYONE";
       assert.deepEqual(JSON.parse(String(init.body)), {
         content: "Title\n\nCaption", account_ids: [1, 3], media_ids: [41], publish_now: true,
-        platform_options: [{ account_id: 3, options: { privacy_level: "SELF_ONLY" } }],
+        platform_options: [{ account_id: 3, options: { privacy_level: privacy } }],
       });
+      publishedPrivacy.push(privacy);
       return Response.json({ id: 55, status: "scheduled" }, { status: 201 });
     }
     assert.equal(url, `${scheduleNChillApi}/posts/55`);
@@ -148,16 +140,18 @@ test("Schedule & Chill uploads an MP4, sends explicit TikTok privacy and reports
     id: "connection", user_id: 1, label: provider.name, provider: provider.id,
     network: "", channels, credentials: JSON.stringify(credentials), created_at: 1,
   };
-  await assert.rejects(provider.publish(videoPath, "Title", "Caption", credentials, "", null, channels), /Choose who can view/);
-  assert.equal(fetchMock.mock.callCount(), 0);
-  await assert.rejects(setTikTokPostPrivacy(account, channels, { "3": "MUTUAL_FOLLOW_FRIENDS" }, 60), /Choose who can view/);
-  await setTikTokPostPrivacy(account, channels, { "3": "SELF_ONLY" }, 60);
+  assert.deepEqual(resolvePostChannels(account, undefined)?.channels, [
+    channels[0], { ...channels[1], privacy_level: "PUBLIC_TO_EVERYONE" },
+  ]);
   const accepted = await provider.publish(videoPath, "Title", "Caption", credentials, "", null, channels);
   assert.deepEqual(accepted, { id: "55", url: "", pending: true });
   assert.equal((await provider.checkPublishStatus(accepted.id, credentials, channels)).pending, true);
   assert.deepEqual(await provider.checkPublishStatus(accepted.id, credentials, channels), {
     id: "55", url: "https://example.test/video", failed: false, error: "News: Rejected",
   });
+  const legacyPrivateChannels = [channels[0], { ...channels[1], privacy_level: "SELF_ONLY" }];
+  await provider.publish(videoPath, "Title", "Caption", credentials, "", null, legacyPrivateChannels);
+  assert.deepEqual(publishedPrivacy, ["PUBLIC_TO_EVERYONE", "SELF_ONLY"]);
   assert.equal(fetchMock.mock.callCount(), 6);
 });
 

@@ -5,7 +5,6 @@ import * as auth from "./auth.js";
 import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
-import { getTikTokPostingOptions, setTikTokPostPrivacy } from "./scheduleNChill.js";
 import { getProvider, resolvePostChannels } from "./providers.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
@@ -935,19 +934,9 @@ const MCP_TOOLS = [
     },
   },
   {
-    name: "get_tiktok_posting_options",
-    description: "Get the allowed visibility options for a Schedule & Chill TikTok channel. Ask the user to choose before scheduling.",
-    inputSchema: {
-      type: "object",
-      properties: { account_id: { type: "string" }, channel_id: { type: "string" } },
-      required: ["account_id", "channel_id"],
-      additionalProperties: false,
-    },
-  },
-  {
     name: "schedule_post",
     description:
-      "Publishes immediately or schedules a rendered clip to one or more connected accounts. Future scheduled posts stay in Cutso's Schedule queue (status 'scheduled', result null) and are sent to the provider only at the scheduled time.",
+      "Publishes immediately or schedules a rendered clip to one or more connected accounts. Schedule & Chill TikTok posts use public visibility automatically. Future scheduled posts stay in Cutso's Schedule queue (status 'scheduled', result null) and are sent to the provider only at the scheduled time.",
     inputSchema: {
       type: "object",
       properties: {
@@ -959,11 +948,6 @@ const MCP_TOOLS = [
           type: "number",
           description: "Unix timestamp in seconds (optional; omit to publish now. If in the future, Cutso queues it until the scheduled time).",
         },
-        tiktok_privacy: {
-          type: "object",
-          additionalProperties: { type: "string" },
-          description: "Required for each selected Schedule & Chill TikTok channel. Map the channel ID to the user's chosen visibility from get_tiktok_posting_options.",
-        },
         channel_ids: {
           type: "array",
           items: { type: "string" },
@@ -972,13 +956,12 @@ const MCP_TOOLS = [
         targets: {
           type: "array",
           minItems: 1,
-          description: "Optional batch targets to schedule/publish across multiple accounts in one call (overrides account_id/channel_ids/tiktok_privacy).",
+          description: "Optional batch targets to schedule/publish across multiple accounts in one call (overrides account_id/channel_ids).",
           items: {
             type: "object",
             properties: {
               account_id: { type: "string" },
               channel_ids: { type: "array", items: { type: "string" } },
-              tiktok_privacy: { type: "object", additionalProperties: { type: "string" } },
             },
             required: ["account_id"],
             additionalProperties: false,
@@ -1788,12 +1771,6 @@ async function executeMcpTool(
       return { ok: true, account_id: acc.id, channels };
     }
 
-    case "get_tiktok_posting_options": {
-      const account = db.accounts.get(String(args.account_id || ""));
-      if (!account || account.user_id !== uid) throw new Error("account not found");
-      return getTikTokPostingOptions(account, String(args.channel_id || ""));
-    }
-
     case "schedule_post": {
       const r = findOwnedRender(String(args.render_id || ""), uid);
       if (!r) throw new Error("render not found");
@@ -1803,8 +1780,8 @@ async function executeMcpTool(
       }
       const hasTargets = args.targets !== undefined;
       const requested = hasTargets
-        ? (args.targets as Array<{ account_id?: unknown; channel_ids?: unknown; tiktok_privacy?: unknown }>)
-        : [{ account_id: args.account_id, channel_ids: args.channel_ids, tiktok_privacy: args.tiktok_privacy }];
+        ? (args.targets as Array<{ account_id?: unknown; channel_ids?: unknown }>)
+        : [{ account_id: args.account_id, channel_ids: args.channel_ids }];
       if (!Array.isArray(requested) || !requested.length) {
         throw new Error("Select at least one connected channel.");
       }
@@ -1822,7 +1799,6 @@ async function executeMcpTool(
         ) {
           throw new Error("Select at least one connected channel.");
         }
-        await setTikTokPostPrivacy(acc, target.channels, selection.tiktok_privacy, r.duration);
         seen.add(acc.id);
         posts.push({
           id: newId(),

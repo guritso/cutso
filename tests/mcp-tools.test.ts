@@ -114,6 +114,8 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
 
   const scheduleSchema = tools.get("schedule_post")!.inputSchema;
   assert.ok(scheduleSchema.properties.targets);
+  assert.equal(scheduleSchema.properties.tiktok_privacy, undefined);
+  assert.equal(tools.has("get_tiktok_posting_options"), false);
   assert.deepEqual(scheduleSchema.required, ["render_id", "title"]);
 
   // Seed a video with real media file, transcript, and 2 clips
@@ -275,9 +277,9 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
   // schedule_post batch targets (atomic validation + multi-account creation)
   connection
     .prepare(
-      `INSERT INTO accounts (id,user_id,provider,network,label,credentials,created_at)
-       VALUES ('acc-1',?,'webhook','webhook','Hook 1','{"url":"https://example.test/h1"}',1),
-              ('acc-2',?,'webhook','webhook','Hook 2','{"url":"https://example.test/h2"}',1)`
+      `INSERT INTO accounts (id,user_id,provider,network,label,credentials,channels,created_at)
+       VALUES ('acc-1',?,'webhook','webhook','Hook 1','{"url":"https://example.test/h1"}',NULL,1),
+              ('acc-2',?,'schedule-n-chill','tiktok','TikTok','{"api_key":"test-key"}','[{"id":"3","identifier":"tiktok","name":"TikTok"}]',1)`
     )
     .run(reg.id, reg.id);
 
@@ -308,6 +310,10 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
   assert.equal(okBatch.result.structuredContent.ids.length, 2);
   assert.equal(okBatch.result.structuredContent.status, "scheduled");
   assert.equal((connection.prepare("SELECT count(*) AS count FROM posts").get() as { count: number }).count, 2);
+  const tiktokPost = connection.prepare("SELECT channels FROM posts WHERE account_id = 'acc-2'").get();
+  assert.deepEqual(JSON.parse(String(tiktokPost?.channels)), [
+    { id: "3", identifier: "tiktok", name: "TikTok", privacy_level: "PUBLIC_TO_EVERYONE" },
+  ]);
 
   // sync_account rejects providers without channel sync
   const badSync = await mcpCall("tools/call", {
