@@ -196,3 +196,76 @@ test("Schedule & Chill resumes a chunked video upload from the confirmed server 
     `PATCH /media/uploads/session-id?offset=${chunkSize}`, "POST /media/uploads/session-id/complete", "POST /posts",
   ]);
 });
+
+test("WebhookProvider rejects private URLs, disables redirects, and redacts webhook secret in errors", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-webhook-sec-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const videoPath = path.join(directory, "clip.mp4");
+  fs.writeFileSync(videoPath, "test video");
+
+  const provider = getProvider("webhook");
+  assert.ok(provider);
+
+  assert.throws(() => provider.validateCredentials({ url: "http://127.0.0.1:8080/hook" }), /private or local/);
+  assert.throws(() => provider.validateCredentials({ url: "http://169.254.169.254/latest" }), /private or local/);
+
+  await assert.rejects(
+    provider.publish(videoPath, "T", "D", { url: "http://10.0.0.5/hook", secret: "whsec_test_123" }, "qualquer", null),
+    /private or local/
+  );
+
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(init.redirect, "error");
+    return new Response("bad auth whsec_secret_leak_999", { status: 500 });
+  });
+
+  await assert.rejects(
+    provider.publish(
+      videoPath,
+      "Title",
+      "Desc",
+      { url: "https://hooks.example.test/ingest", secret: "whsec_secret_leak_999" },
+      "qualquer",
+      null
+    ),
+    (err: Error) => {
+      assert.match(err.message, /Webhook returned 500/);
+      assert.equal(err.message.includes("whsec_secret_leak_999"), false);
+      assert.ok(err.message.includes("[REDACTED]"));
+      return true;
+    }
+  );
+});
+
+test("YouTubeProvider rejects unsafe or non-HTTPS upstream upload location URLs", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-yt-sec-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const videoPath = path.join(directory, "clip.mp4");
+  fs.writeFileSync(videoPath, "test video");
+
+  const provider = getProvider("youtube");
+  assert.ok(provider);
+
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "https://oauth2.googleapis.com/token") {
+      return Response.json({ access_token: "ya29.test_access_token" });
+    }
+    return new Response("", {
+      status: 200,
+      headers: { location: "http://127.0.0.1:9999/upload" },
+    });
+  });
+
+  await assert.rejects(
+    provider.publish(
+      videoPath,
+      "Title",
+      "Desc",
+      { client_id: "cid", client_secret: "csec", refresh_token: "rtok" },
+      "youtube",
+      null
+    ),
+    /private or local/
+  );
+});
+

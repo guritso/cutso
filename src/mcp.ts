@@ -6,6 +6,7 @@ import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
 import { getProvider, resolvePostChannels } from "./providers.js";
+import { parseAccountCredentials, serializeAccountCredentials } from "./secrets.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
 function sha256(val: string): string {
@@ -1766,9 +1767,9 @@ async function executeMcpTool(
       if (!provider?.syncChannels) {
         throw new Error("channel sync is unavailable for this provider");
       }
-      const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+      const creds = parseAccountCredentials(acc.credentials);
       const channels = await provider.syncChannels(creds);
-      acc.credentials = JSON.stringify(creds);
+      acc.credentials = serializeAccountCredentials(creds);
       acc.channels = channels;
       acc.network = [...new Set(channels.map((c) => c.identifier))].join(", ");
       db.accounts.update(acc);
@@ -1779,7 +1780,8 @@ async function executeMcpTool(
       const r = findOwnedRender(String(args.render_id || ""), uid);
       if (!r) throw new Error("render not found");
       if (r.status !== "completed") throw new Error("render the clip before scheduling");
-      if (args.scheduled_at !== undefined && !Number.isFinite(Number(args.scheduled_at))) {
+      if (args.scheduled_at !== undefined && args.scheduled_at !== null &&
+          (typeof args.scheduled_at !== "number" || !Number.isFinite(args.scheduled_at))) {
         throw new Error("scheduled_at must be a Unix timestamp in seconds");
       }
       const hasTargets = args.targets !== undefined;
@@ -1790,6 +1792,8 @@ async function executeMcpTool(
         throw new Error("Select at least one connected channel.");
       }
       const when = typeof args.scheduled_at === "number" ? args.scheduled_at : now();
+      const postTitle = String(args.title || "").slice(0, 500);
+      const postDescription = String(args.description || "").slice(0, 10000);
       const posts: Array<Parameters<typeof db.posts.set>[1]> = [];
       const seen = new Set<string>();
       for (const selection of requested) {
@@ -1811,8 +1815,8 @@ async function executeMcpTool(
           account_id: acc.id,
           provider: acc.provider,
           ...target,
-          title: String(args.title || ""),
-          description: String(args.description || ""),
+          title: postTitle,
+          description: postDescription,
           scheduled_at: when,
           status: "scheduled",
           result: null,

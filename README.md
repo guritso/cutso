@@ -42,12 +42,19 @@ Full list in [`.env.example`](.env.example). Main options:
 | Variable | Description |
 |---|---|
 | `CUTSO_PUBLIC_URL` | Public HTTPS origin (Instagram publishing, MCP, OAuth) |
-| `CUTSO_SECRET_KEY` | Session cookie signing secret |
+| `CUTSO_SECRET_KEY` | Persistent signing & encryption secret (`openssl rand -hex 32`); do not rotate per deploy |
+| `CUTSO_ENCRYPTION_KEY` | Optional dedicated key for at-rest credential encryption (defaults to `CUTSO_SECRET_KEY`) |
 | `CUTSO_ALLOW_REGISTRATION` | Allow new sign-ups (`1` = open, `0` = locked, empty = auto-close after admin setup) |
 | `CUTSO_MAX_UPLOAD_SIZE` | Max direct upload size (default `2G`) |
 | `CUTSO_TRUST_PROXY` | Reverse proxy trust policy (default `loopback, linklocal, uniquelocal`) |
 | `CUTSO_WHISPER_MODEL` | `tiny`, `base`, `small`, `medium`, or `large-v3` |
 | `CUTSO_VIDEO_HOSTS` | Extra comma-separated HTTPS hostnames for URL imports |
+
+### Production Secret & Storage Notes
+
+- Set a strong, persistent `CUTSO_SECRET_KEY` (for example `openssl rand -hex 32`) before starting in production, and keep it stable across deploys. Regenerating or omitting it invalidates active sessions/signed links on restart; when set (or when `CUTSO_ENCRYPTION_KEY` is set), Cutso automatically encrypts stored publishing tokens, AI API keys, and cookie files at rest in `/data`.
+- Keep `/data` (including `cutso.sqlite` and encrypted backups) restricted to the service user and never expose `/data` over a shared network mount or static file server.
+- Built-in auth/MCP rate limiting runs in memory and protects single-instance deployments; if running multiple replicas behind a load balancer, enforce shared rate limiting at the reverse proxy.
 
 ## License
 

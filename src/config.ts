@@ -134,7 +134,13 @@ export const HAS_EXPLICIT_PUBLIC_URL = normalizedPublic.explicit;
 export const PUBLIC_URL = normalizedPublic.url;
 
 export function ensureDirs(): void {
-  for (const dir of [DATA_DIR, VIDEOS_DIR, RENDERS_DIR, UPLOADS_DIR]) {
-    fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(DATA_DIR, 0o700);
+  } catch {
+    // Ignore chmod failures on filesystems that do not support POSIX permissions.
+  }
+  for (const dir of [VIDEOS_DIR, RENDERS_DIR, UPLOADS_DIR]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 }

@@ -61,6 +61,48 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+const SECRET_CREDENTIAL_KEYS = new Set([
+  "client_secret",
+  "refresh_token",
+  "page_token",
+  "access_token",
+  "api_key",
+  "secret",
+]);
+
+function redactProviderSecrets(
+  text: string,
+  creds: Record<string, string>,
+  extraSecrets: Array<string | undefined> = []
+): string {
+  let out = String(text || "");
+  const secrets = new Set<string>();
+  for (const [k, v] of Object.entries(creds)) {
+    if (SECRET_CREDENTIAL_KEYS.has(k) && typeof v === "string") {
+      const trimmed = v.trim();
+      if (trimmed.length >= 4) secrets.add(trimmed);
+    }
+  }
+  for (const s of extraSecrets) {
+    if (typeof s === "string") {
+      const trimmed = s.trim();
+      if (trimmed.length >= 4) secrets.add(trimmed);
+    }
+  }
+  for (const secret of secrets) {
+    out = out.split(secret).join("[REDACTED]");
+  }
+  return out;
+}
+
+function assertSafeProviderUploadUrl(rawUrl: string): URL {
+  const parsed = assertSafeExternalUrl(rawUrl);
+  if (parsed.protocol !== "https:") {
+    throw new Error("upload URL must use HTTPS");
+  }
+  return parsed;
+}
+
 const youtubeFields: ProviderField[] = [
   { key: "client_id", label: "Client ID", secret: false, help: "" },
   { key: "client_secret", label: "Client secret", secret: true, help: "" },
@@ -91,10 +133,13 @@ const YouTubeProvider: Provider = {
         refresh_token: creds.refresh_token,
         grant_type: "refresh_token",
       }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!tokenRes.ok) {
       throw new Error(
-        "YouTube: failed to refresh token: " + (await tokenRes.text()).slice(0, 200)
+        "YouTube: failed to refresh token: " +
+          redactProviderSecrets((await tokenRes.text()).slice(0, 200), creds)
       );
     }
     const { access_token: tok } = (await tokenRes.json()) as {
@@ -122,20 +167,29 @@ const YouTubeProvider: Provider = {
             selfDeclaredMadeForKids: false,
           },
         }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
       }
     );
     if (!initRes.ok) {
-      throw new Error("YouTube: " + (await initRes.text()).slice(0, 300));
+      throw new Error(
+        "YouTube: " + redactProviderSecrets((await initRes.text()).slice(0, 300), creds, [tok])
+      );
     }
     const uploadUrl = initRes.headers.get("location");
     if (!uploadUrl) throw new Error("YouTube: missing upload URL");
+    assertSafeProviderUploadUrl(uploadUrl);
     const upRes = await fetch(uploadUrl, {
       method: "PUT",
       headers: { "Content-Type": "video/mp4" },
       body: buf,
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
     });
     if (!upRes.ok) {
-      throw new Error("YouTube upload: " + (await upRes.text()).slice(0, 300));
+      throw new Error(
+        "YouTube upload: " + redactProviderSecrets((await upRes.text()).slice(0, 300), creds, [tok])
+      );
     }
     const upJson = (await upRes.json()) as { id: string };
     return {
@@ -171,16 +225,19 @@ const FacebookProvider: Provider = {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ upload_phase: "start", access_token: tok }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!startRes.ok) {
       throw new Error(
-        "Facebook (start): " + (await startRes.text()).slice(0, 300)
+        "Facebook (start): " + redactProviderSecrets((await startRes.text()).slice(0, 300), creds)
       );
     }
     const { video_id: vid, upload_url: upUrl } = (await startRes.json()) as {
       video_id: string;
       upload_url: string;
     };
+    assertSafeProviderUploadUrl(upUrl);
     const buf = fs.readFileSync(videoPath);
     const upRes = await fetch(upUrl, {
       method: "POST",
@@ -190,10 +247,12 @@ const FacebookProvider: Provider = {
         file_size: String(buf.length),
       },
       body: buf,
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
     });
     if (!upRes.ok) {
       throw new Error(
-        "Facebook (upload): " + (await upRes.text()).slice(0, 300)
+        "Facebook (upload): " + redactProviderSecrets((await upRes.text()).slice(0, 300), creds)
       );
     }
     const finRes = await fetch(`${GRAPH_API}/${pid}/video_reels`, {
@@ -206,10 +265,12 @@ const FacebookProvider: Provider = {
         description: `${title}\n\n${description}`.trim().slice(0, 2000),
         access_token: tok,
       }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!finRes.ok) {
       throw new Error(
-        "Facebook (finish): " + (await finRes.text()).slice(0, 300)
+        "Facebook (finish): " + redactProviderSecrets((await finRes.text()).slice(0, 300), creds)
       );
     }
     return { id: vid, url: `https://www.facebook.com/reel/${vid}` };
@@ -257,10 +318,13 @@ const InstagramProvider: Provider = {
         caption: `${title}\n\n${description}`.trim().slice(0, 2200),
         access_token: tok,
       }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!createRes.ok) {
       throw new Error(
-        "Instagram (container): " + (await createRes.text()).slice(0, 300)
+        "Instagram (container): " +
+          redactProviderSecrets((await createRes.text()).slice(0, 300), creds)
       );
     }
     const { id: cid } = (await createRes.json()) as { id: string };
@@ -270,7 +334,8 @@ const InstagramProvider: Provider = {
         `${GRAPH_API}/${cid}?${new URLSearchParams({
           fields: "status_code",
           access_token: tok,
-        })}`
+        })}`,
+        { redirect: "error", signal: AbortSignal.timeout(30_000) }
       );
       const st = (await stRes.json()) as { status_code?: string };
       if (st.status_code === "FINISHED") {
@@ -278,7 +343,9 @@ const InstagramProvider: Provider = {
         break;
       }
       if (st.status_code === "ERROR") {
-        throw new Error("Instagram rejected the video: " + JSON.stringify(st));
+        throw new Error(
+          "Instagram rejected the video: " + redactProviderSecrets(JSON.stringify(st), creds)
+        );
       }
       await sleep(5000);
     }
@@ -289,10 +356,12 @@ const InstagramProvider: Provider = {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ creation_id: cid, access_token: tok }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!pubRes.ok) {
       throw new Error(
-        "Instagram (publish): " + (await pubRes.text()).slice(0, 300)
+        "Instagram (publish): " + redactProviderSecrets((await pubRes.text()).slice(0, 300), creds)
       );
     }
     const { id: mid } = (await pubRes.json()) as { id: string };
@@ -300,7 +369,8 @@ const InstagramProvider: Provider = {
       `${GRAPH_API}/${mid}?${new URLSearchParams({
         fields: "permalink",
         access_token: tok,
-      })}`
+      })}`,
+      { redirect: "error", signal: AbortSignal.timeout(30_000) }
     );
     const link = (await linkRes.json()) as { permalink?: string };
     return { id: mid, url: link.permalink || "" };
@@ -337,11 +407,14 @@ const TikTokProvider: Provider = {
         grant_type: "refresh_token",
         refresh_token: creds.refresh_token,
       }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     const tokenData = (await tokenRes.json()) as { access_token?: string };
     if (!tokenData.access_token) {
       throw new Error(
-        "TikTok: falha ao renovar token: " + JSON.stringify(tokenData).slice(0, 200)
+        "TikTok: falha ao renovar token: " +
+          redactProviderSecrets(JSON.stringify(tokenData).slice(0, 200), creds)
       );
     }
     const tok = tokenData.access_token;
@@ -371,16 +444,21 @@ const TikTokProvider: Provider = {
           total_chunk_count: total,
         },
       }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     const initData = (await initRes.json()) as {
       error?: { code?: string };
       data?: { publish_id: string; upload_url: string };
     };
     if (initData.error?.code && initData.error.code !== "ok") {
-      throw new Error("TikTok (init): " + JSON.stringify(initData).slice(0, 300));
+      throw new Error(
+        "TikTok (init): " + redactProviderSecrets(JSON.stringify(initData).slice(0, 300), creds, [tok])
+      );
     }
     const pid = initData.data!.publish_id;
     const upUrl = initData.data!.upload_url;
+    assertSafeProviderUploadUrl(upUrl);
     for (let i = 0; i < total; i++) {
       const part = buf.subarray(i * chunk, (i + 1) * chunk);
       const start = i * chunk;
@@ -393,9 +471,14 @@ const TikTokProvider: Provider = {
           "Content-Range": `bytes ${start}-${end}/${size}`,
         },
         body: part,
+        redirect: "error",
+        signal: AbortSignal.timeout(120_000),
       });
       if (![200, 201, 206].includes(upRes.status)) {
-        throw new Error("TikTok (upload): " + (await upRes.text()).slice(0, 300));
+        throw new Error(
+          "TikTok (upload): " +
+            redactProviderSecrets((await upRes.text()).slice(0, 300), creds, [tok])
+        );
       }
     }
     for (let i = 0; i < 40; i++) {
@@ -406,6 +489,8 @@ const TikTokProvider: Provider = {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ publish_id: pid }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
       });
       const st = (await stRes.json()) as {
         data?: { status?: string; fail_reason?: string };
@@ -451,6 +536,7 @@ async function syncPostizIntegrations(
     const res = await fetch(`${base}/integrations`, {
       method: "GET",
       headers: { Authorization: apiKey },
+      redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
     if (res.status === 404 && candidates.length > 1 && base === clean) {
@@ -460,7 +546,7 @@ async function syncPostizIntegrations(
       throw new Error("Invalid Postiz API key or missing permission");
     }
     if (!res.ok) {
-      lastErr = `Postiz (${res.status}): ${(await res.text()).slice(0, 200)}`;
+      lastErr = `Postiz (${res.status}): ${redactProviderSecrets((await res.text()).slice(0, 200), { api_key: apiKey })}`;
       throw new Error(lastErr);
     }
     const raw = (await res.json()) as unknown;
@@ -639,9 +725,13 @@ const PostizProvider: Provider = {
       method: "POST",
       headers: { Authorization: key },
       body: fd,
+      redirect: "error",
+      signal: AbortSignal.timeout(120_000),
     });
     if (!upRes.ok) {
-      throw new Error("Postiz (upload): " + (await upRes.text()).slice(0, 600));
+      throw new Error(
+        "Postiz (upload): " + redactProviderSecrets((await upRes.text()).slice(0, 600), creds)
+      );
     }
     const media = (await upRes.json()) as { id?: string; path?: string };
     if (!media?.id || !media?.path) {
@@ -672,9 +762,13 @@ const PostizProvider: Provider = {
           };
         }),
       }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!postRes.ok) {
-      throw new Error("Postiz (post): " + (await postRes.text()).slice(0, 600));
+      throw new Error(
+        "Postiz (post): " + redactProviderSecrets((await postRes.text()).slice(0, 600), creds)
+      );
     }
     const bodyText = await postRes.text();
     let parsedId = bodyText.slice(0, 80);
@@ -716,12 +810,15 @@ const WebhookProvider: Provider = {
   notes:
     "Sends a multipart POST with the 'video' field and text fields title, description and network.",
   validateCredentials(creds) {
-    const url = String(creds.url ?? "");
-    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    const url = String(creds.url ?? "").trim();
+    if (!url) {
       throw new Error("enter the webhook URL");
     }
+    assertSafeExternalUrl(url);
   },
   async publish(videoPath, title, description, creds, network) {
+    const targetUrl = String(creds.url ?? "").trim();
+    assertSafeExternalUrl(targetUrl);
     const buf = fs.readFileSync(videoPath);
     const fd = new FormData();
     fd.append("title", title);
@@ -734,16 +831,22 @@ const WebhookProvider: Provider = {
     );
     const headers: Record<string, string> = {};
     if (creds.secret) headers["X-Cutso-Secret"] = creds.secret;
-    const res = await fetch(creds.url, {
-      method: "POST",
-      headers,
-      body: fd,
-    });
+    let res: globalThis.Response;
+    try {
+      res = await fetch(targetUrl, {
+        method: "POST",
+        headers,
+        body: fd,
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "webhook request failed";
+      throw new Error(redactProviderSecrets(msg, creds));
+    }
     if (res.status >= 300) {
-      const txt = await res.text();
-      throw new Error(
-        `Webhook returned ${res.status}: ${txt.slice(0, 200)}`
-      );
+      const txt = redactProviderSecrets((await res.text()).slice(0, 200), creds);
+      throw new Error(`Webhook returned ${res.status}: ${txt}`);
     }
     return { id: "", url: "", note: `webhook ${res.status}` };
   },

@@ -394,6 +394,7 @@ export function mountOAuthRoutes(app: Express): void {
 
   // OAuth 2.1 Authorization Endpoint: validate and route directly into Cutso's SPA login/consent UI
   app.get("/authorize", (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
     try {
       const q = req.query as Record<string, unknown>;
       const validated = validateAuthorizeRequest(q);

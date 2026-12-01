@@ -47,12 +47,33 @@ import {
 } from "./src/oauth.js";
 import { getOAuthRegistrationPolicy, saveOAuthRegistrationPolicy } from "./src/oauthPolicy.js";
 import { describeProviders, getProvider, resolvePostChannels } from "./src/providers.js";
+import { log } from "./src/log.js";
+import {
+  hasCredentialEncryptionKey,
+  hasPersistentSecretKey,
+  migratePlaintextCredentialsAtRest,
+  parseAccountCredentials,
+  serializeAccountCredentials,
+} from "./src/secrets.js";
 import * as services from "./src/services.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
 import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, recordRenderDownload, transaction, type Account, type Clip, type Post, type Render, type User, type Video } from "./src/store.js";
 
 ensureDirs();
 loadStore();
+migratePlaintextCredentialsAtRest();
+if (!hasPersistentSecretKey()) {
+  log.warn(
+    "security",
+    "CUTSO_SECRET_KEY is not set; using an ephemeral session/signature secret generated for this process. Set a strong persistent CUTSO_SECRET_KEY in production to keep sessions valid across restarts."
+  );
+}
+if (!hasCredentialEncryptionKey()) {
+  log.warn(
+    "security",
+    "No persistent encryption key configured (CUTSO_ENCRYPTION_KEY or CUTSO_SECRET_KEY); stored provider credentials, AI API keys, and cookies remain unencrypted at rest."
+  );
+}
 
 const app = express();
 app.set("trust proxy", TRUST_PROXY);
@@ -194,7 +215,8 @@ function currentUser(req: AuthedRequest, res: Response, next: NextFunction): voi
     typeof authHeader === "string" && authHeader.startsWith("Bearer ")
       ? authHeader.slice(7).trim()
       : undefined;
-  const queryToken = typeof req.query.token === "string" ? req.query.token : undefined;
+  const allowQueryToken = req.method === "GET" || req.method === "HEAD";
+  const queryToken = allowQueryToken && typeof req.query.token === "string" ? req.query.token : undefined;
   const cookieToken = req.cookies?.[auth.COOKIE] as string | undefined;
   const token = bearerToken || queryToken || cookieToken;
   const uid = auth.readToken(token);
@@ -979,13 +1001,24 @@ app.get("/api/accounts", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
+  noStore(res);
   const { provider, network, label, credentials } = req.body || {};
   const p = getProvider(String(provider || ""));
   if (!p) {
     res.status(400).json({ detail: "unknown provider" });
     return;
   }
-  const credsObj = (credentials && typeof credentials === "object" ? { ...credentials } : {}) as Record<string, string>;
+  const rawCreds =
+    credentials && typeof credentials === "object" && !Array.isArray(credentials)
+      ? (credentials as Record<string, unknown>)
+      : {};
+  const allowedKeys = new Set([...p.fields.map((f) => f.key), "privacy", "integration_id"]);
+  const credsObj: Record<string, string> = {};
+  for (const key of allowedKeys) {
+    if (typeof rawCreds[key] === "string") {
+      credsObj[key] = rawCreds[key].trim().slice(0, 4096);
+    }
+  }
   try {
     p.validateCredentials(credsObj);
   } catch (err) {
@@ -994,7 +1027,7 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
   }
 
   let syncedChannels: Account["channels"];
-  let resolvedNetwork = network ? String(network) : null;
+  let resolvedNetwork = network ? String(network).trim().slice(0, 200) : null;
   if (p.syncChannels) {
     try {
       syncedChannels = await p.syncChannels(credsObj);
@@ -1013,8 +1046,8 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
     user_id: req.uid!,
     provider: p.id,
     network: resolvedNetwork,
-    label: String(label || "").trim() || (p.id === "postiz" ? "Postiz" : p.name),
-    credentials: JSON.stringify(credsObj),
+    label: String(label || "").trim().slice(0, 120) || (p.id === "postiz" ? "Postiz" : p.name),
+    credentials: serializeAccountCredentials(credsObj),
     channels: syncedChannels,
     created_at: now(),
   });
@@ -1022,6 +1055,7 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
 });
 
 app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest, res) => {
+  noStore(res);
   const acc = db.accounts.get(String(req.params.accountId));
   if (!acc || acc.user_id !== req.uid) {
     res.status(404).json({ detail: "account not found" });
@@ -1033,9 +1067,9 @@ app.post("/api/accounts/:accountId/sync", currentUser, async (req: AuthedRequest
     return;
   }
   try {
-    const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+    const creds = parseAccountCredentials(acc.credentials);
     const channels = await provider.syncChannels(creds);
-    acc.credentials = JSON.stringify(creds);
+    acc.credentials = serializeAccountCredentials(creds);
     acc.channels = channels;
     acc.network = [...new Set(channels.map((c) => c.identifier))].join(", ");
     db.accounts.update(acc);
@@ -1067,7 +1101,17 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
     res.status(400).json({ detail: "Select at least one connected channel." });
     return;
   }
-  const when = Number.isFinite(scheduled_at) ? scheduled_at : now();
+  if (
+    scheduled_at !== undefined &&
+    scheduled_at !== null &&
+    (typeof scheduled_at !== "number" || !Number.isFinite(scheduled_at))
+  ) {
+    res.status(400).json({ detail: "scheduled_at must be a Unix timestamp in seconds" });
+    return;
+  }
+  const when = typeof scheduled_at === "number" ? scheduled_at : now();
+  const postTitle = String(title || "").slice(0, 500);
+  const postDescription = String(description || "").slice(0, 10000);
   const posts: Post[] = [];
   const seen = new Set<string>();
   for (const selection of requested) {
@@ -1089,8 +1133,8 @@ app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
       account_id: acc.id,
       provider: acc.provider,
       ...target,
-      title: String(title || ""),
-      description: String(description || ""),
+      title: postTitle,
+      description: postDescription,
       scheduled_at: when,
       status: "scheduled",
       result: null,
@@ -1522,6 +1566,7 @@ app.post("/api/oauth/approve", currentUser, (req: AuthedRequest, res) => {
 });
 
 app.post("/api/oauth/deny", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
   try {
     const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
     res.json(denyOAuthAuthorization(body));

@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { assertSafeExternalUrl, fetchPublicUrl } from "./net.js";
+import { decryptSecret, encryptSecret } from "./secrets.js";
 import type { SelectedClip } from "./select.js";
 import { db, now, type AiProviderId, type AnalysisOptions, type Transcript } from "./store.js";
 
@@ -74,12 +75,13 @@ export function maskSecret(key: string): string {
 
 export function getServerDefaultAiConfig(): ResolvedAiConfig | null {
   const panelCfg = db.siteSettings?.default_ai;
-  if (panelCfg && panelCfg.api_key?.trim()) {
+  const apiKey = panelCfg?.api_key ? decryptSecret(panelCfg.api_key, "ai-api-key").trim() : "";
+  if (panelCfg && apiKey) {
     const desc = PROVIDER_BY_ID.get(panelCfg.provider) || AI_PROVIDERS[0];
     return {
       provider: desc.id,
       provider_name: desc.name,
-      api_key: panelCfg.api_key.trim(),
+      api_key: apiKey,
       model: (panelCfg.model || "").trim() || desc.default_model,
       base_url: panelCfg.base_url?.trim() || undefined,
       source: "server",
@@ -92,12 +94,13 @@ export function getServerDefaultAiConfig(): ResolvedAiConfig | null {
 export function resolveAiConfig(userId?: number): ResolvedAiConfig | null {
   if (typeof userId === "number") {
     const saved = db.userAiConfigs.get(userId);
-    if (saved && saved.api_key.trim()) {
+    const apiKey = saved?.api_key ? decryptSecret(saved.api_key, "ai-api-key").trim() : "";
+    if (saved && apiKey) {
       const desc = PROVIDER_BY_ID.get(saved.provider) || AI_PROVIDERS[0];
       return {
         provider: desc.id,
         provider_name: desc.name,
-        api_key: saved.api_key.trim(),
+        api_key: apiKey,
         model: saved.model.trim() || desc.default_model,
         base_url: saved.base_url?.trim() || undefined,
         source: "web",
@@ -228,7 +231,10 @@ function buildValidatedAiInput(
   const desc = PROVIDER_BY_ID.get(provider)!;
 
   const rawKey = readAiApiKey(input.api_key);
-  const apiKey = rawKey || (existing?.provider === provider ? existing.api_key : "");
+  const existingKey = existing?.provider === provider && existing.api_key
+    ? decryptSecret(existing.api_key, "ai-api-key")
+    : "";
+  const apiKey = rawKey || existingKey;
   if (!apiKey) {
     throw new Error("enter the provider API key");
   }
@@ -261,6 +267,7 @@ export function saveUserAiConfig(
   db.userAiConfigs.set(userId, {
     user_id: userId,
     ...validated,
+    api_key: encryptSecret(validated.api_key, "ai-api-key"),
     updated_at: now(),
   });
   return getUserAiPublicInfo(userId);
@@ -279,6 +286,7 @@ export function saveServerDefaultAiConfig(
     ...current,
     default_ai: {
       ...validated,
+      api_key: encryptSecret(validated.api_key, "ai-api-key"),
       updated_at: now(),
     },
   });
@@ -376,11 +384,12 @@ export async function testUserAiConfig(
   candidate?: { provider?: unknown; api_key?: unknown; model?: unknown; base_url?: unknown }
 ): Promise<{ ok: true; provider: AiProviderId; model: string; latency_ms: number }> {
   const userCfg = db.userAiConfigs.get(userId);
-  const saved: ResolvedAiConfig | null = userCfg && userCfg.api_key.trim()
+  const apiKey = userCfg?.api_key ? decryptSecret(userCfg.api_key, "ai-api-key").trim() : "";
+  const saved: ResolvedAiConfig | null = userCfg && apiKey
     ? {
         provider: (PROVIDER_BY_ID.get(userCfg.provider) || AI_PROVIDERS[0]).id,
         provider_name: (PROVIDER_BY_ID.get(userCfg.provider) || AI_PROVIDERS[0]).name,
-        api_key: userCfg.api_key.trim(),
+        api_key: apiKey,
         model: userCfg.model.trim() || (PROVIDER_BY_ID.get(userCfg.provider) || AI_PROVIDERS[0]).default_model,
         base_url: userCfg.base_url?.trim() || undefined,
         source: "web",

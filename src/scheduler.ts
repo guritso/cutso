@@ -3,6 +3,7 @@ import { publicRenderUrl } from "./auth.js";
 import { log } from "./log.js";
 import { getProvider, type PublishResult } from "./providers.js";
 import { isShuttingDown } from "./runtimeState.js";
+import { parseAccountCredentials } from "./secrets.js";
 import { claimScheduledPost, db, now, type Post } from "./store.js";
 
 let schedulerTimer: ReturnType<typeof setInterval> | null = null;
@@ -30,7 +31,7 @@ async function publishScheduledPosts(): Promise<void> {
         if (!render?.path || !fs.existsSync(render.path)) {
           throw new Error("rendered file no longer exists");
         }
-        const creds = JSON.parse(acc.credentials || "{}") as Record<string, string>;
+        const creds = parseAccountCredentials(acc.credentials);
         const targets =
           post.channels && post.channels.length > 0
             ? post.channels
@@ -70,7 +71,7 @@ async function refreshPublishingPosts(): Promise<void> {
         if (!pending.id || (post.status === "publishing" && !pending.pending)) continue;
         const account = db.accounts.get(post.account_id);
         const result = account
-          ? await provider.checkPublishStatus(pending.id, JSON.parse(account.credentials), post.channels)
+          ? await provider.checkPublishStatus(pending.id, parseAccountCredentials(account.credentials), post.channels)
           : { id: pending.id, url: "", failed: true, error: "account or provider was removed" };
         if (!result.pending || post.status === "failed") {
           savePublishResult(post, result);

@@ -1,5 +1,7 @@
 # Environment variables: do NOT put secrets in this file.
 # In Dokploy, define variables in the Compose "Environment" tab (Dokploy writes .env alongside this file).
+# Production: set a persistent CUTSO_SECRET_KEY (`openssl rand -hex 32`) in .env/Environment;
+# do NOT regenerate it across deploys, as it signs sessions and encrypts stored credentials in /data.
 # See .env.example for all supported variables.
 services:
   cutso:

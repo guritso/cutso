@@ -426,6 +426,11 @@ export function loadStore(): void {
   ensureDirs();
   const file = path.join(DATA_DIR, "cutso.sqlite");
   if (!fs.statSync(file, { throwIfNoEntry: false })) initializeDatabase(file);
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Ignore chmod failures on filesystems that do not support POSIX permissions.
+  }
   const connection = openDatabase(file);
   try {
     if (connection.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {

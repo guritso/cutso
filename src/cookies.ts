@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { COOKIES_FILE, DATA_DIR, POT_PROVIDER_URL, ensureDirs } from "./config.js";
+import { decryptSecret, encryptSecret } from "./secrets.js";
 import { db, now } from "./store.js";
 
 export interface PotProviderStatus {
@@ -163,12 +164,24 @@ interface CookieEntry {
 
 const entryMarker = "# Cutso cookie entry ";
 
+function writeProtectedCookieFile(file: string, content: string): void {
+  const payload = encryptSecret(content, "cookies-file");
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, payload, { encoding: "utf-8", mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
 function readCookieEntries(owner: number | "server"): CookieEntry[] {
   const file = owner === "server" ? serverCookiesPath() : userCookiesPath(owner);
   if (!fs.existsSync(file)) return [];
+  const raw = decryptSecret(fs.readFileSync(file, "utf8"), "cookies-file");
   const entries: CookieEntry[] = [];
   let current: CookieEntry = { id: "legacy", name: "cookies.txt", lines: [] };
-  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+  for (const line of raw.split(/\r?\n/)) {
     if (line.startsWith(entryMarker)) {
       if (current.lines.length) entries.push(current);
       const { id, name } = JSON.parse(line.slice(entryMarker.length));
@@ -199,13 +212,7 @@ function writeCookieEntries(owner: number | "server", entries: CookieEntry[]) {
     }
   }
   const file = owner === "server" ? serverCookiesPath() : userCookiesPath(owner);
-  const temp = file + "." + randomUUID();
-  try {
-    fs.writeFileSync(temp, lines.join("\n") + "\n", { mode: 0o600, flag: "wx" });
-    fs.renameSync(temp, file);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
+  writeProtectedCookieFile(file, lines.join("\n") + "\n");
   const meta = { cookie_count: count, domains: [...domains].slice(0, 12), updated_at: now() };
   if (owner === "server") db.settings.set(1, { ...db.siteSettings, server_cookies: meta });
   else db.userCookies.set(owner, { user_id: owner, ...meta });
@@ -249,7 +256,7 @@ export function saveUserCookies(
 ): { configured: boolean; cookie_count: number; domains: string[]; updated_at: number } {
   const { netscape, parsed } = parseCookieInput(rawText);
   const file = userCookiesPath(userId);
-  fs.writeFileSync(file, netscape, { encoding: "utf-8", mode: 0o600 });
+  writeProtectedCookieFile(file, netscape);
 
   const domains = [...new Set(parsed.map((c) => c.domain.replace(/^\./, "")))].slice(0, 12);
   const updated_at = now();
@@ -283,7 +290,7 @@ export interface ServerCookiesInfo {
 export function saveServerCookies(rawText: string): ServerCookiesInfo {
   const { netscape, parsed } = parseCookieInput(platformCookieLines("youtube", rawText).join("\n"));
   const file = serverCookiesPath();
-  fs.writeFileSync(file, netscape, { encoding: "utf-8", mode: 0o600 });
+  writeProtectedCookieFile(file, netscape);
 
   const domains = [...new Set(parsed.map((c) => c.domain.replace(/^\./, "")))].slice(0, 12);
   const updated_at = now();
@@ -324,7 +331,7 @@ export function getServerCookiesInfo(): ServerCookiesInfo {
           updated_at: meta.updated_at,
         };
       }
-      const raw = fs.readFileSync(file, "utf-8");
+      const raw = decryptSecret(fs.readFileSync(file, "utf-8"), "cookies-file");
       const lines = raw.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#")).length;
       return {
         configured: true,
