@@ -256,7 +256,12 @@ test("encrypts stored credentials, AI keys, and cookies at rest and enforces res
 
   const entries = await (await restarted.request("/api/settings/cookies/entries", "GET", token)).json();
   assert.equal(entries.entries.length, 1);
-  assert.equal(entries.entries[0].name, "youtube.com");
+  assert.equal(entries.entries[0].name, "cookies.txt");
+
+  const cookiesInfo = await (await restarted.request("/api/settings/cookies", "GET", token)).json();
+  assert.ok(Array.isArray(cookiesInfo.domains) && cookiesInfo.domains.includes("youtube.com"));
+  assert.ok(Array.isArray(cookiesInfo.personal_platforms) && cookiesInfo.personal_platforms.includes("youtube"));
+  assert.equal(cookiesInfo.youtube_configured, true);
 
   await restarted.stop();
   stopped = true;
