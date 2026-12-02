@@ -60,7 +60,9 @@
     "invalid_client": "api_invalid_client",
     "invalid_grant": "api_invalid_grant",
     "invalid_request": "api_invalid_request",
-    "unsupported_grant_type": "api_unsupported_grant_type"
+    "unsupported_grant_type": "api_unsupported_grant_type",
+    "post_not_editable": "post_not_editable",
+    "invalid_scheduled_at": "invalid_scheduled_at"
   };
   // Compatibility with HTTP responses and persisted job messages that predate message codes.
   const LEGACY_MESSAGES = {
@@ -201,6 +203,12 @@
     "paused for server update; will resume on startup": "paused_for_server_update_will_resume_on_startup",
     "Pequena": "caption_size_small",
     "please sign in": "please_sign_in_2",
+    "Only scheduled posts can be updated.": "post_not_editable",
+    "post not found": "post_not_found",
+    "post_id is required": "invalid_parameters_2",
+    "scheduled_at must be a Unix timestamp in seconds": "invalid_scheduled_at",
+    "title must be a string": "invalid_parameters_2",
+    "description must be a string": "invalid_parameters_2",
     "POT provider unreachable": "pot_provider_unreachable",
     "POT provider URL is not configured": "pot_provider_url_is_not_configured",
     "checking video cache": "checking_video_cache",

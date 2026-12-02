@@ -47,6 +47,7 @@ import {
 } from "./src/oauth.js";
 import { getOAuthRegistrationPolicy, saveOAuthRegistrationPolicy } from "./src/oauthPolicy.js";
 import { describeProviders, getProvider, resolvePostChannels } from "./src/providers.js";
+import { PostUpdateError, updateScheduledPosts } from "./src/posts.js";
 import { log } from "./src/log.js";
 import {
   hasCredentialEncryptionKey,
@@ -1154,6 +1155,30 @@ app.get("/api/posts", currentUser, (req: AuthedRequest, res) => {
   const ps = db.posts.where("user_id", req.uid!)
     .sort((a, b) => b.scheduled_at - a.scheduled_at);
   res.json(ps);
+});
+
+app.patch("/api/posts/:postId", currentUser, (req: AuthedRequest, res) => {
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  try {
+    const [updated] = updateScheduledPosts(req.uid!, [String(req.params.postId || "")], {
+      render_id: body.render_id,
+      account_id: body.account_id,
+      channel_ids: body.channel_ids,
+      title: body.title,
+      description: body.description,
+      scheduled_at: body.scheduled_at,
+    });
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof PostUpdateError) {
+      res.status(err.status).json({
+        detail: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+      return;
+    }
+    throw err;
+  }
 });
 
 app.delete("/api/posts/:postId", currentUser, (req: AuthedRequest, res) => {

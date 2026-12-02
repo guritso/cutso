@@ -287,5 +287,5 @@ export async function viewPosts() {
     };
   });
 
-  wirePostActions(app, { failedPosts, onRefresh: viewPosts });
+  wirePostActions(app, { posts: ps, failedPosts, onRefresh: viewPosts });
 }

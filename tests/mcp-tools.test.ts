@@ -121,6 +121,17 @@ test("MCP tools expose updated clip/video options, cancel_job, list_renders scop
   assert.equal(tools.has("get_tiktok_posting_options"), false);
   assert.deepEqual(scheduleSchema.required, ["render_id", "title"]);
 
+  assert.ok(tools.has("update_post"));
+  const updatePostProps = tools.get("update_post")!.inputSchema.properties;
+  assert.ok(updatePostProps.post_id);
+  assert.ok(updatePostProps.post_ids);
+  assert.ok(updatePostProps.channel_ids);
+  assert.ok(updatePostProps.scheduled_at);
+  assert.ok(updatePostProps.title);
+  assert.ok(updatePostProps.description);
+  assert.ok(updatePostProps.account_id);
+  assert.ok(updatePostProps.render_id);
+
   // Seed a video with real media file, transcript, and 2 clips
   const mediaPath = path.join(directory, "sample.mp4");
   fs.writeFileSync(mediaPath, Buffer.alloc(1024, 1));
@@ -380,4 +391,202 @@ test("MCP sync_account refreshes channels on multi-channel provider", async (t) 
     ["1", "2"]
   );
 });
+
+test("MCP update_post and REST PATCH /api/posts/:postId update scheduled posts in place", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "cutso-post-update-"));
+  const server = await startServer(directory);
+  const connection = new DatabaseSync(path.join(directory, "cutso.sqlite"));
+  connection.exec("PRAGMA busy_timeout = 5000");
+  t.after(async () => {
+    connection.close();
+    await server.stop();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  const owner = await (await server.request("/api/auth/register", "POST", "", {
+    email: "post-owner@example.test",
+    password: "test-password",
+  })).json();
+  const other = await (await server.request("/api/auth/register", "POST", "", {
+    email: "post-other@example.test",
+    password: "test-password",
+  })).json();
+  const { token: mcpToken } = await (await server.request("/api/settings/mcp/tokens", "POST", owner.token, {
+    label: "Post Update Test",
+  })).json();
+  const { token: otherMcpToken } = await (await server.request("/api/settings/mcp/tokens", "POST", other.token, {
+    label: "Other User",
+  })).json();
+
+  const mcpCall = async (token: string, name: string, args: object) => {
+    const resp = await server.request("/mcp", "POST", token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    assert.equal(resp.status, 200);
+    return (await resp.json()).result;
+  };
+
+  const renderPath = path.join(directory, "render.mp4");
+  fs.writeFileSync(renderPath, "mp4");
+  connection.prepare(
+    `INSERT INTO videos (id,user_id,title,duration,path,has_real_media,options,status,created_at)
+     VALUES ('v1',?,'Source',60,?,1,'{}','ready',1)`
+  ).run(owner.id, renderPath);
+  connection.exec(`
+    INSERT INTO clips (id,video_id,title,description,hashtags,start,end,score,reason,options,created_at)
+    VALUES ('c1','v1','Clip 1','','',0,15,9,'','{}',1);
+    INSERT INTO renders (id,clip_id,path,options,status,duration,size,created_at)
+    VALUES ('r1','c1','${renderPath.replaceAll("'", "''")}','{}','completed',15,3,10),
+           ('r2','c1','${renderPath.replaceAll("'", "''")}','{}','completed',15,3,11);
+  `);
+
+  const postizChannels = JSON.stringify([
+    { id: "ch-fb", identifier: "facebook", name: "Page FB" },
+    { id: "ch-ig", identifier: "instagram", name: "IG Profile" },
+    { id: "ch-yt", identifier: "youtube", name: "YT Channel" },
+  ]);
+  const tiktokChannels = JSON.stringify([
+    { id: "ch-tt", identifier: "tiktok", name: "TikTok Main", privacy_level: "PUBLIC_TO_EVERYONE" },
+  ]);
+  connection.prepare(
+    `INSERT INTO accounts (id,user_id,provider,network,label,credentials,channels,created_at)
+     VALUES ('acc-postiz',?,'postiz','facebook, instagram, youtube','Postiz','{"api_key":"k"}',?,1),
+            ('acc-tiktok',?,'schedule-n-chill','tiktok','TikTok','{"api_key":"k"}',?,2),
+            ('acc-hook',?,'webhook','webhook','Webhook','{"url":"https://example.test/hook"}',NULL,3)`
+  ).run(owner.id, postizChannels, owner.id, tiktokChannels, owner.id);
+
+  const t1 = Math.floor(Date.now() / 1000) + 3600;
+  const t2 = t1 + 7200;
+  const t3 = t1 + 10800;
+  const allPostizChannels = JSON.stringify([
+    { id: "ch-fb", identifier: "facebook", name: "Page FB" },
+    { id: "ch-ig", identifier: "instagram", name: "IG Profile" },
+    { id: "ch-yt", identifier: "youtube", name: "YT Channel" },
+  ]);
+
+  connection.prepare(
+    `INSERT INTO posts (id,user_id,render_id,account_id,provider,network,channels,title,description,scheduled_at,status,created_at)
+     VALUES ('p1',?,'r1','acc-postiz','postiz','facebook, instagram, youtube',?,'Post 1','Desc 1',?,'scheduled',1),
+            ('p2',?,'r1','acc-postiz','postiz','facebook, instagram, youtube',?,'Post 2','Desc 2',?,'scheduled',2),
+            ('p-tt',?,'r1','acc-tiktok','schedule-n-chill','tiktok',?,'TikTok Keep','Keep Desc',?,'scheduled',3),
+            ('p-cancelled',?,'r1','acc-postiz','postiz','facebook',?,'Cancelled','Old',?,'cancelled',4),
+            ('p-published',?,'r1','acc-postiz','postiz','facebook',?,'Published','Done',?,'published',5)`
+  ).run(
+    owner.id, allPostizChannels, t1,
+    owner.id, allPostizChannels, t2,
+    owner.id, tiktokChannels, t3,
+    owner.id, allPostizChannels, t1,
+    owner.id, allPostizChannels, t1
+  );
+
+  // Batch update via MCP removes YouTube while preserving each post's title, description, scheduled_at, and TikTok post
+  const batchRes = await mcpCall(mcpToken, "update_post", {
+    post_ids: ["p1", "p2"],
+    channel_ids: ["ch-fb", "ch-ig"],
+  });
+  assert.equal(batchRes.isError, false);
+  assert.equal(batchRes.structuredContent.updated_count, 2);
+  const postsAfterBatch = batchRes.structuredContent.posts as Array<{
+    id: string;
+    title: string;
+    description: string;
+    scheduled_at: number;
+    network: string;
+    channels: Array<{ id: string }>;
+  }>;
+  assert.equal(postsAfterBatch[0].title, "Post 1");
+  assert.equal(postsAfterBatch[0].description, "Desc 1");
+  assert.equal(postsAfterBatch[0].scheduled_at, t1);
+  assert.equal(postsAfterBatch[0].network, "facebook, instagram");
+  assert.deepEqual(postsAfterBatch[0].channels.map((ch) => ch.id), ["ch-fb", "ch-ig"]);
+  assert.equal(postsAfterBatch[1].title, "Post 2");
+  assert.equal(postsAfterBatch[1].description, "Desc 2");
+  assert.equal(postsAfterBatch[1].scheduled_at, t2);
+  assert.deepEqual(postsAfterBatch[1].channels.map((ch) => ch.id), ["ch-fb", "ch-ig"]);
+
+  const tiktokRow = connection.prepare("SELECT network, channels, scheduled_at FROM posts WHERE id = 'p-tt'").get() as {
+    network: string;
+    channels: string;
+    scheduled_at: number;
+  };
+  assert.equal(tiktokRow.network, "tiktok");
+  assert.equal(tiktokRow.scheduled_at, t3);
+  assert.deepEqual(JSON.parse(tiktokRow.channels).map((ch: { id: string }) => ch.id), ["ch-tt"]);
+
+  // Atomic rejection if any post in batch is not scheduled
+  const atomicFail = await mcpCall(mcpToken, "update_post", {
+    post_ids: ["p1", "p-cancelled"],
+    title: "Should Not Apply",
+  });
+  assert.equal(atomicFail.isError, true);
+  assert.equal((connection.prepare("SELECT title FROM posts WHERE id = 'p1'").get() as { title: string }).title, "Post 1");
+
+  // Reject empty channel_ids
+  const emptyChannelsMcp = await mcpCall(mcpToken, "update_post", {
+    post_id: "p1",
+    channel_ids: [],
+  });
+  assert.equal(emptyChannelsMcp.isError, true);
+
+  // Single MCP update changes metadata, render_id, and scheduled_at while preserving channels
+  const singleRes = await mcpCall(mcpToken, "update_post", {
+    post_id: "p1",
+    render_id: "r2",
+    title: "Post 1 Edited",
+    description: "Desc 1 Edited",
+    scheduled_at: t1 + 600,
+  });
+  assert.equal(singleRes.isError, false);
+  assert.equal(singleRes.structuredContent.post.render_id, "r2");
+  assert.equal(singleRes.structuredContent.post.title, "Post 1 Edited");
+  assert.equal(singleRes.structuredContent.post.description, "Desc 1 Edited");
+  assert.equal(singleRes.structuredContent.post.scheduled_at, t1 + 600);
+  assert.deepEqual(singleRes.structuredContent.post.channels.map((ch: { id: string }) => ch.id), ["ch-fb", "ch-ig"]);
+
+  // Switching to a single-channel account via MCP clears channels
+  const switchAccRes = await mcpCall(mcpToken, "update_post", {
+    post_id: "p2",
+    account_id: "acc-hook",
+  });
+  assert.equal(switchAccRes.isError, false);
+  assert.equal(switchAccRes.structuredContent.post.provider, "webhook");
+  assert.equal(switchAccRes.structuredContent.post.channels, undefined);
+
+  // REST PATCH /api/posts/:postId updates channels & fields and validates errors
+  const restOk = await server.request("/api/posts/p1", "PATCH", owner.token, {
+    channel_ids: ["ch-fb"],
+    title: "REST Updated",
+    scheduled_at: null,
+  });
+  assert.equal(restOk.status, 200);
+  const restBody = await restOk.json();
+  assert.equal(restBody.title, "REST Updated");
+  assert.equal(restBody.network, "facebook");
+  assert.deepEqual(restBody.channels.map((ch: { id: string }) => ch.id), ["ch-fb"]);
+  assert.ok(typeof restBody.scheduled_at === "number" && restBody.scheduled_at <= Math.floor(Date.now() / 1000) + 5);
+
+  const restEmptyChannels = await server.request("/api/posts/p1", "PATCH", owner.token, { channel_ids: [] });
+  assert.equal(restEmptyChannels.status, 400);
+
+  const restBadTime = await server.request("/api/posts/p1", "PATCH", owner.token, { scheduled_at: "bad" });
+  assert.equal(restBadTime.status, 400);
+  assert.equal((await restBadTime.json()).code, "invalid_scheduled_at");
+
+  const restCancelled = await server.request("/api/posts/p-cancelled", "PATCH", owner.token, { title: "No" });
+  assert.equal(restCancelled.status, 400);
+  assert.equal((await restCancelled.json()).code, "post_not_editable");
+
+  const restPublished = await server.request("/api/posts/p-published", "PATCH", owner.token, { title: "No" });
+  assert.equal(restPublished.status, 400);
+  assert.equal((await restPublished.json()).code, "post_not_editable");
+
+  // Ownership isolation
+  assert.equal((await server.request("/api/posts/p1", "PATCH", other.token, { title: "Steal" })).status, 404);
+  const deniedMcp = await mcpCall(otherMcpToken, "update_post", { post_id: "p1", title: "Steal" });
+  assert.equal(deniedMcp.isError, true);
+});
+
 

@@ -6,6 +6,7 @@ import { getUserAiPublicInfo, isAiConfigured } from "./ai.js";
 import * as services from "./services.js";
 import { matchesCaptionLanguage, pendingCaptionWarning, transcriptRevision, translatedTranscript } from "./captionLanguage.js";
 import { getProvider, resolvePostChannels } from "./providers.js";
+import { updateScheduledPosts } from "./posts.js";
 import { parseAccountCredentials, serializeAccountCredentials } from "./secrets.js";
 import { db, findOwnedClip, findOwnedRender, newId, now, transaction, type AnalysisOptions, type McpSession } from "./store.js";
 
@@ -988,6 +989,44 @@ const MCP_TOOLS = [
     _meta: UI_TOOL_META,
   },
   {
+    name: "update_post",
+    description:
+      "Updates one or more queued posts (status 'scheduled') in place without cancelling or re-scheduling: change title, description, scheduled_at, render_id, account_id, or channel_ids (e.g. removing YouTube while keeping Facebook/Instagram). Omitted fields keep their existing values. Only posts still in Cutso's queue ('scheduled', not yet sent to the external provider) can be updated.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        post_id: {
+          type: "string",
+          description: "Scheduled post ID to update (required unless 'post_ids' is provided).",
+        },
+        post_ids: {
+          type: "array",
+          minItems: 1,
+          items: { type: "string" },
+          description:
+            "Optional list of scheduled post IDs to update atomically with the same changes while preserving each post's untouched fields.",
+        },
+        render_id: { type: "string", description: "Optional replacement completed render ID." },
+        account_id: { type: "string", description: "Optional replacement connected account ID." },
+        channel_ids: {
+          type: "array",
+          minItems: 1,
+          items: { type: "string" },
+          description:
+            "Optional replacement channel IDs for multi-channel providers (e.g. keep only Facebook & Instagram channels). At least one channel must be selected.",
+        },
+        title: { type: "string", description: "Optional updated post title." },
+        description: { type: "string", description: "Optional updated post caption/description." },
+        scheduled_at: {
+          type: ["number", "null"],
+          description:
+            "Optional updated Unix timestamp in seconds (or null to publish immediately). Omit to keep the current scheduled time.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "delete_post",
     description:
       "Manages post deletion in Schedule: on 'scheduled' posts, omitting remove=true cancels the post (status becomes 'cancelled' keeping history); pass remove=true (or call on failed/cancelled posts) to delete permanently.",
@@ -1838,6 +1877,27 @@ async function executeMcpTool(
         .filter((p) => !statusFilter || p.status === statusFilter)
         .sort((a, b) => b.scheduled_at - a.scheduled_at);
       return { posts };
+    }
+
+    case "update_post": {
+      const hasBatch = args.post_ids !== undefined;
+      if (hasBatch && (!Array.isArray(args.post_ids) || !args.post_ids.length)) {
+        throw new Error("post_ids must be a non-empty array of post IDs");
+      }
+      const targetIds = hasBatch
+        ? (args.post_ids as unknown[]).map((id) => String(id || ""))
+        : [String(args.post_id || "")];
+      const updated = updateScheduledPosts(uid, targetIds, {
+        render_id: args.render_id,
+        account_id: args.account_id,
+        channel_ids: args.channel_ids,
+        title: args.title,
+        description: args.description,
+        scheduled_at: args.scheduled_at,
+      });
+      return hasBatch
+        ? { ok: true, updated_count: updated.length, posts: updated }
+        : { ok: true, post: updated[0] };
     }
 
     case "delete_post": {
