@@ -178,7 +178,6 @@ export function clipCard(c, v, viewMode = "full", isModal = false) {
           </div>
 
           <div class="editor-tab-panel" data-epanel="cut" ${activeTab === "cut" ? "" : "hidden"}>
-            <p class="mut text-flush">${I18N.ui("choose_where_the_clip_starts_and_ends")}</p>
             <div class="times-grid">
               <div>
                 <label class="field-label field-label-flush">${I18N.ui("start_seconds")}</label>

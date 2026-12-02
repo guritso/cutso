@@ -226,7 +226,7 @@ export async function viewHome() {
       el.innerHTML = renderEmptyState({
         icon: ICONS.film,
         title: hasFilteredEmpty ? I18N.ui("no_videos_found_for_this_filter") : I18N.ui("no_videos_analyzed_yet"),
-        description: I18N.ui("paste_a_link_above_or_upload_an_mp4_mov_file"),
+        description: hasFilteredEmpty ? "" : I18N.ui("paste_a_link_above_or_upload_an_mp4_mov_file"),
         actionHtml: hasFilteredEmpty
           ? `<button type="button" class="btn ghost sm" id="clearFiltersBtn">${I18N.ui("clear_filters")}</button>`
           : "",

@@ -25,7 +25,7 @@
       not_found_title: "Página não encontrada",
       not_found_msg: "O endereço acessado não existe ou foi movido.",
       method_not_allowed_title: "Endpoint exclusivo para clientes MCP",
-      method_not_allowed_msg: "Este endereço aceita apenas requisições POST automáticas durante a autenticação OAuth do ChatGPT ou Claude.",
+      method_not_allowed_msg: "Este endpoint aceita apenas requisições POST de clientes OAuth MCP.",
       oauth_title: "Solicitação OAuth inválida",
       server_error_title: "Algo deu errado",
       server_error_msg: "Não foi possível processar esta solicitação no momento."
@@ -37,7 +37,7 @@
       not_found_title: "Página no encontrada",
       not_found_msg: "La dirección solicitada no existe o fue movida.",
       method_not_allowed_title: "Endpoint exclusivo para clientes MCP",
-      method_not_allowed_msg: "Esta dirección solo acepta solicitudes POST automáticas durante la autenticación OAuth de ChatGPT o Claude.",
+      method_not_allowed_msg: "Esta dirección solo acepta solicitudes POST de clientes OAuth MCP.",
       oauth_title: "Solicitud OAuth inválida",
       server_error_title: "Algo salió mal",
       server_error_msg: "No se pudo procesar esta solicitud en este momento."

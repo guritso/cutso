@@ -291,7 +291,7 @@ export async function viewVideo(id, polling = false) {
                  ${I18N.ui("video_id")} <code class="mono">${esc(v.id)}</code> ${I18N.ui("focus")} <strong>${esc(v.options?.focus || "viral")}</strong> ${I18N.ui("target_length")} <span class="num">${esc(v.options?.min_len || 30)}–${esc(v.options?.max_len || 90)}s</span>
                </div>
                <div class="mut row-mt-xs">
-                 ${I18N.ui("in_your_mcp_client_ask_the_ai_to_call")} <code class="mono">list_drafts</code>${I18N.ui("read")} <code class="mono">get_video_config_and_transcript</code> ${I18N.ui("and_submit_clips_with")} <code class="mono">save_ai_clips</code> ${I18N.ui("or_use")} <code class="mono">generate_clips_with_ai</code>${I18N.ui("label")}
+                 <code class="mono">list_drafts</code> → <code class="mono">get_video_config_and_transcript</code> → <code class="mono">save_ai_clips</code> / <code class="mono">generate_clips_with_ai</code>
                </div>
              </div>`
           : ""
@@ -344,7 +344,7 @@ export async function viewVideo(id, polling = false) {
                   )
                   .join("")}
                </div>`
-            : `<div class="mut transcript-empty-note">${I18N.ui("this_video_has_no_transcript_yet_use_transcribe_again_or")} <code class="mono">[mm:ss]</code> ${I18N.ui("at_the_start_and_save")}</div>`
+            : `<div class="mut transcript-empty-note">${I18N.ui("this_video_has_no_transcript_yet_use_transcribe_again_or")} <code class="mono">[mm:ss]</code>${I18N.ui("at_the_start_and_save")}</div>`
         }
         <label class="field-label" for="trEdit">${I18N.ui("edit_or_paste_transcript")}</label>
         <textarea class="field" id="trEdit" data-video-id="${esc(id)}" rows="3" placeholder="${I18N.ui("transcript_example_placeholder")}">${esc(

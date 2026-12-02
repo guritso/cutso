@@ -351,7 +351,6 @@ export async function viewAdmin() {
     </dialog>
     <dialog class="ai-config-dialog" id="adminSocialAppDialog" aria-labelledby="adminSocialAppTitle">
       <h2 id="adminSocialAppTitle"></h2>
-      <div class="mut card-sub-sm">${I18N.ui("social_apps_admin_desc")}</div>
       <form>
         <input type="hidden" name="provider">
         <label class="field-label" for="socialAppCallbackInput">${I18N.ui("social_app_callback_url")}</label>

@@ -743,7 +743,7 @@ const PostizProvider: Provider = {
     "threads",
   ],
   fields: postizFields,
-  notes: "Connect Postiz once with its URL and API key to sync all your networks.",
+  notes: "Sync workspace networks using API URL and key.",
   validateCredentials(creds) {
     defaultValidate(postizFields, creds);
     assertSafeExternalUrl(String(creds.base_url || ""));
@@ -861,7 +861,7 @@ const WebhookProvider: Provider = {
   networks: ["qualquer"],
   fields: webhookFields,
   notes:
-    "Sends a multipart POST with the 'video' field and text fields title, description and network.",
+    "Multipart POST with fields video, title, description, and network.",
   validateCredentials(creds) {
     const url = String(creds.url ?? "").trim();
     if (!url) {

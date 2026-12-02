@@ -285,7 +285,6 @@ export function renderRenderStage(renderObj, variant = "grid") {
     return `
       <div class="${baseCls} empty">
         <div class="stage-empty-title">${I18N.ui("vertical_preview")}</div>
-        <div class="mut stage-sub-note">${I18N.ui("processing_status_and_video_will_appear_here")}</div>
       </div>`;
   }
   if (renderObj.status === "completed") {

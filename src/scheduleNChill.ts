@@ -177,7 +177,7 @@ export const ScheduleNChillProvider: Provider = {
   kind: "external",
   networks: [],
   fields: [{ key: "api_key", label: "API key", secret: true, help: "" }],
-  notes: "Connect your social channels in Schedule & Chill, then sync them here with an API key.",
+  notes: "Sync connected channels using an API key with read, write, and publish permissions.",
   validateCredentials(creds) {
     if (typeof creds.api_key !== "string" || !creds.api_key.trim()) throw new Error(keyError);
   },

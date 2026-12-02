@@ -436,8 +436,7 @@ export function mountOAuthRoutes(app: Express): void {
             status: 405,
             kind: "method_not_allowed",
             title: "Endpoint requires POST",
-            message:
-              "This OAuth endpoint only accepts automated POST requests from MCP clients such as ChatGPT or Claude.",
+            message: "This endpoint only accepts POST requests from MCP OAuth clients.",
             path: req.path,
             secondaryHref: "/#/settings",
             secondaryLabel: "MCP Settings",

@@ -42,11 +42,6 @@ export function viewLogin(onSuccessRoute) {
         }
         <form id="loginForm" autocomplete="on">
           <h1>${reg ? I18N.ui("create_account_or_sign_in") : I18N.ui("sign_in_to_your_workspace")}</h1>
-          <p class="mut auth-subtitle">${
-            reg
-              ? I18N.ui("sign_in_or_register_hint")
-              : I18N.ui("sign_in_with_your_registered_email_and_password")
-          }</p>
           <label class="field-label" for="em">${I18N.ui("email")}</label>
           <input class="field" id="em" name="email" type="email" autocomplete="username" placeholder="${I18N.ui("sign_in_email_placeholder")}">
           <label class="field-label" for="pw">${I18N.ui("password")}</label>
