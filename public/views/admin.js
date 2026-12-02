@@ -1,6 +1,6 @@
-import { api, refreshConfig, toast } from "../core/api.js";
+import { api, copyText, refreshConfig, toast } from "../core/api.js";
 import { $, esc, fmtDate, I18N } from "../core/format.js";
-import { ICONS, iconLabel } from "../core/icons.js";
+import { ICONS, iconLabel, PLATFORM_ICONS, SHORT_NAMES } from "../core/icons.js";
 import { isAdmin, state } from "../core/state.js";
 import { accountRoleBadge, queueStatusText } from "../core/status.js";
 import { renderAiCardHtml, renderAiDialogHtml, wireAiConfig } from "../components/ai-config.js";
@@ -116,6 +116,7 @@ export async function viewAdmin() {
   renderMaintBanner();
 
   const oauth = data.oauth_registration;
+  const socialApps = Array.isArray(data.social_apps) ? data.social_apps : [];
   const reg = data.registration || { open: true, env_locked: false };
   const whisper = data.whisper || {};
   const pot = data.pot || {};
@@ -260,6 +261,46 @@ export async function viewAdmin() {
           </div>
         </div>
       </div>
+      <div class="card" id="adminSocialAppsCard">
+        <h3>${I18N.ui("social_apps_admin_title")}</h3>
+        <p class="card-desc">${I18N.ui("social_apps_admin_desc")}</p>
+        <div class="admin-social-apps">
+          ${socialApps.map((appItem) => {
+            const name = SHORT_NAMES[appItem.provider] || appItem.provider;
+            const sourceLabel = appItem.source === "panel"
+              ? I18N.ui("social_app_source_panel")
+              : appItem.source === "env"
+                ? I18N.ui("social_app_source_env")
+                : "";
+            return `
+              <div class="admin-social-app-row" data-social-app="${esc(appItem.provider)}">
+                <div class="admin-social-app-meta">
+                  ${PLATFORM_ICONS[appItem.provider] || ""}
+                  <div class="admin-social-app-info">
+                    <div class="admin-social-app-title">
+                      <strong>${esc(name)}</strong>
+                      <span class="status-badge${appItem.configured ? "" : " wn"}">
+                        <span class="dot${appItem.configured ? "" : " wn"}"></span>
+                        <span>${I18N.ui(appItem.configured ? "social_app_configured" : "social_app_not_configured")}</span>
+                      </span>
+                      ${sourceLabel ? `<small class="mut">${sourceLabel}</small>` : ""}
+                    </div>
+                    <div class="mut card-sub-sm">
+                      ${appItem.configured
+                        ? `<span class="mono" data-no-i18n>${esc(appItem.client_id)} · ${esc(appItem.client_secret_hint)}</span>`
+                        : `<span class="mono" data-no-i18n>${esc(appItem.callback_url)}</span>`}
+                    </div>
+                  </div>
+                </div>
+                <div class="admin-social-app-actions">
+                  <button type="button" class="btn ghost sm" data-copy-callback="${esc(appItem.provider)}">${I18N.ui("copy_callback_url")}</button>
+                  <button type="button" class="btn ghost sm" data-edit-social-app="${esc(appItem.provider)}" aria-haspopup="dialog">${I18N.ui(appItem.configured ? "edit" : "configure")}</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
 
       <h2 class="section-kicker">${I18N.ui("admin_section_access")}</h2>
       <div class="card">
@@ -303,6 +344,29 @@ export async function viewAdmin() {
           aria-describedby="oauthCallbackHelp">${esc(oauth.redirect_uris.join("\n"))}</textarea>
         <div class="mut card-sub-sm" id="oauthCallbackHelp">${I18N.ui("oauth_callback_urls_help")}</div>
         <div class="settings-actions">
+          <button class="btn ghost sm" type="button" data-cancel>${I18N.ui("cancel")}</button>
+          <button class="btn sm" type="submit">${I18N.ui("save")}</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog class="ai-config-dialog" id="adminSocialAppDialog" aria-labelledby="adminSocialAppTitle">
+      <h2 id="adminSocialAppTitle"></h2>
+      <div class="mut card-sub-sm">${I18N.ui("social_apps_admin_desc")}</div>
+      <form>
+        <input type="hidden" name="provider">
+        <label class="field-label" for="socialAppCallbackInput">${I18N.ui("social_app_callback_url")}</label>
+        <div class="admin-social-callback-row">
+          <input class="field mono" id="socialAppCallbackInput" type="text" readonly>
+          <button class="btn ghost sm" type="button" id="socialAppCopyCallback">${I18N.ui("copy")}</button>
+        </div>
+        <label class="field-label" for="socialAppClientId">${I18N.ui("client_id_or_key")}</label>
+        <input class="field mono" id="socialAppClientId" name="client_id" type="text" maxlength="512"
+          autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" required>
+        <label class="field-label" for="socialAppClientSecret">${I18N.ui("client_secret")}</label>
+        <input class="field mono" id="socialAppClientSecret" name="client_secret" type="password" maxlength="4096"
+          autocomplete="off" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
+        <div class="settings-actions">
+          <button class="btn danger sm" type="button" id="socialAppRemoveBtn" hidden>${I18N.ui("remove")}</button>
           <button class="btn ghost sm" type="button" data-cancel>${I18N.ui("cancel")}</button>
           <button class="btn sm" type="submit">${I18N.ui("save")}</button>
         </div>
@@ -481,6 +545,100 @@ export async function viewAdmin() {
     oauthMode.textContent = I18N.ui(OAUTH_MODE_LABELS[saved.mode]);
     toast(I18N.ui("oauth_registration_saved"));
   });
+
+  const socialAppsMap = new Map(socialApps.map((item) => [item.provider, item]));
+  const socialAppDialog = $("#adminSocialAppDialog", app);
+  const socialAppForm = $("form", socialAppDialog);
+  const socialAppTitle = $("#adminSocialAppTitle", socialAppDialog);
+  const socialAppCallbackInput = $("#socialAppCallbackInput", socialAppDialog);
+  const socialAppCopyBtn = $("#socialAppCopyCallback", socialAppDialog);
+  const socialAppRemoveBtn = $("#socialAppRemoveBtn", socialAppDialog);
+  const socialAppCancelBtn = $("[data-cancel]", socialAppForm);
+  const socialAppSaveBtn = $('button[type="submit"]', socialAppForm);
+
+  app.querySelectorAll("[data-copy-callback]").forEach((btn) => {
+    btn.onclick = () => {
+      const item = socialAppsMap.get(btn.dataset.copyCallback);
+      if (item?.callback_url) copyText(item.callback_url, I18N.ui("callback_url_copied"));
+    };
+  });
+
+  socialAppCopyBtn.onclick = () => {
+    if (socialAppCallbackInput.value) copyText(socialAppCallbackInput.value, I18N.ui("callback_url_copied"));
+  };
+
+  socialAppCancelBtn.onclick = () => socialAppDialog.close();
+  socialAppDialog.onclose = () => socialAppForm.reset();
+  socialAppDialog.oncancel = (event) => {
+    if (socialAppSaveBtn.disabled || socialAppRemoveBtn.disabled) event.preventDefault();
+  };
+
+  app.querySelectorAll("[data-edit-social-app]").forEach((btn) => {
+    btn.onclick = () => {
+      const item = socialAppsMap.get(btn.dataset.editSocialApp);
+      if (!item) return;
+      const name = SHORT_NAMES[item.provider] || item.provider;
+      socialAppTitle.textContent = I18N.resolve(I18N.ui("social_app_configure_title", { name }));
+      socialAppForm.elements.provider.value = item.provider;
+      socialAppCallbackInput.value = item.callback_url || "";
+      socialAppForm.elements.client_id.value = item.source === "panel" ? item.client_id : "";
+      socialAppForm.elements.client_secret.value = "";
+      socialAppForm.elements.client_secret.required = item.source !== "panel";
+      socialAppForm.elements.client_secret.placeholder = item.source === "panel"
+        ? I18N.resolve(I18N.ui("leave_blank_to_keep_current_secret"))
+        : "";
+      socialAppRemoveBtn.hidden = item.source !== "panel";
+      socialAppDialog.showModal();
+    };
+  });
+
+  socialAppRemoveBtn.onclick = async () => {
+    const provider = socialAppForm.elements.provider.value;
+    if (!provider || socialAppRemoveBtn.disabled) return;
+    socialAppSaveBtn.disabled = true;
+    socialAppCancelBtn.disabled = true;
+    socialAppRemoveBtn.disabled = true;
+    try {
+      await api(`/admin/social-apps/${encodeURIComponent(provider)}`, { method: "DELETE" });
+      socialAppDialog.close();
+      toast(I18N.ui("social_app_removed"));
+      await refreshAdmin();
+    } catch (err) {
+      toast(I18N.error(err));
+    } finally {
+      socialAppSaveBtn.disabled = false;
+      socialAppCancelBtn.disabled = false;
+      socialAppRemoveBtn.disabled = false;
+    }
+  };
+
+  socialAppForm.onsubmit = async (event) => {
+    event.preventDefault();
+    if (socialAppSaveBtn.disabled) return;
+    const provider = socialAppForm.elements.provider.value;
+    if (!provider) return;
+    socialAppSaveBtn.disabled = true;
+    socialAppCancelBtn.disabled = true;
+    socialAppRemoveBtn.disabled = true;
+    try {
+      await api(`/admin/social-apps/${encodeURIComponent(provider)}`, {
+        method: "PUT",
+        body: {
+          client_id: socialAppForm.elements.client_id.value.trim(),
+          client_secret: socialAppForm.elements.client_secret.value.trim(),
+        },
+      });
+      socialAppDialog.close();
+      toast(I18N.ui("social_app_saved"));
+      await refreshAdmin();
+    } catch (err) {
+      toast(I18N.error(err));
+    } finally {
+      socialAppSaveBtn.disabled = false;
+      socialAppCancelBtn.disabled = false;
+      socialAppRemoveBtn.disabled = false;
+    }
+  };
 
   wireCookiesCard({
     root: app,

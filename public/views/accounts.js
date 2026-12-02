@@ -1,7 +1,6 @@
 import { api, toast } from "../core/api.js";
 import { $, $$, esc, I18N } from "../core/format.js";
-import { getProviderCopy, ICONS, PLATFORM_ICONS, SHORT_NAMES } from "../core/icons.js";
-import { openBackdropModal } from "../components/modal.js";
+import { getProviderCopy, PLATFORM_ICONS, SHORT_NAMES } from "../core/icons.js";
 import { renderShell } from "../components/shell.js";
 import { renderLoadingSkeleton } from "../components/states.js";
 
@@ -138,10 +137,9 @@ function renderConnection(account, index, canSync) {
 
 function renderNetwork(provider) {
   const name = SHORT_NAMES[provider.id] || provider.name;
-  const copy = getProviderCopy(provider.id);
-  const detailsId = `network-info-${provider.id}`;
+  const configured = Boolean(provider.oauth_configured);
   return `
-    <li class="account-network" data-network="${esc(provider.id)}">
+    <li class="account-network${configured ? " configured" : " unconfigured"}" data-network="${esc(provider.id)}">
       <div class="account-network-row">
         <span class="account-network-name">
           ${PLATFORM_ICONS[provider.id] || ""}${esc(name)}
@@ -151,18 +149,10 @@ function renderNetwork(provider) {
           <span data-network-status></span>
         </span>
         <div class="account-network-actions">
-          <button type="button" class="btn ghost account-info-btn" aria-expanded="false"
-            aria-controls="${esc(detailsId)}" title="${I18N.ui("api_requirements")}"
-            aria-label="${esc(I18N.ui("network_information", { name }))}">${ICONS.info}</button>
-          <button type="button" class="btn ghost" data-add
-            aria-label="${esc(I18N.ui("add_account_for", { name }))}">${I18N.ui("add_account")}</button>
+          <button type="button" class="btn${configured ? "" : " ghost"}" data-oauth-connect="${esc(provider.id)}"
+            ${configured ? "" : "disabled"}
+            aria-label="${esc(I18N.ui("connect_provider", { name }))}">${I18N.ui("connect")}</button>
         </div>
-      </div>
-      <div class="account-network-info" id="${esc(detailsId)}" hidden>
-        <p>${esc(copy?.notes ?? provider.notes)}</p>
-        <p>${I18N.ui("provider_required_fields", {
-          fields: provider.fields.map((field) => copy?.fields[field.key]?.label ?? field.label).join(", "),
-        })}</p>
       </div>
     </li>
   `;
@@ -184,9 +174,11 @@ function renderExternalProvider(provider) {
   `;
 }
 
-function updateNetworkStatuses(rows, accounts) {
+function updateNetworkStatuses(rows, accounts, providers) {
+  const providerMap = new Map(providers.map((provider) => [provider.id, provider]));
   for (const row of rows) {
     const network = row.dataset.network;
+    const configured = Boolean(providerMap.get(network)?.oauth_configured);
     const direct = accounts.filter((account) => account.provider === network).length;
     const synced = new Map();
     for (const account of accounts) {
@@ -197,8 +189,10 @@ function updateNetworkStatuses(rows, accounts) {
     const statuses = [...synced].map(([provider, count]) =>
       I18N.ui("account_count_via_provider", { count, provider: SHORT_NAMES[provider] || provider }));
     if (direct) statuses.unshift(direct === 1 ? I18N.ui("connected_account") : I18N.ui("account_count", { count: direct }));
-    const status = statuses.join(" · ") || I18N.ui("of_1_account");
+    const status = statuses.join(" · ") || I18N.ui(configured ? "social_app_configured" : "social_app_not_configured");
     row.classList.toggle("connected", total > 0);
+    row.classList.toggle("configured", configured && total === 0);
+    row.classList.toggle("unconfigured", !configured);
     $("[data-network-status]", row).textContent = status;
   }
 }
@@ -265,7 +259,7 @@ export async function viewAccounts() {
   }
 
   function renderConnections(currentAccounts) {
-    updateNetworkStatuses(networkRows, currentAccounts);
+    updateNetworkStatuses(networkRows, currentAccounts, mainProviders);
     connections.innerHTML = currentAccounts.length
       ? currentAccounts.map((account, index) => renderConnection(account, index, syncableProviders.has(account.provider))).join("")
       : `<p class="account-connections-empty">${I18N.ui("no_accounts_connected")}</p>`;
@@ -339,31 +333,56 @@ export async function viewAccounts() {
 
   renderConnections(accounts);
 
+  if (window.__cutsoSocialOAuthListener) {
+    window.removeEventListener("message", window.__cutsoSocialOAuthListener);
+    window.__cutsoSocialOAuthListener = null;
+  }
+  const onOAuthMessage = (event) => {
+    if (!view.isConnected) {
+      window.removeEventListener("message", onOAuthMessage);
+      if (window.__cutsoSocialOAuthListener === onOAuthMessage) {
+        window.__cutsoSocialOAuthListener = null;
+      }
+      return;
+    }
+    if (event.origin !== window.location.origin) return;
+    const payload = event.data;
+    if (!payload || payload.type !== "cutso:social-oauth") return;
+    if (payload.ok) {
+      toast(I18N.ui("account_connected"));
+      void refreshAccounts();
+    } else {
+      toast(I18N.message(payload.error || "OAuth authorization failed"));
+    }
+  };
+  window.__cutsoSocialOAuthListener = onOAuthMessage;
+  window.addEventListener("message", onOAuthMessage);
+
   for (const [index, row] of networkRows.entries()) {
     const provider = mainProviders[index];
-    const info = $(".account-info-btn", row);
-    const details = $(".account-network-info", row);
-    info.onclick = () => {
-      details.hidden = !details.hidden;
-      info.setAttribute("aria-expanded", String(!details.hidden));
-    };
-
-    $("[data-add]", row).onclick = () => {
-      const copy = getProviderCopy(provider.id);
-      const { backdrop, close } = openBackdropModal({
-        ariaLabelledBy: "providerConnectHeading",
-        cardClassName: "account-connect-dialog",
-        focusSelector: 'input[name="label"]',
-        html: `
-          <div class="row modal-header-row">
-            ${PLATFORM_ICONS[provider.id] || ""}
-            <h2 id="providerConnectHeading" class="heading-flush">${esc(copy?.name ?? provider.name)}</h2>
-          </div>
-          <p class="mut modal-sub-note">${esc(copy?.notes ?? provider.notes)}</p>
-          ${renderProviderForm(provider, copy)}
-        `,
-      });
-      bindProviderForm($("form", backdrop), provider, close, refreshAccounts);
+    const connectBtn = $("[data-oauth-connect]", row);
+    connectBtn.onclick = async () => {
+      if (!provider.oauth_configured) return;
+      const popup = window.open("", "cutso_social_oauth", "width=620,height=740");
+      if (!popup) {
+        toast(I18N.ui("oauth_popup_blocked"));
+        return;
+      }
+      connectBtn.disabled = true;
+      try {
+        const result = await api(`/accounts/oauth/${encodeURIComponent(provider.id)}/start`, {
+          method: "POST",
+        });
+        if (!popup.closed) {
+          popup.location.href = result.url;
+          popup.focus();
+        }
+      } catch (err) {
+        if (!popup.closed) popup.close();
+        toast(I18N.error(err));
+      } finally {
+        if (connectBtn.isConnected) connectBtn.disabled = !provider.oauth_configured;
+      }
     };
   }
 

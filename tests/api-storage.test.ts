@@ -467,6 +467,7 @@ test("upgrading a version 4 database supports paid roles without granting admin 
       ALTER TABLE oauth_clients DROP COLUMN automatic_registration;
       ALTER TABLE oauth_clients DROP COLUMN registration_expires_at;
       ALTER TABLE site_settings DROP COLUMN oauth_registration;
+      ALTER TABLE site_settings DROP COLUMN social_oauth_apps;
       ALTER TABLE renders DROP COLUMN downloaded_at;
       PRAGMA user_version = 4;
     `);

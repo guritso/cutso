@@ -182,11 +182,11 @@ const tables = {
      created_at REAL NOT NULL,
      expires_at REAL NOT NULL`),
   settings: new Table<number, SiteSettings>("site_settings", "id",
-    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT, smart_framing_engine TEXT, oauth_registration TEXT",
+    "id INTEGER PRIMARY KEY, allow_registration INTEGER NOT NULL, server_cookies TEXT, concurrency TEXT, default_ai TEXT, smart_framing_engine TEXT, oauth_registration TEXT, social_oauth_apps TEXT",
     {
-      json: "server_cookies concurrency default_ai oauth_registration",
+      json: "server_cookies concurrency default_ai oauth_registration social_oauth_apps",
       boolean: "allow_registration",
-      optional: "server_cookies concurrency default_ai oauth_registration",
+      optional: "server_cookies concurrency default_ai oauth_registration social_oauth_apps",
       externalKey: true,
     }),
   revocations: new Table<string, { expires_at: number }>("revoked_tokens", "token_hash",
@@ -402,7 +402,7 @@ function initializeDatabase(file: string): void {
         if (fs.statSync(legacy, { throwIfNoEntry: false })) importLegacy(legacy);
         backfillYouTubeIds();
         expireLegacyOAuthTokens();
-        connection.exec("PRAGMA user_version = 13");
+        connection.exec("PRAGMA user_version = 14");
       });
     } finally {
       connection.close();
@@ -449,7 +449,7 @@ export function loadStore(): void {
         connection.exec(`ALTER TABLE site_settings ADD COLUMN concurrency TEXT;
           ALTER TABLE site_settings ADD COLUMN default_ai TEXT;
           PRAGMA user_version = 3;`);
-      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11 && version !== 12 && version !== 13) {
+      } else if (version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8 && version !== 9 && version !== 10 && version !== 11 && version !== 12 && version !== 13 && version !== 14) {
         throw new Error("Unsupported or damaged database schema");
       }
       if (Number(version) < 4) {
@@ -516,6 +516,13 @@ export function loadStore(): void {
       if (Number(version) < 13) {
         connection.exec(`ALTER TABLE transcripts ADD COLUMN caption_format TEXT;
           PRAGMA user_version = 13;`);
+      }
+      if (Number(version) < 14) {
+        const cols = connection.prepare("PRAGMA table_info(site_settings)").all() as Array<{ name?: string }>;
+        if (!cols.some((col) => col.name === "social_oauth_apps")) {
+          connection.exec(`ALTER TABLE site_settings ADD COLUMN social_oauth_apps TEXT;`);
+        }
+        connection.exec(`PRAGMA user_version = 14;`);
       }
       pruneExpiredOAuthClients(now());
       connection.exec("CREATE INDEX IF NOT EXISTS videos_source_url ON videos(source_url)");

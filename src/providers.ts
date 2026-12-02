@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { assertSafeExternalUrl } from "./net.js";
 import { ScheduleNChillProvider, SCHEDULE_N_CHILL_TIKTOK_PRIVACY } from "./scheduleNChill.js";
+import { isSocialProviderConfigured, resolveSocialAppConfig } from "./socialOAuth.js";
 import type { Account, Post, PublishingChannel } from "./store.js";
 
 export interface ProviderField {
@@ -65,6 +66,7 @@ const SECRET_CREDENTIAL_KEYS = new Set([
   "client_secret",
   "refresh_token",
   "page_token",
+  "page_tokens",
   "access_token",
   "api_key",
   "secret",
@@ -124,12 +126,21 @@ const YouTubeProvider: Provider = {
     "Create an app in Google Cloud (YouTube Data API v3). Unverified apps publish privately.",
   validateCredentials: (creds) => defaultValidate(youtubeFields, creds),
   async publish(videoPath, title, description, creds) {
+    const app = resolveSocialAppConfig("youtube");
+    const clientId = app?.client_id || creds.client_id || "";
+    const clientSecret = app?.client_secret || creds.client_secret || "";
+    if (!clientId || !clientSecret) {
+      throw new Error("YouTube app is not configured on the server");
+    }
+    if (!creds.refresh_token) {
+      throw new Error("YouTube account authorization is missing a refresh token");
+    }
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        client_id: creds.client_id,
-        client_secret: creds.client_secret,
+        client_id: clientId,
+        client_secret: clientSecret,
         refresh_token: creds.refresh_token,
         grant_type: "refresh_token",
       }),
@@ -139,7 +150,7 @@ const YouTubeProvider: Provider = {
     if (!tokenRes.ok) {
       throw new Error(
         "YouTube: failed to refresh token: " +
-          redactProviderSecrets((await tokenRes.text()).slice(0, 200), creds)
+          redactProviderSecrets((await tokenRes.text()).slice(0, 200), creds, [clientSecret])
       );
     }
     const { access_token: tok } = (await tokenRes.json()) as {
@@ -173,7 +184,7 @@ const YouTubeProvider: Provider = {
     );
     if (!initRes.ok) {
       throw new Error(
-        "YouTube: " + redactProviderSecrets((await initRes.text()).slice(0, 300), creds, [tok])
+        "YouTube: " + redactProviderSecrets((await initRes.text()).slice(0, 300), creds, [clientSecret, tok])
       );
     }
     const uploadUrl = initRes.headers.get("location");
@@ -188,7 +199,7 @@ const YouTubeProvider: Provider = {
     });
     if (!upRes.ok) {
       throw new Error(
-        "YouTube upload: " + redactProviderSecrets((await upRes.text()).slice(0, 300), creds, [tok])
+        "YouTube upload: " + redactProviderSecrets((await upRes.text()).slice(0, 300), creds, [clientSecret, tok])
       );
     }
     const upJson = (await upRes.json()) as { id: string };
@@ -218,62 +229,83 @@ const FacebookProvider: Provider = {
   notes:
     "Publishes Reels to the Page. Requires a Meta app with approved permissions (or a test account).",
   validateCredentials: (creds) => defaultValidate(facebookFields, creds),
-  async publish(videoPath, title, description, creds) {
-    const pid = creds.page_id;
-    const tok = creds.page_token;
-    const startRes = await fetch(`${GRAPH_API}/${pid}/video_reels`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ upload_phase: "start", access_token: tok }),
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!startRes.ok) {
-      throw new Error(
-        "Facebook (start): " + redactProviderSecrets((await startRes.text()).slice(0, 300), creds)
-      );
+  async publish(videoPath, title, description, creds, _network, _publicUrl, targetChannels) {
+    let pageTokens: Record<string, string> = {};
+    if (creds.page_tokens) {
+      try {
+        pageTokens = JSON.parse(creds.page_tokens) as Record<string, string>;
+      } catch {
+        pageTokens = {};
+      }
     }
-    const { video_id: vid, upload_url: upUrl } = (await startRes.json()) as {
-      video_id: string;
-      upload_url: string;
-    };
-    assertSafeProviderUploadUrl(upUrl);
+    const allTokens = [creds.page_token, ...Object.values(pageTokens)];
+    const targets = targetChannels?.length
+      ? targetChannels.map((ch) => ({
+          id: ch.id,
+          token: pageTokens[ch.id] || creds.page_token || "",
+        }))
+      : [{ id: creds.page_id || "", token: creds.page_token || "" }];
+
+    const results: PublishResult[] = [];
     const buf = fs.readFileSync(videoPath);
-    const upRes = await fetch(upUrl, {
-      method: "POST",
-      headers: {
-        Authorization: `OAuth ${tok}`,
-        offset: "0",
-        file_size: String(buf.length),
-      },
-      body: buf,
-      redirect: "error",
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!upRes.ok) {
-      throw new Error(
-        "Facebook (upload): " + redactProviderSecrets((await upRes.text()).slice(0, 300), creds)
-      );
+    for (const target of targets) {
+      if (!target.id || !target.token) {
+        throw new Error("Facebook: missing Page authorization");
+      }
+      const startRes = await fetch(`${GRAPH_API}/${target.id}/video_reels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ upload_phase: "start", access_token: target.token }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!startRes.ok) {
+        throw new Error(
+          "Facebook (start): " + redactProviderSecrets((await startRes.text()).slice(0, 300), creds, allTokens)
+        );
+      }
+      const { video_id: vid, upload_url: upUrl } = (await startRes.json()) as {
+        video_id: string;
+        upload_url: string;
+      };
+      assertSafeProviderUploadUrl(upUrl);
+      const upRes = await fetch(upUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `OAuth ${target.token}`,
+          offset: "0",
+          file_size: String(buf.length),
+        },
+        body: buf,
+        redirect: "error",
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!upRes.ok) {
+        throw new Error(
+          "Facebook (upload): " + redactProviderSecrets((await upRes.text()).slice(0, 300), creds, allTokens)
+        );
+      }
+      const finRes = await fetch(`${GRAPH_API}/${target.id}/video_reels`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          upload_phase: "finish",
+          video_id: vid,
+          video_state: "PUBLISHED",
+          description: `${title}\n\n${description}`.trim().slice(0, 2000),
+          access_token: target.token,
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!finRes.ok) {
+        throw new Error(
+          "Facebook (finish): " + redactProviderSecrets((await finRes.text()).slice(0, 300), creds, allTokens)
+        );
+      }
+      results.push({ id: vid, url: `https://www.facebook.com/reel/${vid}` });
     }
-    const finRes = await fetch(`${GRAPH_API}/${pid}/video_reels`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        upload_phase: "finish",
-        video_id: vid,
-        video_state: "PUBLISHED",
-        description: `${title}\n\n${description}`.trim().slice(0, 2000),
-        access_token: tok,
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!finRes.ok) {
-      throw new Error(
-        "Facebook (finish): " + redactProviderSecrets((await finRes.text()).slice(0, 300), creds)
-      );
-    }
-    return { id: vid, url: `https://www.facebook.com/reel/${vid}` };
+    return results[0];
   },
 };
 
@@ -301,79 +333,91 @@ const InstagramProvider: Provider = {
   notes:
     "Instagram downloads the video from a public URL, so Cutso must be accessible over HTTPS.",
   validateCredentials: (creds) => defaultValidate(instagramFields, creds),
-  async publish(_videoPath, title, description, creds, _network, publicUrl) {
+  async publish(_videoPath, title, description, creds, _network, publicUrl, targetChannels) {
     if (!publicUrl || !publicUrl.startsWith("https://")) {
       throw new Error(
         "Instagram requires a publicly reachable HTTPS CUTSO_PUBLIC_URL"
       );
     }
-    const uid = creds.ig_user_id;
     const tok = creds.access_token;
-    const createRes = await fetch(`${GRAPH_API}/${uid}/media`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        media_type: "REELS",
-        video_url: publicUrl,
-        caption: `${title}\n\n${description}`.trim().slice(0, 2200),
-        access_token: tok,
-      }),
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!createRes.ok) {
-      throw new Error(
-        "Instagram (container): " +
-          redactProviderSecrets((await createRes.text()).slice(0, 300), creds)
-      );
+    const targetIds = targetChannels?.length
+      ? targetChannels.map((ch) => ch.id).filter(Boolean)
+      : creds.ig_user_id
+        ? [creds.ig_user_id]
+        : [];
+    if (!targetIds.length || !tok) {
+      throw new Error("Instagram: missing account authorization");
     }
-    const { id: cid } = (await createRes.json()) as { id: string };
-    let ready = false;
-    for (let i = 0; i < 60; i++) {
-      const stRes = await fetch(
-        `${GRAPH_API}/${cid}?${new URLSearchParams({
-          fields: "status_code",
+
+    const results: PublishResult[] = [];
+    for (const uid of targetIds) {
+      const createRes = await fetch(`${GRAPH_API}/${uid}/media`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          media_type: "REELS",
+          video_url: publicUrl,
+          caption: `${title}\n\n${description}`.trim().slice(0, 2200),
+          access_token: tok,
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!createRes.ok) {
+        throw new Error(
+          "Instagram (container): " +
+            redactProviderSecrets((await createRes.text()).slice(0, 300), creds)
+        );
+      }
+      const { id: cid } = (await createRes.json()) as { id: string };
+      let ready = false;
+      for (let i = 0; i < 60; i++) {
+        const stRes = await fetch(
+          `${GRAPH_API}/${cid}?${new URLSearchParams({
+            fields: "status_code",
+            access_token: tok,
+          })}`,
+          { redirect: "error", signal: AbortSignal.timeout(30_000) }
+        );
+        const st = (await stRes.json()) as { status_code?: string };
+        if (st.status_code === "FINISHED") {
+          ready = true;
+          break;
+        }
+        if (st.status_code === "ERROR") {
+          throw new Error(
+            "Instagram rejected the video: " + redactProviderSecrets(JSON.stringify(st), creds)
+          );
+        }
+        await sleep(5000);
+      }
+      if (!ready) {
+        throw new Error("Instagram: timed out processing video");
+      }
+      const pubRes = await fetch(`${GRAPH_API}/${uid}/media_publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ creation_id: cid, access_token: tok }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!pubRes.ok) {
+        throw new Error(
+          "Instagram (publish): " + redactProviderSecrets((await pubRes.text()).slice(0, 300), creds)
+        );
+      }
+      const { id: mid } = (await pubRes.json()) as { id: string };
+      const linkRes = await fetch(
+        `${GRAPH_API}/${mid}?${new URLSearchParams({
+          fields: "permalink",
           access_token: tok,
         })}`,
         { redirect: "error", signal: AbortSignal.timeout(30_000) }
       );
-      const st = (await stRes.json()) as { status_code?: string };
-      if (st.status_code === "FINISHED") {
-        ready = true;
-        break;
-      }
-      if (st.status_code === "ERROR") {
-        throw new Error(
-          "Instagram rejected the video: " + redactProviderSecrets(JSON.stringify(st), creds)
-        );
-      }
-      await sleep(5000);
+      const link = (await linkRes.json()) as { permalink?: string };
+      results.push({ id: mid, url: link.permalink || "" });
     }
-    if (!ready) {
-      throw new Error("Instagram: timed out processing video");
-    }
-    const pubRes = await fetch(`${GRAPH_API}/${uid}/media_publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ creation_id: cid, access_token: tok }),
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!pubRes.ok) {
-      throw new Error(
-        "Instagram (publish): " + redactProviderSecrets((await pubRes.text()).slice(0, 300), creds)
-      );
-    }
-    const { id: mid } = (await pubRes.json()) as { id: string };
-    const linkRes = await fetch(
-      `${GRAPH_API}/${mid}?${new URLSearchParams({
-        fields: "permalink",
-        access_token: tok,
-      })}`,
-      { redirect: "error", signal: AbortSignal.timeout(30_000) }
-    );
-    const link = (await linkRes.json()) as { permalink?: string };
-    return { id: mid, url: link.permalink || "" };
+    return results[0];
   },
 };
 
@@ -398,12 +442,21 @@ const TikTokProvider: Provider = {
     "Until the app passes the TikTok audit, posts are private (SELF_ONLY). To publish publicly before then, use an external provider.",
   validateCredentials: (creds) => defaultValidate(tiktokFields, creds),
   async publish(videoPath, title, description, creds) {
+    const app = resolveSocialAppConfig("tiktok");
+    const clientKey = app?.client_id || creds.client_key || "";
+    const clientSecret = app?.client_secret || creds.client_secret || "";
+    if (!clientKey || !clientSecret) {
+      throw new Error("TikTok app is not configured on the server");
+    }
+    if (!creds.refresh_token) {
+      throw new Error("TikTok account authorization is missing a refresh token");
+    }
     const tokenRes = await fetch(`${TIKTOK_API}/oauth/token/`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
-        client_key: creds.client_key,
-        client_secret: creds.client_secret,
+        client_key: clientKey,
+        client_secret: clientSecret,
         grant_type: "refresh_token",
         refresh_token: creds.refresh_token,
       }),
@@ -413,8 +466,8 @@ const TikTokProvider: Provider = {
     const tokenData = (await tokenRes.json()) as { access_token?: string };
     if (!tokenData.access_token) {
       throw new Error(
-        "TikTok: falha ao renovar token: " +
-          redactProviderSecrets(JSON.stringify(tokenData).slice(0, 200), creds)
+        "TikTok: failed to refresh token: " +
+          redactProviderSecrets(JSON.stringify(tokenData).slice(0, 200), creds, [clientSecret])
       );
     }
     const tok = tokenData.access_token;
@@ -453,7 +506,7 @@ const TikTokProvider: Provider = {
     };
     if (initData.error?.code && initData.error.code !== "ok") {
       throw new Error(
-        "TikTok (init): " + redactProviderSecrets(JSON.stringify(initData).slice(0, 300), creds, [tok])
+        "TikTok (init): " + redactProviderSecrets(JSON.stringify(initData).slice(0, 300), creds, [clientSecret, tok])
       );
     }
     const pid = initData.data!.publish_id;
@@ -477,7 +530,7 @@ const TikTokProvider: Provider = {
       if (![200, 201, 206].includes(upRes.status)) {
         throw new Error(
           "TikTok (upload): " +
-            redactProviderSecrets((await upRes.text()).slice(0, 300), creds, [tok])
+            redactProviderSecrets((await upRes.text()).slice(0, 300), creds, [clientSecret, tok])
         );
       }
     }
@@ -870,7 +923,21 @@ export function getProvider(id: string): Provider | undefined {
 
 export function resolvePostChannels(account: Account, channelIds: unknown): Pick<Post, "channels" | "network"> | null {
   const provider = getProvider(account.provider);
-  if (!provider?.syncChannels) return { network: account.network || "" };
+  if (!provider?.syncChannels) {
+    if (account.channels?.length) {
+      const requested = Array.isArray(channelIds) ? new Set(channelIds.map(String)) : null;
+      const useAll = channelIds === undefined || !requested?.size;
+      const matched = useAll ? account.channels : account.channels.filter((channel) => requested?.has(channel.id));
+      if (!matched.length || (!useAll && matched.length !== requested?.size)) {
+        return null;
+      }
+      return {
+        channels: matched.map(({ id, identifier, name }) => ({ id, identifier, name })),
+        network: account.network || matched.map((channel) => channel.identifier).join(", "),
+      };
+    }
+    return { network: account.network || "" };
+  }
   if (!account.channels?.length) {
     return provider === PostizProvider ? { network: account.network || "" } : null;
   }
@@ -893,13 +960,18 @@ export function resolvePostChannels(account: Account, channelIds: unknown): Pick
 }
 
 export function describeProviders() {
-  return PROVIDERS.map((p) => ({
-    id: p.id,
-    name: p.name,
-    kind: p.kind,
-    networks: p.networks,
-    notes: p.notes,
-    fields: p.fields,
-    syncChannels: Boolean(p.syncChannels),
-  }));
+  return PROVIDERS.map((p) => {
+    const isInternal = p.kind === "internal";
+    return {
+      id: p.id,
+      name: p.name,
+      kind: p.kind,
+      networks: p.networks,
+      notes: isInternal ? "" : p.notes,
+      fields: isInternal ? [] : p.fields,
+      syncChannels: isInternal ? false : Boolean(p.syncChannels),
+      oauth: isInternal,
+      oauth_configured: isInternal ? isSocialProviderConfigured(p.id) : true,
+    };
+  });
 }

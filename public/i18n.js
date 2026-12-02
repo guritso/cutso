@@ -62,7 +62,10 @@
     "invalid_request": "api_invalid_request",
     "unsupported_grant_type": "api_unsupported_grant_type",
     "post_not_editable": "post_not_editable",
-    "invalid_scheduled_at": "invalid_scheduled_at"
+    "invalid_scheduled_at": "invalid_scheduled_at",
+    "social_app_not_configured": "social_app_not_configured",
+    "social_oauth_required": "social_oauth_required",
+    "invalid_social_app_config": "invalid_social_app_config"
   };
   // Compatibility with HTTP responses and persisted job messages that predate message codes.
   const LEGACY_MESSAGES = {
@@ -307,7 +310,16 @@
     "Waiting in download queue...": "waiting_in_download_queue",
     "Waiting in transcription queue...": "waiting_in_transcription_queue",
     "YouTube required sign-in/anti-bot verification — configure or update your cookies.txt in Settings.": "youtube_required_sign_in_anti_bot_verification_configure_or_update",
-    "yt-dlp is not installed on the server": "yt_dlp_is_not_installed_on_the_server"
+    "yt-dlp is not installed on the server": "yt_dlp_is_not_installed_on_the_server",
+    "This social network is not configured on the server yet.": "social_app_not_configured",
+    "Connect this social network using OAuth.": "social_oauth_required",
+    "Enter the OAuth Client ID.": "enter_oauth_client_id",
+    "Enter the OAuth Client Secret.": "enter_oauth_client_secret",
+    "Invalid or expired OAuth authorization state.": "oauth_authorization_failed",
+    "Missing OAuth authorization code.": "oauth_authorization_failed",
+    "Google did not return a refresh token. Revoke previous access and try connecting again.": "youtube_oauth_missing_refresh_token",
+    "No Facebook Pages were found for this account.": "facebook_no_pages_found",
+    "No Instagram Business or Creator account linked to your Facebook Pages was found.": "instagram_no_business_account"
   };
   const LEGACY_PATTERNS = [
     [/^downloading video \((\d+)%\)$/i, "download_progress", match => ({ percent: Number(match[1]) })],

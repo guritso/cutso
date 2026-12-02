@@ -39,6 +39,14 @@ export interface OAuthRegistrationPolicy {
   redirect_uris: string[];
 }
 
+export type SocialOAuthProviderId = "youtube" | "tiktok" | "instagram" | "facebook";
+
+export interface StoredSocialOAuthApp {
+  client_id: string;
+  client_secret: string;
+  updated_at: number;
+}
+
 export interface SiteSettings {
   allow_registration: boolean;
   server_cookies?: ServerCookieMeta | null;
@@ -46,6 +54,7 @@ export interface SiteSettings {
   default_ai?: ServerDefaultAiConfig | null;
   smart_framing_engine?: SmartFramingEngine | null;
   oauth_registration?: OAuthRegistrationPolicy;
+  social_oauth_apps?: Partial<Record<SocialOAuthProviderId, StoredSocialOAuthApp>> | null;
 }
 
 export interface SmartFramingOptions {

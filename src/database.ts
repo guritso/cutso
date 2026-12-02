@@ -97,7 +97,8 @@ export class Table<K extends Key, T extends object> {
           field !== "server_cookies" &&
           field !== "concurrency" &&
           field !== "default_ai" &&
-          field !== "oauth_registration";
+          field !== "oauth_registration" &&
+          field !== "social_oauth_apps";
         if (typeof v !== "object" || Array.isArray(v) !== expectsArray) {
           throw new Error(`Invalid structured field in ${this.name}: ${field}`);
         }

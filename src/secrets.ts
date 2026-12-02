@@ -9,7 +9,7 @@ const CIPHER_PREFIX = "enc:v1:";
 const HKDF_SALT = Buffer.from("cutso-at-rest-salt-v1", "utf8");
 const HKDF_INFO = Buffer.from("cutso-credentials-v1", "utf8");
 
-export type SecretPurpose = "account-credentials" | "ai-api-key" | "cookies-file";
+export type SecretPurpose = "account-credentials" | "ai-api-key" | "cookies-file" | "social-oauth-secret";
 
 let cachedRawSecret = "";
 let cachedDerivedKey: Buffer | null = null;
@@ -152,6 +152,24 @@ export function migratePlaintextCredentialsAtRest(): CredentialMigrationStats {
         },
       });
       stats.serverAi = true;
+    }
+
+    const latestSettings = db.siteSettings;
+    if (latestSettings?.social_oauth_apps) {
+      let appsChanged = false;
+      const nextApps = { ...latestSettings.social_oauth_apps };
+      for (const [provider, cfg] of Object.entries(nextApps)) {
+        if (cfg?.client_secret && !isEncryptedSecret(cfg.client_secret)) {
+          nextApps[provider as keyof typeof nextApps] = {
+            ...cfg,
+            client_secret: encryptSecret(cfg.client_secret, "social-oauth-secret"),
+          };
+          appsChanged = true;
+        }
+      }
+      if (appsChanged) {
+        db.settings.set(1, { ...latestSettings, social_oauth_apps: nextApps });
+      }
     }
   });
 

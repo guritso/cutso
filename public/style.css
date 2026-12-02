@@ -2985,10 +2985,18 @@ input[type="range"] {
 }
 
 .account-network-status {
-  flex: 1 1 120px;
-  color: var(--warn);
+  flex: 1 1 140px;
+  color: var(--mut);
   font-size: 13px;
   font-weight: 500;
+}
+
+.account-network.configured .account-network-status {
+  color: var(--fg);
+}
+
+.account-network.unconfigured .account-network-status {
+  color: var(--warn);
 }
 
 .account-status-dot {
@@ -2999,7 +3007,8 @@ input[type="range"] {
   border-radius: 50%;
 }
 
-.account-network.connected .account-status-dot {
+.account-network.connected .account-status-dot,
+.account-network.configured .account-status-dot {
   background: currentColor;
 }
 
@@ -3011,6 +3020,77 @@ input[type="range"] {
 .accounts-view .btn {
   min-height: 36px;
   padding: 6px 12px;
+}
+
+.accounts-view .btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.admin-social-apps {
+  display: grid;
+  gap: 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.admin-social-app-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 0;
+}
+
+.admin-social-app-row + .admin-social-app-row {
+  border-top: 1px solid var(--line);
+}
+
+.admin-social-app-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.admin-social-app-meta svg {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.admin-social-app-info {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-social-app-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.admin-social-app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-social-callback-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 12px;
+}
+
+.admin-social-callback-row .field {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
 }
 
 .accounts-view .btn.ghost {

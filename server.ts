@@ -15,7 +15,7 @@ import {
   testServerDefaultAiConfig,
   testUserAiConfig,
 } from "./src/ai.js";
-import { COOKIES_FILE, MAX_UPLOAD_BYTES, PORT, RENDERS_DIR, TRUST_PROXY, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
+import { COOKIES_FILE, HAS_EXPLICIT_PUBLIC_URL, MAX_UPLOAD_BYTES, PORT, RENDERS_DIR, TRUST_PROXY, UPLOADS_DIR, VIDEOS_DIR, ensureDirs } from "./src/config.js";
 import { SlidingWindowRateLimiter, getClientIp } from "./src/rateLimit.js";
 import {
   checkPotProvider,
@@ -57,6 +57,16 @@ import {
   serializeAccountCredentials,
 } from "./src/secrets.js";
 import * as services from "./src/services.js";
+import {
+  SocialOAuthError,
+  completeSocialOAuthCallback,
+  deleteAdminSocialAppConfig,
+  getAdminSocialAppsInfo,
+  isSocialOAuthProvider,
+  renderSocialOAuthCallbackHtml,
+  saveAdminSocialAppConfig,
+  startSocialOAuth,
+} from "./src/socialOAuth.js";
 import { hasWhisper, whisperInfo } from "./src/transcribe.js";
 import { db, findOwnedClip, findOwnedRender, getAdminUsersPage, loadStore, newId, now, recordRenderDownload, transaction, type Account, type Clip, type Post, type Render, type User, type Video } from "./src/store.js";
 
@@ -281,6 +291,24 @@ function isHttpsRequest(req: Request): boolean {
     String(req.headers.referer || "").startsWith("https://") ||
     auth.getRequestOrigin(req).startsWith("https://")
   );
+}
+
+function resolveSocialOAuthOrigin(req: Request): string {
+  const origin = auth.getRequestOrigin(req);
+  if (!HAS_EXPLICIT_PUBLIC_URL && process.env.APP_URL) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
+        const appUrl = new URL(process.env.APP_URL);
+        if (appUrl.protocol === "https:" || appUrl.protocol === "http:") {
+          return appUrl.origin;
+        }
+      }
+    } catch {
+      // Fall back to request origin when APP_URL is absent or malformed.
+    }
+  }
+  return origin;
 }
 
 function isEmbeddedRequest(req: Request): boolean {
@@ -1009,6 +1037,13 @@ app.post("/api/accounts", currentUser, async (req: AuthedRequest, res) => {
     res.status(400).json({ detail: "unknown provider" });
     return;
   }
+  if (p.kind === "internal") {
+    res.status(400).json({
+      code: "social_oauth_required",
+      detail: "Connect this social network using OAuth.",
+    });
+    return;
+  }
   const rawCreds =
     credentials && typeof credentials === "object" && !Array.isArray(credentials)
       ? (credentials as Record<string, unknown>)
@@ -1089,6 +1124,76 @@ app.delete("/api/accounts/:accountId", currentUser, (req: AuthedRequest, res) =>
   }
   res.json({ ok: true });
 });
+
+app.post("/api/accounts/oauth/:provider/start", currentUser, (req: AuthedRequest, res) => {
+  noStore(res);
+  const provider = String(req.params.provider || "");
+  if (!isSocialOAuthProvider(provider)) {
+    res.status(404).json({ detail: "unknown provider" });
+    return;
+  }
+  try {
+    res.json(startSocialOAuth(req.uid!, provider, resolveSocialOAuthOrigin(req)));
+  } catch (err) {
+    if (err instanceof SocialOAuthError) {
+      res.status(err.status).json({
+        detail: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+      return;
+    }
+    throw err;
+  }
+});
+
+app.get(
+  ["/api/accounts/oauth/:provider/callback", "/api/accounts/oauth/:provider/callback/"],
+  async (req, res) => {
+    noStore(res);
+    const provider = String(req.params.provider || "");
+    if (!isSocialOAuthProvider(provider)) {
+      res
+        .status(404)
+        .type("html")
+        .send(
+          renderSocialOAuthCallbackHtml({
+            ok: false,
+            provider,
+            error: "Unknown social network.",
+          })
+        );
+      return;
+    }
+    try {
+      const completed = await completeSocialOAuthCallback(
+        provider,
+        req.query as Record<string, unknown>
+      );
+      res.type("html").send(
+        renderSocialOAuthCallbackHtml({
+          ok: true,
+          provider: completed.provider,
+          label: completed.label,
+        })
+      );
+    } catch (err) {
+      const message =
+        err instanceof SocialOAuthError
+          ? err.message
+          : "Could not complete authorization.";
+      res
+        .status(err instanceof SocialOAuthError ? err.status : 400)
+        .type("html")
+        .send(
+          renderSocialOAuthCallbackHtml({
+            ok: false,
+            provider,
+            error: message,
+          })
+        );
+    }
+  }
+);
 
 app.post("/api/posts", currentUser, (req: AuthedRequest, res) => {
   const { render_id, account_id, title, description, scheduled_at, channel_ids, targets } = req.body || {};
@@ -1363,6 +1468,7 @@ app.get("/api/admin/overview", currentUser, requireAdmin, async (req: AuthedRequ
     server_cookies: getServerCookiesInfo(),
     smart_framing_engine: db.siteSettings.smart_framing_engine ?? "pyautoflip",
     oauth_registration: getOAuthRegistrationPolicy(),
+    social_apps: getAdminSocialAppsInfo(resolveSocialOAuthOrigin(req)),
     concurrency: services.getConcurrencySettings(),
     default_ai: getAdminDefaultAiPublicInfo(),
     env_defaults: {
@@ -1379,6 +1485,38 @@ app.get("/api/admin/queue", currentUser, requireAdmin, (req: AuthedRequest, res)
     query("search").trim().slice(0, 254).toLowerCase(), query("stage"), query("status"),
     Number.isSafeInteger(page) && page > 0 ? page : 1
   ));
+});
+
+app.put("/api/admin/social-apps/:provider", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const provider = String(req.params.provider || "");
+  if (!isSocialOAuthProvider(provider)) {
+    res.status(404).json({ detail: "unknown provider" });
+    return;
+  }
+  try {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    res.json(saveAdminSocialAppConfig(provider, body, resolveSocialOAuthOrigin(req)));
+  } catch (err) {
+    if (err instanceof SocialOAuthError) {
+      res.status(err.status).json({
+        detail: err.message,
+        ...(err.code ? { code: err.code } : {}),
+      });
+      return;
+    }
+    throw err;
+  }
+});
+
+app.delete("/api/admin/social-apps/:provider", currentUser, requireAdmin, (req: AuthedRequest, res) => {
+  noStore(res);
+  const provider = String(req.params.provider || "");
+  if (!isSocialOAuthProvider(provider)) {
+    res.status(404).json({ detail: "unknown provider" });
+    return;
+  }
+  res.json(deleteAdminSocialAppConfig(provider, resolveSocialOAuthOrigin(req)));
 });
 
 app.put("/api/admin/oauth", currentUser, requireAdmin, (req: AuthedRequest, res) => {
